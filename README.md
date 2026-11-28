@@ -2377,14 +2377,14 @@ list is out of date.
 | [betterleaks](https://github.com/betterleaks/betterleaks) |  | Secrets scanner for git repos, files and CI, from the gitleaks author | All |
 | [biome](https://github.com/biomejs/biome) |  | JavaScript, TypeScript, JSON, CSS and YAML/YML formatter and linter | All |
 | [bitwarden-secrets-cli](https://github.com/bitwarden/sdk) | `bws` | Bitwarden Secrets Manager CLI for fetching secrets in scripts and CI | All |
-| [bleachbit](https://github.com/bleachbit/bleachbit) |  | Disk cleaner that frees space and removes caches, cookies and history | Windows x64 (installer) |
+| [bleachbit](https://github.com/bleachbit/bleachbit) |  | Disk cleaner that frees space and removes caches, cookies and history | Windows x64, Linux x64 (installer on Windows) |
 | [bombardier](https://github.com/codesenberg/bombardier) |  | Fast HTTP benchmarking and load testing tool | All |
 | [bottom](https://github.com/ClementTsang/bottom) | `btm` | System monitor for processes, CPU, memory, disks and network, like htop | All |
 | [btop](https://github.com/aristocratos/btop) |  | Resource monitor for CPU, memory, disks, network and processes like htop | Linux |
 | [buf](https://github.com/bufbuild/buf) |  | Protobuf toolkit to lint, format, check breaking changes and generate | All |
 | [carapace](https://github.com/carapace-sh/carapace-bin) | `carapace-bin` | Shell completion for hundreds of commands in bash, zsh, fish and more | All |
 | [cmake](https://github.com/Kitware/CMake) |  | C and C++ build system generator for make, ninja, MSBuild and Xcode | All (installer on Windows) |
-| [copyq](https://github.com/hluk/CopyQ) |  | Clipboard manager with searchable, editable history and scripting | Windows x64 (installer) |
+| [copyq](https://github.com/hluk/CopyQ) |  | Clipboard manager with searchable, editable history and scripting | Windows x64, Linux x64 (installer on Windows) |
 | [coreutils](https://github.com/uutils/coreutils) | `uutils` | Rust rewrite of GNU coreutils: ls, cp, mv, cat, sort and more | Windows, Linux |
 | [cosign](https://github.com/sigstore/cosign) |  | Sign and verify container images and blobs with Sigstore | Windows x64, macOS, Linux |
 | [croc](https://github.com/schollz/croc) |  | Send files and folders between computers securely with a code phrase | All |
@@ -2416,7 +2416,7 @@ list is out of date.
 | [flow](https://github.com/neurocyte/flow) |  | Flow Control, a programmer's text editor for the terminal | All |
 | [flux](https://github.com/fluxcd/flux2) | `flux2`, `fluxcd` | GitOps for Kubernetes that syncs clusters from git, Helm and Kustomize | All |
 | [fnm](https://github.com/Schniz/fnm) |  | Fast Node.js version manager that switches node per project, like nvm | Windows x64, macOS, Linux |
-| [freecad](https://github.com/FreeCAD/FreeCAD) |  | Parametric 3D CAD modeler for product design and 3D printing | Windows x64 (installer) |
+| [freecad](https://github.com/FreeCAD/FreeCAD) |  | Parametric 3D CAD modeler for product design and 3D printing | Windows x64, Linux (installer on Windows) |
 | [freeze](https://github.com/charmbracelet/freeze) |  | Generate images of code and terminal output as PNG, SVG or WebP | Windows x64, macOS, Linux |
 | [fresh](https://github.com/sinelaw/fresh) |  | Fast, easy terminal text editor and IDE | All |
 | [fzf](https://github.com/junegunn/fzf) |  | Interactive command-line fuzzy finder for files, history and any list | All |
@@ -2443,7 +2443,7 @@ list is out of date.
 | [hugo](https://github.com/gohugoio/hugo) |  | Fast static site generator for blogs and docs sites from Markdown | Windows x64, Linux |
 | [hurl](https://github.com/Orange-OpenSource/hurl) |  | Run and test HTTP requests from plain text files, for APIs and CI | Windows x64, macOS, Linux |
 | [hyperfine](https://github.com/sharkdp/hyperfine) |  | Command-line benchmarking tool that times and compares commands | All |
-| [imageglass](https://github.com/d2phap/ImageGlass) |  | Fast image viewer for 90+ formats, including WEBP, AVIF, JXL and HEIC | Windows (installer) |
+| [imageglass](https://github.com/d2phap/ImageGlass) |  | Fast image viewer for 90+ formats, including WEBP, AVIF, JXL and HEIC | Windows, Linux x64 (installer on Windows) |
 | [imagemagick](https://github.com/ImageMagick/ImageMagick) | `magick` | Create, edit, convert and resize images in 200+ formats with magick | Windows, macOS arm64, Linux (installer on Windows) |
 | [jj](https://github.com/jj-vcs/jj) | `jujutsu` | Jujutsu, a Git-compatible version control system with undo and no index | All |
 | [jq](https://github.com/jqlang/jq) |  | Command-line JSON processor for querying, filtering and transforming | All |
@@ -2453,7 +2453,7 @@ list is out of date.
 | [k9s](https://github.com/derailed/k9s) |  | Terminal UI for Kubernetes clusters, pods, logs and resources | All |
 | [kind](https://github.com/kubernetes-sigs/kind) |  | Kubernetes in Docker: local clusters for development and CI testing | Windows x64, macOS, Linux |
 | [kopia](https://github.com/kopia/kopia) |  | Fast, encrypted, deduplicating backups with snapshots to cloud or disk | Windows x64, macOS, Linux |
-| [krita](https://cdn.download.kde.org/) |  | Digital painting app for illustration, concept art, comics and animation | Windows x64 (installer) |
+| [krita](https://cdn.download.kde.org/) |  | Digital painting app for illustration, concept art, comics and animation | Windows x64, Linux x64 (installer on Windows) |
 | [kubectl](https://dl.k8s.io/) | `k8s` | Kubernetes CLI for deploying apps and managing clusters, pods and logs | All |
 | [kubectx](https://github.com/ahmetb/kubectx) | `kubens` | Switch Kubernetes contexts and namespaces fast, with kubens included | All |
 | [lazydocker](https://github.com/jesseduffield/lazydocker) |  | Terminal UI for Docker and Compose containers, images, logs and stats | All |
@@ -2462,11 +2462,11 @@ list is out of date.
 | [lefthook](https://github.com/evilmartians/lefthook) |  | Fast git hooks manager for pre-commit and pre-push checks | All |
 | [lf](https://github.com/gokcehan/lf) |  | Terminal file manager inspired by ranger, fast and in a single binary | Windows x64, macOS, Linux |
 | [libclang](https://www.nuget.org/api/v2/package) |  | Clang's C API as a shared library, for bindings and code analysis tools | Windows, macOS arm64, Linux |
-| [librecad](https://github.com/LibreCAD/LibreCAD) |  | 2D CAD drafting app for technical drawings, with DXF and DWG support | Windows x64 (installer) |
+| [librecad](https://github.com/LibreCAD/LibreCAD) |  | 2D CAD drafting app for technical drawings, with DXF and DWG support | Windows x64, Linux (installer on Windows) |
 | [litestream](https://github.com/benbjohnson/litestream) |  | Streams SQLite database changes to S3 and other storage for backup | All |
 | [llvm](https://github.com/llvm/llvm-project) | `clang`, `clangd`, `clang-format` | LLVM and Clang C and C++ toolchain: clang, clangd, lld and clang-format | Windows, Linux (installer on Windows) |
 | [lnav](https://github.com/tstack/lnav) |  | Log file viewer that merges, filters and queries logs with SQL | Windows, macOS arm64, Linux |
-| [localsend](https://github.com/localsend/localsend) |  | Share files to nearby devices over the local network, like AirDrop | Windows x64 (installer) |
+| [localsend](https://github.com/localsend/localsend) |  | Share files to nearby devices over the local network, like AirDrop | Windows x64, Linux x64 (installer on Windows) |
 | [ls-interactive](https://github.com/Araxeus/ls-interactive) | `lsi` | Interactive ls for browsing files and navigating directories | All |
 | [mdbook](https://github.com/rust-lang/mdBook) |  | Create books and documentation sites from Markdown files | Windows x64, macOS, Linux |
 | [micro](https://github.com/zyedidia/micro) |  | Terminal text editor with familiar keys and mouse support, a modern nano | All |
@@ -2481,13 +2481,13 @@ list is out of date.
 | [nushell](https://github.com/nushell/nushell) | `nu` | Cross-platform shell that treats command output as structured data | All |
 | [oh-my-posh](https://github.com/JanDeDobbeleer/oh-my-posh) | `posh` | Prompt theme engine for any shell: PowerShell, bash, zsh, fish, cmd | All |
 | [open-shell](https://github.com/Open-Shell/Open-Shell-Menu) | `classic-shell` | Classic Start menu and Explorer tweaks for Windows 10 and 11 | Windows x64 (installer) |
-| [openshot](https://github.com/OpenShot/openshot-qt) |  | Video editor with a timeline, titles, transitions and animation | Windows x64 (installer) |
+| [openshot](https://github.com/OpenShot/openshot-qt) |  | Video editor with a timeline, titles, transitions and animation | Windows x64, Linux x64 (installer on Windows) |
 | [openssh](https://github.com/PowerShell/Win32-OpenSSH) | `ssh`, `win32-openssh` | OpenSSH for Windows: ssh, scp, sftp, ssh-keygen, ssh-agent and sshd | Windows |
 | [opentofu](https://github.com/opentofu/opentofu) | `tofu` | Open-source Terraform fork for infrastructure as code in HCL | All |
 | [ouch](https://github.com/ouch-org/ouch) |  | Compress and extract zip, tar, gz, xz, zst, 7z and rar with one command | All |
 | [ov](https://github.com/noborus/ov) |  | Feature-rich terminal pager and text viewer, a modern take on less | All |
 | [pandoc](https://github.com/jgm/pandoc) |  | Document converter for Markdown, HTML, Word docx, PDF, EPUB and LaTeX | Windows x64, macOS, Linux |
-| [peazip](https://github.com/peazip/PeaZip) |  | Archiver for 200+ formats, with encryption, split archives and a GUI | Windows x64 (installer) |
+| [peazip](https://github.com/peazip/PeaZip) |  | Archiver for 200+ formats, with encryption, split archives and a GUI | Windows x64, Linux (installer on Windows) |
 | [pinact](https://github.com/suzuki-shunsuke/pinact) |  | Pin GitHub Actions and workflows to commit SHAs and update versions | All |
 | [powershell](https://github.com/PowerShell/PowerShell) |  | PowerShell 7, the cross-platform shell and scripting language | Windows (installer) |
 | [presenterm](https://github.com/mfontanini/presenterm) |  | Terminal slideshow tool for Markdown presentations, with images and code | Windows x64, macOS, Linux |
@@ -2497,7 +2497,7 @@ list is out of date.
 | [putty](https://the.earth.li/) |  | SSH and telnet client with PuTTYgen, Pageant, psftp and plink | Windows (installer) |
 | [pwsh](https://github.com/PowerShell/PowerShell) |  | PowerShell 7, the cross-platform shell and scripting language, portable | macOS, Linux |
 | [python](https://github.com/astral-sh/python-build-standalone/releases/latest/download) | `python3`, `cpython` | Python interpreter with pip, the latest stable, as a portable build | All |
-| [qbittorrent](https://github.com/qbittorrent/qBittorrent) |  | BitTorrent client with a built-in search engine and no ads | Windows x64 (installer) |
+| [qbittorrent](https://github.com/qbittorrent/qBittorrent) |  | BitTorrent client with a built-in search engine and no ads | Windows x64, Linux x64 (installer on Windows) |
 | [qsv](https://github.com/dathere/qsv) |  | Fast CSV toolkit to slice, join, sort, query, validate and convert data | Windows, macOS arm64, Linux |
 | [rainmeter](https://github.com/rainmeter/rainmeter) |  | Desktop customization with skins for widgets, clocks and system meters | Windows x64 (installer) |
 | [rclone](https://github.com/rclone/rclone) |  | rsync-style sync to cloud storage like S3, Google Drive and Dropbox | All |
@@ -2512,7 +2512,7 @@ list is out of date.
 | [sd](https://github.com/chmln/sd) |  | Find and replace text with regex, an intuitive sed alternative | Windows x64, macOS, Linux |
 | [shellcheck](https://github.com/koalaman/shellcheck) |  | Linter for bash and sh shell scripts that finds bugs and pitfalls | Windows x64, macOS, Linux |
 | [shfmt](https://github.com/mvdan/sh) |  | Shell script formatter for bash, POSIX sh and mksh | Windows x64, macOS, Linux |
-| [shotcut](https://github.com/mltframework/shotcut) |  | Free video editor with a timeline, filters and wide format support | Windows (installer) |
+| [shotcut](https://github.com/mltframework/shotcut) |  | Free video editor with a timeline, filters and wide format support | Windows, Linux x64 (installer on Windows) |
 | [skaffold](https://github.com/GoogleContainerTools/skaffold) |  | Continuous development for Kubernetes: build, push and deploy on change | Windows x64, macOS, Linux |
 | [sops](https://github.com/getsops/sops) |  | Encrypt secrets in YAML, JSON and ENV files with age, PGP or cloud KMS | All |
 | [spotdl](https://github.com/spotDL/spotify-downloader) |  | Download Spotify playlists and songs with album art, via YouTube | Windows x64, macOS arm64, Linux x64 |

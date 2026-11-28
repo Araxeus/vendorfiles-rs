@@ -2770,6 +2770,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/qbittorrent_{version}_x64_setup.exe"
+      linux-x86_64:
+        asset: "{release}/qbittorrent-{version}_x86_64.AppImage"
+        as: qbittorrent
 
   imageglass:
     description: "Fast image viewer for 90+ formats, including WEBP, AVIF, JXL and HEIC"
@@ -2780,6 +2783,9 @@ programs:
         asset: "{release}/ImageGlass_{version}_win-x64.msix"
       windows-aarch64:
         asset: "{release}/ImageGlass_{version}_win-arm64.msix"
+      linux-x86_64:
+        asset: "{release}/ImageGlass_{version}_linux-x64.AppImage"
+        as: imageglass
 
   # The per-user setup installs without admin.
   winmerge:
@@ -2828,13 +2834,21 @@ programs:
         asset: "{url}"
         as: winrar-setup.exe
 
+  # Linux takes the portable GTK2 build, which needs GTK2 installed. macOS ships only a dmg.
   peazip:
     description: "Archiver for 200+ formats, with encryption, split archives and a GUI"
     repository: https://github.com/peazip/PeaZip
     installer: true
+    bin: [peazip]
     targets:
       windows-x86_64:
         asset: "{release}/peazip-{version}.WIN64.exe"
+      linux-x86_64:
+        asset: "{release}/peazip_portable-{version}.LINUX.GTK2.x86_64.tar.gz"
+        member: "peazip_portable-{version}.LINUX.GTK2.x86_64/"
+      linux-aarch64:
+        asset: "{release}/peazip_portable-{version}.LINUX.GTK2.aarch64.tar.gz"
+        member: "peazip_portable-{version}.LINUX.GTK2.aarch64/"
 
   # A rebuild of one Git release is tagged like `v2.56.0.windows.4` and named
   # Git-2.56.0.4-64-bit.exe, so the asset is matched by pattern. `git update-git-for-windows`
@@ -2851,7 +2865,8 @@ programs:
       windows-aarch64:
         asset: "{release}/Git-*-arm64.exe"
 
-  # No arm64 setup.
+  # No arm64 setup. Linux arm64 ships only a tree whose command is `localsend_app`, which `bin`
+  # cannot rename, so it stays out. macOS ships only a dmg.
   localsend:
     description: "Share files to nearby devices over the local network, like AirDrop"
     repository: https://github.com/localsend/localsend
@@ -2859,6 +2874,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/LocalSend-{version}-windows-x86-64.exe"
+      linux-x86_64:
+        asset: "{release}/LocalSend-{version}-linux-x86-64.AppImage"
+        as: localsend
 
   shotcut:
     description: "Free video editor with a timeline, filters and wide format support"
@@ -2869,6 +2887,9 @@ programs:
         asset: "{release}/shotcut-win64-{version}.exe"
       windows-aarch64:
         asset: "{release}/shotcut-win_ARM-{version}.exe"
+      linux-x86_64:
+        asset: "{release}/shotcut-linux-x86_64-{version}.AppImage"
+        as: shotcut
 
   openshot:
     description: "Video editor with a timeline, titles, transitions and animation"
@@ -2877,6 +2898,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/OpenShot-v{version}-x86_64.exe"
+      linux-x86_64:
+        asset: "{release}/OpenShot-v{version}-x86_64.AppImage"
+        as: openshot
 
   # The GUI. HandBrake needs the .NET desktop runtime.
   handbrake:
@@ -2899,6 +2923,12 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/FreeCAD_{version}-Windows-x86_64-py*-installer.exe"
+      linux-x86_64:
+        asset: "{release}/FreeCAD_{version}-Linux-x86_64-py*.AppImage"
+        as: freecad
+      linux-aarch64:
+        asset: "{release}/FreeCAD_{version}-Linux-aarch64-py*.AppImage"
+        as: freecad
 
   librecad:
     description: "2D CAD drafting app for technical drawings, with DXF and DWG support"
@@ -2907,6 +2937,12 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/LibreCAD-v{version}-win64-msvc.exe"
+      linux-x86_64:
+        asset: "{release}/LibreCAD-v{version}-x86_64.AppImage"
+        as: librecad
+      linux-aarch64:
+        asset: "{release}/LibreCAD-v{version}-aarch64.AppImage"
+        as: librecad
 
   bleachbit:
     description: "Disk cleaner that frees space and removes caches, cookies and history"
@@ -2915,6 +2951,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/BleachBit-{version}-setup.exe"
+      linux-x86_64:
+        asset: "{release}/BleachBit-{version}-x86_64.AppImage"
+        as: bleachbit
 
   # The maintained fork of Media Player Classic.
   mpc-hc:
@@ -2978,6 +3017,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{release}/copyq-{version}-setup.exe"
+      linux-x86_64:
+        asset: "{release}/CopyQ-{version}-x86_64.AppImage"
+        as: copyq
 
   # One bundle for every architecture. Windows 11 already includes it.
   windows-terminal:
@@ -3112,6 +3154,9 @@ programs:
     targets:
       windows-x86_64:
         asset: "{url}/krita-x64-{version}-setup.exe"
+      linux-x86_64:
+        asset: "{url}/krita-{version}-x86_64.AppImage"
+        as: krita
 
   # The Q16 HDRI build. Tags are like `7.1.2-36`, and every asset carries the whole tag. Windows
   # runs the setup with DLLs. Elsewhere the portable build comes out as a folder. No
