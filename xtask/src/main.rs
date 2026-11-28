@@ -7,6 +7,7 @@ mod gh;
 mod readme;
 mod release;
 mod sh;
+mod shim;
 mod site;
 
 use anyhow::Result;
@@ -32,6 +33,9 @@ enum Command {
     },
     /// Generate the docs site's pages from README.md into site/src/content/docs.
     Site,
+    /// Rebuild the Windows launchers that `bin` copies, with nightly, into
+    /// `crates/winshim/prebuilt`.
+    Shim,
     /// Bump the workspace version, commit and tag `v{version}`, then push, publish and open a
     /// draft release - each one asked about, or taken as read from its flag.
     Release(release::Options),
@@ -42,6 +46,7 @@ fn main() -> Result<()> {
         Command::Ci => ci::run(),
         Command::Readme { check } => readme::run(check),
         Command::Site => site::run(),
+        Command::Shim => shim::run(),
         Command::Release(options) => release::run(&options),
     }
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor};
-use crate::model::{FileEntry, FileTarget};
+use crate::model::{FileEntry, FileTarget, Placed};
 use crate::selection::{Matched, Member, Selections, is_selection};
 use crate::template::{basename, replace_version};
 
@@ -41,6 +41,9 @@ pub struct VendorLock {
     /// update reuses a file whose blob and output have not changed.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub blobs: IndexMap<String, String>,
+    /// The links `bin` wrote at the top of the dependency folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bin: Vec<String>,
     /// What an installer put on the machine, for an `installer` dependency. Its `files` are then
     /// empty, since nothing is kept in the dependency folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -209,7 +212,7 @@ pub fn expanded_lock(
                     }
                 }
             }
-            declared.insert(key.clone(), placed);
+            declared.insert(key.clone(), Placed(placed));
         }
         lock_files.insert(archive.key.clone(), FileTarget::Selected(declared));
     }
@@ -298,10 +301,12 @@ fn collision_key(output: &str) -> String {
 }
 
 impl VendorLock {
-    /// Every path the entry wrote into the dependency folder, relative to it.
+    /// Every path the entry wrote into the dependency folder, relative to it, links included.
     #[must_use]
     pub fn outputs(&self) -> Vec<String> {
-        flat_files(&self.files)
+        let mut outputs = flat_files(&self.files);
+        outputs.extend(self.bin.iter().cloned());
+        outputs
     }
 }
 
@@ -389,6 +394,9 @@ async fn read_existing(path: &Path) -> Result<Lockfile> {
 }
 
 /// Marks `name`'s entry in the lockfile at `path` as pending and adds `incoming` to its files.
+///
+/// Links are left out: one is recorded only once it has been written, so a link that was refused
+/// never names someone else's file as this entry's.
 /// A missing file or entry leaves nothing to mark.
 ///
 /// The entry keeps its place, which keeps the lockfile's order stable across reinstalls.
@@ -532,6 +540,7 @@ mod tests {
             version: "1".to_owned(),
             files: LockFiles::new(),
             blobs: indexmap::IndexMap::new(),
+            bin: Vec::new(),
             installed: None,
             save_path: None,
             pending: false,
@@ -556,6 +565,7 @@ mod tests {
             version: "1".to_owned(),
             files: LockFiles::new(),
             blobs: indexmap::IndexMap::new(),
+            bin: Vec::new(),
             installed: None,
             save_path: None,
             pending: false,
@@ -582,6 +592,7 @@ mod tests {
                 version: "1".to_owned(),
                 files: config_files_to_lock_files(&files, "1"),
                 blobs: indexmap::IndexMap::new(),
+                bin: Vec::new(),
                 installed: None,
                 save_path: None,
                 pending: false,
@@ -609,6 +620,7 @@ mod tests {
             version: version.to_owned(),
             files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), version),
             blobs: indexmap::IndexMap::new(),
+            bin: Vec::new(),
             installed: None,
             save_path: None,
             pending: false,
@@ -649,6 +661,7 @@ mod tests {
                 version: "1".to_owned(),
                 files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), "1"),
                 blobs: indexmap::IndexMap::new(),
+                bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
@@ -701,6 +714,7 @@ mod tests {
                 version: "1".to_owned(),
                 files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), "1"),
                 blobs: indexmap::IndexMap::new(),
+                bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
@@ -761,6 +775,60 @@ mod tests {
         assert_eq!(flat_files(&lock), ["one", "x", "y", "o"]);
     }
 
+    fn selected(json: &str) -> LockFiles {
+        serde_json::from_str(json).expect("lock files")
+    }
+
+    #[test]
+    fn a_folder_is_written_once_with_paths_relative_to_it() {
+        let old = r#"{"go.tar.gz": {"go/": {
+            "go/bin/go": "libexec/go/bin/go",
+            "go/VERSION": "libexec/go/VERSION"
+        }}}"#;
+        let lock = selected(old);
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({"go.tar.gz": {"go/": {
+                "from": "go/",
+                "to": "libexec/go/",
+                "files": ["bin/go", "VERSION"]
+            }}})
+        );
+        assert_eq!(selected(&written.to_string()), lock);
+        assert_eq!(
+            flat_files(&lock),
+            ["libexec/go/bin/go", "libexec/go/VERSION"]
+        );
+    }
+
+    #[test]
+    fn pairs_without_a_shared_folder_are_written_one_by_one() {
+        let lock = selected(
+            r#"{"a.zip": {
+                "*.exe": {"x/one.exe": "one.exe", "y/two.exe": "bin/two.exe"},
+                "tool": {"tool": "tool"}
+            }}"#,
+        );
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            written["a.zip"]["*.exe"],
+            serde_json::json!({"x/one.exe": "one.exe", "y/two.exe": "bin/two.exe"})
+        );
+        assert_eq!(
+            written["a.zip"]["tool"],
+            serde_json::json!({"tool": "tool"})
+        );
+    }
+
+    #[test]
+    fn sources_that_part_inside_a_character_still_share_their_folder() {
+        let lock = selected(r#"{"a.zip": {"d/": {"d/é": "o/é", "d/è": "o/è"}}}"#);
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(written["a.zip"]["d/"]["from"], "d/");
+        assert_eq!(selected(&written.to_string()), lock);
+    }
+
     #[test]
     fn serialisation_matches_json_stringify_with_two_spaces() {
         let mut lockfile = Lockfile::new();
@@ -772,6 +840,7 @@ mod tests {
                 version: "0.38.0".to_owned(),
                 files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), "0.38.0"),
                 blobs: indexmap::IndexMap::new(),
+                bin: Vec::new(),
                 installed: None,
                 save_path: None,
                 pending: false,

@@ -74,7 +74,111 @@ pub enum FileTarget {
     ExtractMap(IndexMap<String, String>),
     /// Lockfile only: each declared member of an archive, mapped to the members it matched and
     /// where each landed. Written for an archive whose members include a folder or pattern.
-    Selected(IndexMap<String, IndexMap<String, String>>),
+    Selected(IndexMap<String, Placed>),
+}
+
+/// The members one declared archive member matched, each mapped to where it landed.
+///
+/// A folder's files share a source folder and an output folder, so the lockfile writes them as
+/// `{ "from", "to", "files" }` with each path relative to both. Pairs that don't share them are
+/// written one by one. Both forms read back the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placed(pub IndexMap<String, String>);
+
+impl std::ops::Deref for Placed {
+    type Target = IndexMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Placed {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum PlacedForm {
+    Folder(PlacedFolder),
+    Pairs(IndexMap<String, String>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PlacedFolder {
+    from: String,
+    to: String,
+    files: Vec<String>,
+}
+
+impl Placed {
+    /// The source and output folders every pair shares, when there are at least two pairs.
+    fn folders<'a>(&'a self) -> Option<(&'a str, &'a str)> {
+        if self.len() < 2 {
+            return None;
+        }
+        let mut sources = self.keys();
+        let first = sources.next()?;
+        let common = sources.fold(first.len(), |len, source| {
+            first
+                .bytes()
+                .zip(source.bytes())
+                .take(len)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        // Bytes, since `common` may fall inside a character. A cut after `/` never does.
+        let cut = first.as_bytes()[..common]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        let from = &first[..cut];
+        let to_of = |(source, output): (&'_ String, &'a String)| -> Option<&'a str> {
+            output.strip_suffix(&source[from.len()..])
+        };
+        let to = to_of(self.first()?)?;
+        let shared =
+            (to.is_empty() || to.ends_with('/')) && self.iter().all(|pair| to_of(pair) == Some(to));
+        shared.then_some((from, to))
+    }
+}
+
+impl Serialize for Placed {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.folders() {
+            Some((from, to)) => PlacedForm::Folder(PlacedFolder {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                files: self
+                    .keys()
+                    .map(|source| source[from.len()..].to_owned())
+                    .collect(),
+            }),
+            None => PlacedForm::Pairs(self.0.clone()),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Placed {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(match PlacedForm::deserialize(deserializer)? {
+            PlacedForm::Folder(folder) => folder
+                .files
+                .into_iter()
+                .map(|file| {
+                    (
+                        format!("{}{file}", folder.from),
+                        format!("{}{file}", folder.to),
+                    )
+                })
+                .collect(),
+            PlacedForm::Pairs(pairs) => pairs,
+        }))
+    }
 }
 
 impl FileTarget {
@@ -389,6 +493,14 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub files: Option<Vec<FileEntry>>,
+    /// Installed files to expose as commands at the top of the dependency folder. One path or a
+    /// list; anything else is an error, since a dropped `bin` would leave the commands unlinked.
+    #[serde(
+        default,
+        deserialize_with = "de_one_or_many",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bin: Option<Vec<String>>,
     #[serde(
         rename = "hashVersionFile",
         default,
@@ -433,6 +545,13 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub alias: Option<Aliases>,
+}
+
+/// One string or a list of them, as a list.
+fn de_one_or_many<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<Vec<String>>, D::Error> {
+    Ok(Option::<Aliases>::deserialize(deserializer)?.map(|many| many.0))
 }
 
 /// A dependency's other names, written as one string or a list of them.
@@ -482,6 +601,25 @@ impl RawDependency {
             .map_err(|_| VendorError::InvalidInstallerKey {
                 name: name.to_owned(),
             })
+    }
+
+    /// Checks that `bin` names files to link without replacing any the dependency writes.
+    fn validate_bin(&self, name: &str) -> Result<()> {
+        let Some(bin) = self.bin.as_deref().filter(|bin| !bin.is_empty()) else {
+            return Ok(());
+        };
+        if self.installer(name)?.is_some() {
+            return Err(VendorError::InvalidBin {
+                name: name.to_owned(),
+                entry: bin[0].clone(),
+                reason: "has nothing to link, because an installer keeps no files".to_owned(),
+            });
+        }
+        let outputs = flat_files(&config_files_to_lock_files(
+            self.files.as_deref().unwrap_or_default(),
+            "",
+        ));
+        crate::bin_links::check(name, bin, &outputs)
     }
 
     /// Checks that an installer entry downloads exactly one file, the one that runs.
@@ -587,6 +725,7 @@ impl RawDependency {
     ///
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
+        self.validate_bin(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
                 return Err(VendorError::RepositoryAndUrl {
@@ -865,6 +1004,7 @@ impl RawDependency {
             locked: self.locked.unwrap_or(false),
             installer,
             aliases: self.alias.clone().unwrap_or_default().0,
+            bin: self.bin.clone().unwrap_or_default(),
         })
     }
 }
@@ -895,9 +1035,17 @@ pub struct Dependency {
     pub installer: Option<InstallerOptions>,
     /// Other names a command accepts for this dependency.
     pub aliases: Vec<String>,
+    /// Installed files to expose as commands at the top of the dependency folder.
+    pub bin: Vec<String>,
 }
 
 impl Dependency {
+    /// The links `bin` writes into the dependency folder on this platform.
+    #[must_use]
+    pub fn links(&self) -> Vec<crate::bin_links::Link> {
+        crate::bin_links::links(&self.bin)
+    }
+
     /// Where a person can look the dependency up: its repository, or its `url`'s site while the
     /// `url` still holds a placeholder.
     #[must_use]
@@ -1202,6 +1350,19 @@ mod tests {
         assert!(d.repository.is_none());
         assert!(d.files.is_none());
         assert!(d.locked.is_none());
+    }
+
+    #[test]
+    fn bin_takes_one_path_or_a_list_and_refuses_anything_else() {
+        let parse = |bin: &str| {
+            serde_json::from_str::<RawDependency>(&format!(r#"{{"bin":{bin}}}"#)).map(|d| d.bin)
+        };
+        assert_eq!(parse(r#""a/go""#).unwrap(), Some(vec!["a/go".to_owned()]));
+        assert_eq!(
+            parse(r#"["a/go","a/gofmt"]"#).unwrap(),
+            Some(vec!["a/go".to_owned(), "a/gofmt".to_owned()])
+        );
+        assert!(parse("true").is_err());
     }
 
     #[test]

@@ -62,6 +62,10 @@ Use `as` when the file's name is not the command you would type.
         as: "ox"
 ```
 
+A Linux AppImage is one of these. It is a single executable that carries its own files, so vendor
+saves it like any other binary and marks it executable. Name it with `as`, since its file name
+carries the version.
+
 ## Programs that need more than one file
 
 Some executables can't run alone. Give `member` a list, and every path in it keeps its folders
@@ -89,26 +93,35 @@ holds two builds of `OpenConsole.exe`. Without their folders, the two would over
 ## Programs that need a whole folder
 
 A toolchain or editor can need thousands of files beside its executable. End `member` with `/` to
-take a whole folder. Alone, the folder's files land at the top of your vendor folder, so the
-archive's versioned folder drops out, as it does for one file:
+take a whole folder, and list its commands in `bin`. The folder then lands in `libexec/<name>/`,
+and each command gets a link at the top of your vendor folder:
 
 ```yaml
   helix:
     repository: https://github.com/helix-editor/helix
+    bin: ["hx{exe}"]
     targets:
       windows-x86_64:
         asset: "{release}/helix-{version}-x86_64-windows.zip"
         member: "helix-{version}-x86_64-windows/"
 ```
 
+- `bin` paths are relative to the folder `member` takes. `{exe}` adds `.exe` on Windows, where a
+  command may also be a `.cmd`, `.bat` or `.ps1`.
+- A host whose tree is laid out differently sets its own `bin`, which replaces the program's, as
+  `python.exe` on Windows does beside `bin/python3` elsewhere.
+- Leave `bin` out for a folder that holds only a few files to run, like OpenSSH's. Its files land
+  at the top of the vendor folder, so the archive's versioned folder drops out, as it does for one
+  file.
 - `./` takes every file in the archive, for one that has no top folder.
 - A `*` or `?` takes every file that matches, like `"*.dll"`.
 - In a list, a folder or pattern keeps its path from the archive root.
 - In a map, a folder or pattern goes to a destination that ends in `/`, like `"include/": "include/"`.
 
 `vendor update` replaces the folder's files, and deletes the ones the new release no longer has.
-When the executable sits in a `bin/` folder, as go's and neovim's do, say so in a comment, because
-that folder is what goes on `PATH`.
+
+An entry with `installer` runs it on Windows hosts only. Other hosts keep their files, so one entry
+can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
 
 CI downloads each entry's archive to check its members. For an archive too large to fetch on every
 run, put `# ci: skip-archive-check` on its own line just above the program's name. CI still checks
@@ -178,6 +191,17 @@ To vendor a file from the repository instead of a release asset, use `path`. Wit
     repository: https://github.com/example/themes
     path: themes/example.json
     hashVersionFile: true      # track the file by commit; no `targets` needed
+```
+
+A file that works in one place only, like an agent skill, names that place with `vendorFolder`. It
+must be a folder under the home folder, and needs `version: 3`:
+
+```yaml
+  vendor-skill:
+    repository: https://github.com/Araxeus/vendorfiles-rs
+    path: .agents/skills/vendor/SKILL.md
+    hashVersionFile: true
+    vendorFolder: ~/.claude/skills/vendor
 ```
 
 ## Programs that aren't on GitHub releases

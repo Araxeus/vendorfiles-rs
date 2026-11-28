@@ -1561,6 +1561,12 @@ programs:
       macos-x86_64: { asset: "{url}", as: pagetool }
       linux-x86_64: { asset: "{url}", as: pagetool }
       linux-aarch64: { asset: "{url}", as: pagetool }
+  skilltool:
+    description: "A file that works in one folder only"
+    repository: https://github.com/example/skills
+    path: skills/tool/SKILL.md
+    hashVersionFile: true
+    vendorFolder: ~/.agent/skills/tool
   setuptool:
     description: "A desktop program that ships a setup"
     repository: https://github.com/example/setuptool
@@ -1610,6 +1616,18 @@ fn uninstall_takes_an_alias() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
     assert!(!config.contains("\"tool\""), "{config}");
+}
+
+#[test]
+fn a_registry_folder_outranks_the_default_block() {
+    let dir = project(r#"{"default":{"vendorFolder":"./bin"},"vendorDependencies":{}}"#);
+    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(
+        printed.contains(r#""vendorFolder": "~/.agent/skills/tool""#),
+        "{printed}"
+    );
 }
 
 #[test]
@@ -1804,10 +1822,15 @@ fn search_marks_a_program_that_runs_an_installer() {
         .lines()
         .find(|line| line.contains("setuptool"))
         .unwrap_or_else(|| panic!("{printed}"));
-    assert!(
-        row.contains("(installer)") || row.contains("(installer, no "),
-        "{row}"
-    );
+    // Installers run on Windows only, so elsewhere the row says the host has no build instead.
+    if cfg!(windows) {
+        assert!(
+            row.contains("(installer)") || row.contains("(installer, no "),
+            "{row}"
+        );
+    } else {
+        assert!(!row.contains("installer"), "{row}");
+    }
 
     let plain = stdout(&vendor_with_registry(dir.path(), &["search", "fd"]));
     assert!(!plain.contains("installer"), "{plain}");

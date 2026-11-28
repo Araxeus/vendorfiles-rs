@@ -60,6 +60,7 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | Asset names that carry a version the tag doesn't | A glob such as `{release}/tool-*-x64-setup.exe`, with `as`. It must match exactly one asset |
 | A tag with no dotted numbers | `{version}` is the tag minus leading `v`s: `v3.7c` gives `3.7c` |
 | Only a Windows installer | Write an `installer` entry, as described below |
+| A Linux AppImage | A bare file with `as`, since its name carries the version |
 | Both gnu and musl Linux builds | Use gnu, as `fd` and `bat` do. Use musl where gnu is missing |
 
 ### Hosts
@@ -74,7 +75,9 @@ builds, such as 32-bit, riscv64 or FreeBSD.
 portable build when upstream ships one, because an installer changes the machine.
 
 - List only programs that do not update themselves, because vendor records the version it installed.
-- List only Windows hosts.
+- The installer runs on Windows hosts only. Other hosts keep their files, so list them when upstream
+  ships a portable build there, like a Linux AppImage or tarball. macOS usually ships only a
+  `.dmg`, which vendor can't open, so say so in the comment.
 - Each host names exactly one file, the installer itself. One `member` may pick it out of an archive.
 - `true` detects the installer's type. Name the type, or give `{ type, args, scope }`, only when
   detection or the default switches fail. The README section "Installers" lists the types.
@@ -92,8 +95,11 @@ command, such as `nvim --headless --clean` or `rg needle`.
 - A large tree fits a folder `member` ending in `/`, as `helix` and `go` do. Alone, the folder's
   files land at the top of the vendor folder, so the archive's versioned folder drops out. `./`
   takes an archive with no top folder, as `pwsh` does.
-- When the executable sits in a `bin/` folder, say so in a comment and in the report, because
-  that folder must go on `PATH` and the vendor folder alone is not enough.
+- A tree also needs `bin`, listing its commands relative to the folder `member` takes, like
+  `bin/go{exe}`. vendor links them at the top of the vendor folder and keeps the tree in
+  `libexec/<name>/`. Expose the commands people type, not every file in `bin/`.
+- When upstream ships a Windows installer for a tree program, set `installer` and give Windows
+  hosts the setup. It runs on Windows only, and other hosts keep the tree.
 - Mark an archive of a gigabyte or more with `# ci: skip-archive-check` on its own line just
   above the program's name, because the live test would download it on every run. Check its
   members by hand instead, and report it.

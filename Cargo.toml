@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/vendorfiles", "crates/vendorfiles_core", "xtask"]
+members = ["crates/vendorfiles", "crates/vendorfiles_core", "crates/winshim", "xtask"]
 resolver = "2"
 
 [workspace.package]
@@ -16,6 +16,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 vendorfiles_core = { path = "crates/vendorfiles_core", version = "2.4.0" }
+winshim = { path = "crates/winshim", version = "0.1.0" }
 
 anyhow = "1.0.105"
 # `vendor login` copies the one-time code. Text only: `image-data` would pull in the `image` crate.

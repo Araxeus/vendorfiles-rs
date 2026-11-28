@@ -118,6 +118,12 @@ pub const PAGES: &[PageSpec] = &[
         "Give a dependency other names that every command accepts.",
     ),
     page(
+        "configuration/bin",
+        Some("Commands inside a folder"),
+        Start::Heading("Commands inside a folder"),
+        "Run a toolchain's commands from the top of its folder, without spreading its tree on PATH.",
+    ),
+    page(
         "configuration/installers",
         Some("Installers"),
         Start::Heading("Installers"),
@@ -152,6 +158,12 @@ pub const PAGES: &[PageSpec] = &[
         Some("Self-update"),
         Start::Heading("Keeping vendorfiles updated"),
         "Let vendor update itself along with everything else.",
+    ),
+    page(
+        "reference/agent-skill",
+        Some("Agent skill"),
+        Start::Heading("Using vendor from an AI agent"),
+        "Install the skill that teaches coding agents like Claude Code to use vendor.",
     ),
     page(
         "reference/authentication",
@@ -213,6 +225,7 @@ pub const SIDEBAR: &[(&str, &[&str])] = &[
             "configuration/other-sites",
             "configuration/locking",
             "configuration/aliases",
+            "configuration/bin",
             "configuration/installers",
             "configuration/defaults",
         ],
@@ -223,6 +236,7 @@ pub const SIDEBAR: &[(&str, &[&str])] = &[
             "reference/commands",
             "reference/program-list",
             "reference/self-update",
+            "reference/agent-skill",
             "reference/authentication",
             "reference/lockfile",
             "reference/json-schema",

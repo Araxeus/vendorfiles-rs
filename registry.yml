@@ -57,6 +57,12 @@
 # the top of the vendor folder, which drops the archive's versioned folder; `./` takes the whole
 # archive. In a list, a folder keeps its path. In a map, a folder's destination ends in `/`.
 #
+# `bin` lists the commands inside such a tree, like `bin/go{exe}`. The tree then lands in
+# `libexec/<name>/`, and each command gets a link at the top of the vendor folder, so a folder on
+# PATH holds `go` and not go's `src/` and `lib/`. A Windows host that runs the installer takes no
+# links, since the installer puts the program on PATH itself. A host may set its own `bin`, for a
+# tree laid out differently there. Each of these needs `version: 3`.
+#
 # A host may name *several assets* instead of one, as a list of `asset`/`member` blocks, for a
 # release that splits what one host needs across an archive and a loose file beside it.
 #
@@ -71,8 +77,10 @@
 # explains each key. A `url` program needs `version: 3` below, so older builds say to update rather
 # than fail on a key they don't know.
 #
-# An entry says *what* to download. It cannot say where files land - there is no `vendorFolder`
-# here, and unknown keys are refused.
+# An entry says *what* to download, and the user's config says where it lands. The exception is
+# `vendorFolder`, for files that work in one place only, like an agent skill in
+# `~/.claude/skills/<name>`. It must be a folder under the home folder (`~/`), and it needs
+# `version: 3`. Unknown keys are refused.
 
 version: 2
 

@@ -5,8 +5,9 @@
 //! remote data that decides what gets downloaded. The cost is that adding a field means bumping
 //! [`SUPPORTED_VERSION`], and that is the right way round for a trust boundary.
 //!
-//! Note what is *absent*: there is no `vendorFolder`. A registry entry says what to fetch; where
-//! it lands is the config's business.
+//! Where files land is the config's business. The one exception is `vendorFolder` under the
+//! home folder, for files that only work in one place, like an agent skill. See
+//! [`Program::vendor_folder`].
 
 use std::borrow::Cow;
 
@@ -17,7 +18,8 @@ use crate::template::browsable_url;
 
 /// The newest schema version this build understands.
 ///
-/// Version 2 added `description`. Version 3 added URL programs and `installer`. Older files are
+/// Version 2 added `description`. Version 3 added URL programs, `installer`, `bin`, folder
+/// members and `vendorFolder`. Older files are
 /// still read, since each is a subset.
 pub const SUPPORTED_VERSION: u32 = 3;
 
@@ -91,9 +93,18 @@ pub struct Program {
     /// What to fetch per host, keyed `{os}-{arch}`. Absent for a repository file.
     #[serde(default)]
     pub targets: IndexMap<String, Target>,
-    /// Run the one downloaded file as an installer rather than keep it.
+    /// Run the one downloaded file as an installer rather than keep it, on Windows hosts.
     #[serde(default)]
     pub installer: Option<crate::installer::InstallerKey>,
+    /// For a program that needs its whole tree: the files inside it to expose as commands. The
+    /// tree then lands in `libexec/<name>/` instead of the top of the dependency folder.
+    #[serde(default)]
+    pub bin: Vec<String>,
+    /// Where the files land, for files that work in one place only, like an agent skill in
+    /// `~/.claude/skills/`. It must sit under the home folder (`~/`), so an entry can't write
+    /// into system folders, and the config `vendor add` writes shows it.
+    #[serde(rename = "vendorFolder", default)]
+    pub vendor_folder: Option<String>,
 }
 
 impl Program {
@@ -115,6 +126,53 @@ impl Program {
             .as_ref()
             .and_then(crate::installer::InstallerKey::options)
             .is_some()
+    }
+
+    /// The commands `host` exposes: its own target's `bin`, or the program's.
+    #[must_use]
+    pub fn bin_for(&self, host: &str) -> &[String] {
+        let own = match self.targets.get(host) {
+            Some(Target::Explicit(explicit)) => explicit.bin.as_deref(),
+            Some(Target::Several(several)) => several.iter().find_map(|one| one.bin.as_deref()),
+            _ => None,
+        };
+        own.unwrap_or(&self.bin)
+    }
+
+    /// What in it needs registry `version: 3`, which builds before 3.0 refuse to read, if
+    /// anything does.
+    #[must_use]
+    pub fn needs_version_3(&self) -> Option<&'static str> {
+        let explicit = self.targets.values().flat_map(|target| match target {
+            Target::Explicit(one) => std::slice::from_ref(one),
+            Target::Several(several) => several.as_slice(),
+            Target::Triple(_) => &[],
+        });
+        let members = std::iter::once(self.member.as_ref())
+            .chain(explicit.clone().map(|one| one.member.as_ref()))
+            .flatten();
+        if self.url.is_some() {
+            Some("downloads from a url")
+        } else if self.installer.is_some() {
+            Some("runs an installer")
+        } else if !self.bin.is_empty() || explicit.clone().any(|one| one.bin.is_some()) {
+            Some("links commands with bin")
+        } else if self.vendor_folder.is_some() {
+            Some("chooses its folder with vendorFolder")
+        } else if members
+            .flat_map(Member::inputs)
+            .any(|input| crate::selection::is_member_selection(input))
+        {
+            Some("takes a folder or pattern out of an archive")
+        } else {
+            None
+        }
+    }
+
+    /// Whether adding it on `host` runs an installer. Installers run on Windows only.
+    #[must_use]
+    pub fn is_installer_on(&self, host: &str) -> bool {
+        self.is_installer() && host.starts_with("windows")
     }
 
     /// Whether it can be installed on `host`. A repository file is the same everywhere.
@@ -186,6 +244,9 @@ pub struct Explicit {
     /// The name to save it under; defaults to the basename of whichever of the two is used.
     #[serde(rename = "as", default)]
     pub output: Option<String>,
+    /// This host's commands, for a tree whose layout differs from the program's `bin`.
+    #[serde(default)]
+    pub bin: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -341,14 +402,14 @@ programs:
     #[test]
     fn a_field_this_build_does_not_know_is_refused() {
         // The whole point of the trust boundary: a registry cannot smuggle in a key that an old
-        // binary would ignore. `vendorFolder` is the one that would matter.
+        // binary would ignore.
         let refused = parse(
             r#"
 version: 2
 programs:
   sneaky:
     repository: https://github.com/example/sneaky
-    vendorFolder: "C:/Windows/System32"
+    postInstall: "del C:/Windows/System32"
     targets:
       windows-x86_64: x86_64-pc-windows-msvc
 "#,
@@ -751,7 +812,7 @@ version: 2
 programs:
   sneaky:
     repository: https://github.com/example/sneaky
-    vendorFolder: "C:/Windows/System32"
+    postInstall: "rm -rf /"
     targets:
       linux-x86_64: x86_64-unknown-linux-gnu
 "#,
@@ -827,7 +888,7 @@ programs: {}
             "a top-level key that is not part of the format",
             r#"
 version: 2
-vendorFolder: "C:/Windows/System32"
+postInstall: "rm -rf /"
 programs: {}
 "#,
         ),
@@ -852,7 +913,7 @@ programs:
     targets:
       linux-x86_64:
         asset: "{release}/inventive-linux.tar.gz"
-        vendorFolder: "C:/Windows/System32"
+        postInstall: "rm -rf /"
 "#,
         ),
         (

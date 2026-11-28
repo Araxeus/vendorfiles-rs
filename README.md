@@ -62,6 +62,7 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Downloading from other sites](#downloading-from-other-sites)
   - [Locking a dependency](#locking-a-dependency)
   - [Aliases](#aliases)
+  - [Commands inside a folder](#commands-inside-a-folder)
   - [Installers](#installers)
   - [Default options](#default-options)
 - [Commands](#commands)
@@ -73,6 +74,7 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Adding to the registry](#adding-to-the-registry)
   - [Programs you can add by name](#programs-you-can-add-by-name)
 - [Keeping vendorfiles updated](#keeping-vendorfiles-updated)
+- [Using vendor from an AI agent](#using-vendor-from-an-ai-agent)
 - [Authentication](#authentication)
   - [Where the token comes from](#where-the-token-comes-from)
   - [Logging in](#logging-in)
@@ -354,6 +356,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
 | `installer` | Run the downloaded file as an installer instead of keeping it ([details](#installers)) |
+| `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
 | `versionUrl` | `url` dependencies only. Where the latest version comes from |
 | `versionRegex` | `url` dependencies only. Picks the version out of what `versionUrl` returns |
@@ -1383,6 +1386,88 @@ alias = ['k8s', 'kc']
   `kubectl`.
 - Each name and alias belongs to one dependency. A config where two share one doesn't load.
 
+### Commands inside a folder
+
+Some programs need their whole folder, like Go with its `bin/`, `lib/` and `src/`. `bin` names
+the files in it to run as commands, and each gets a link at the top of the dependency folder. A
+folder on your `PATH` then holds the commands, not the tree:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "go": {
+            "version": "1.27.4",
+            "url": "https://dl.google.com/go",
+            "versionUrl": "https://go.dev/VERSION?m=text",
+            "versionRegex": "^go(\\d+\\.\\d+\\.\\d+)",
+            "files": [
+                {
+                    "{url}/go{version}.linux-amd64.tar.gz": {
+                        "go/": "libexec/go/"
+                    }
+                }
+            ],
+            "bin": ["libexec/go/bin/go", "libexec/go/bin/gofmt"]
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  go:
+    version: 1.27.4
+    url: https://dl.google.com/go
+    versionUrl: https://go.dev/VERSION?m=text
+    versionRegex: ^go(\d+\.\d+\.\d+)
+    files:
+      - '{url}/go{version}.linux-amd64.tar.gz':
+          go/: libexec/go/
+    bin:
+      - libexec/go/bin/go
+      - libexec/go/bin/gofmt
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.go]
+version = '1.27.4'
+url = 'https://dl.google.com/go'
+versionUrl = 'https://go.dev/VERSION?m=text'
+versionRegex = '^go(\d+\.\d+\.\d+)'
+files = [{ '{url}/go{version}.linux-amd64.tar.gz' = { 'go/' = 'libexec/go/' } }]
+bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
+```
+
+</details>
+<!-- /formats -->
+
+- On Linux and macOS, a link is a relative symlink.
+- On Windows, a link is a small `go.exe` launcher and a `go.shim` file naming the program it runs.
+  It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
+  `.bat` and `.ps1` files.
+- `bin` takes one path or a list.
+- A link never replaces a file vendor didn't write.
+- `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
+  back a missing one.
+- A dependency with `installer` has nothing to link.
+
+[Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
+you and keep the folder in `libexec/<name>/`.
+
 ### Installers
 
 On Windows, vendor can run an installer instead of keeping the file. Set `installer: true` on a
@@ -1945,6 +2030,19 @@ vendorFolder = 'C:/tools/bin'
 From then on, `vendor update` upgrades `vendor` along with everything else, and safely replaces the
 running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves the binary in place.
 
+## Using vendor from an AI agent
+
+The repository ships a skill that teaches coding agents like Claude Code to use `vendor`. It covers
+finding the config, adding programs and files, the commands, and global programs. To install it
+for Claude Code:
+
+```bash
+vendor add vendor-skill
+```
+
+It lands in `~/.claude/skills/vendor/`, wherever your other dependencies go, and `vendor update`
+keeps it current, since its entry tracks the file's commits.
+
 ## Authentication
 
 Without a token, GitHub allows 60 API requests an hour, so `vendor` warns when it runs without one.
@@ -2053,11 +2151,16 @@ repository. Inside an archive, each declared member maps to the members it match
 }
 ```
 
+When the matched members share one folder and land in another, as a folder's files do, they're
+written once as `from`, `to` and a list of paths relative to both:
+
 ```json
 "files": {
   "{release}/ripgrep-{version}-x86_64-pc-windows-msvc.zip": {
     "ripgrep-{version}-x86_64-pc-windows-msvc/doc/": {
-      "ripgrep-14.1.1-x86_64-pc-windows-msvc/doc/FAQ.md": "doc/FAQ.md"
+      "from": "ripgrep-14.1.1-x86_64-pc-windows-msvc/doc/",
+      "to": "doc/",
+      "files": ["FAQ.md", "GUIDE.md"]
     }
   }
 }
@@ -2068,11 +2171,14 @@ A binary older than this format can't read a lockfile that holds an archive entr
 `blobs` records the git blob of each repository file a folder or pattern selected, which is what
 lets an update skip the files that did not change.
 
+`bin` records the links a [`bin`](#commands-inside-a-folder) dependency wrote, so an update or
+uninstall removes them with its files.
+
 `vendor sync` downloads a dependency again when any of these is true:
 
 - Its version changed.
-- A recorded file is missing.
-- Its `files` list changed.
+- A recorded file or link is missing.
+- Its `files` or `bin` list changed.
 
 ### One lockfile for everything
 

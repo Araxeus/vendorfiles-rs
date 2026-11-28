@@ -1,0 +1,46 @@
+[package]
+name = "winshim"
+version = "0.1.0"
+description = "A 40 KB Windows launcher that exposes a program, or a .cmd, .bat or .ps1 script, as an .exe command"
+keywords = ["windows", "shim", "launcher", "path", "exe"]
+categories = ["command-line-utilities", "os::windows-apis"]
+readme = "README.md"
+include = ["src/**", "prebuilt/*.exe", "README.md", "LICENSE"]
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[package.metadata.docs.rs]
+default-target = "x86_64-pc-windows-msvc"
+all-features = true
+
+[features]
+# Builds the shims themselves, as the `winshim-console` and `winshim-gui` binaries.
+launcher = ["dep:windows-sys"]
+
+[[bin]]
+name = "winshim-console"
+path = "src/bin/console.rs"
+required-features = ["launcher"]
+
+[[bin]]
+name = "winshim-gui"
+path = "src/bin/gui.rs"
+required-features = ["launcher"]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", optional = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Environment",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

@@ -13,6 +13,9 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+# The Windows launcher `bin` copies for each command. Unix builds never reference its shims, so
+# they add nothing there.
+winshim.workspace = true
 arboard.workspace = true
 fancy-regex.workspace = true
 flate2.workspace = true
