@@ -32,7 +32,7 @@ jobs:
         shell: bash
         run: |
           if ! git diff --quiet -- crates/winshim/prebuilt; then
-            echo "::error::crates/winshim/prebuilt differs from what its source builds to. Run 'cargo xtask shim' and commit the result."
+            echo "::error::crates/winshim/prebuilt differs from what its source builds to here. Commit the shims from this run's winshim-prebuilt artifact."
             sha256sum crates/winshim/prebuilt/*.exe
             exit 1
           fi

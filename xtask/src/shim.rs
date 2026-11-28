@@ -2,8 +2,8 @@
 //!
 //! Nightly rebuilds the standard library with panics that abort on the spot, and the profile is
 //! tuned for size, which takes each shim from about 130 KB to about 40 KB. The build is
-//! reproducible: the same nightly and MSVC linker give the same bytes, so anyone can check the
-//! prebuilt files against the source.
+//! reproducible: the same nightly and MSVC linker give the same bytes. The committed shims come
+//! from the `winshim` workflow's runner, whose linker may differ from a local one.
 
 use anyhow::{Context, Result, bail};
 

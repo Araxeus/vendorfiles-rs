@@ -89,14 +89,17 @@ Getting there needs nightly Rust, to rebuild the standard library with panics th
 spot. A stable build of the same source is about 130 KB. A crate can't ask its users for nightly,
 so the shims ship as files in `prebuilt/`.
 
-The build is reproducible, and CI rebuilds the shims on every change and fails if any byte
-differs from the committed files. To check them yourself on Windows, from a checkout of the
-repository:
+The build is reproducible. The committed shims come from the `winshim` workflow on GitHub's
+`windows-latest` runner, which rebuilds them on every change and fails if any byte differs. To
+check them, rerun that workflow, or build them on Windows from a checkout of the repository:
 
 ```sh
 cargo xtask shim
 git diff --stat crates/winshim/prebuilt
 ```
+
+A local build matches byte for byte only with the runner's MSVC linker version. Another version
+gives a working shim with different bytes.
 
 The `launcher` feature builds the shims from source as the `winshim-console` and `winshim-gui`
 binaries.
