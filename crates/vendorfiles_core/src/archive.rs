@@ -30,6 +30,7 @@ pub enum ArchiveKind {
 
 const TAR_MAGIC_OFFSET: usize = 257;
 const TAR_HEADER_LEN: usize = 512;
+const TAR_CHECKSUM_OFFSET: usize = 148;
 const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
 
 /// The 7z attribute bit that says the high 16 bits hold a Unix mode.
@@ -63,9 +64,30 @@ pub fn sniff(header: &[u8]) -> Option<ArchiveKind> {
     None
 }
 
+/// Whether `header` opens a tar.
+///
+/// POSIX and GNU tars carry `ustar` at offset 257. An older v7 tar, like jq's source release, has
+/// no magic, so its header checksum decides.
 fn is_tar(header: &[u8]) -> bool {
-    header.len() >= TAR_MAGIC_OFFSET + 5
-        && &header[TAR_MAGIC_OFFSET..TAR_MAGIC_OFFSET + 5] == b"ustar"
+    if header.get(TAR_MAGIC_OFFSET..TAR_MAGIC_OFFSET + 5) == Some(b"ustar") {
+        return true;
+    }
+    let Some(block) = header.get(..TAR_HEADER_LEN) else {
+        return false;
+    };
+    // The checksum field counts as eight spaces in its own sum.
+    let field = TAR_CHECKSUM_OFFSET..TAR_CHECKSUM_OFFSET + 8;
+    let sum: u32 = block
+        .iter()
+        .enumerate()
+        .map(|(at, &byte)| u32::from(if field.contains(&at) { b' ' } else { byte }))
+        .sum();
+    let stored = std::str::from_utf8(&block[field])
+        .ok()
+        .map(|text| text.trim_matches(['\0', ' ']))
+        .filter(|digits| !digits.is_empty())
+        .and_then(|digits| u32::from_str_radix(digits, 8).ok());
+    block[0] != 0 && stored == Some(sum)
 }
 
 /// Extracts `archive` into `dest`, creating it if needed.
@@ -757,6 +779,36 @@ mod tests {
         let out = dir.path().join("out");
         extract(&archive_path, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("fzf")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_v7_tar_without_the_ustar_magic_is_still_a_tar() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("a.tar.gz");
+        {
+            let file = std::fs::File::create(&archive_path).unwrap();
+            let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_old();
+            header.set_size(2);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::new(0));
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "jq-1.8.2/COPYING", &b"hi"[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+        let out = dir.path().join("out");
+        super::extract_members(&archive_path, &out, &["jq-1.8.2/COPYING".to_owned()]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("jq-1.8.2/COPYING")).unwrap(),
+            "hi"
+        );
+        assert_eq!(super::members(&archive_path).unwrap(), ["jq-1.8.2/COPYING"]);
+
+        // Zeroes, as at the end of a tar, are not a header.
+        assert!(!super::is_tar(&[0; 512]));
     }
 
     #[test]
