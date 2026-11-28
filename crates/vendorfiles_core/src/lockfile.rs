@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor};
-use crate::model::{FileEntry, FileTarget};
+use crate::model::{FileEntry, FileTarget, Placed};
 use crate::selection::{Matched, Member, Selections, is_selection};
 use crate::template::{basename, replace_version};
 
@@ -209,7 +209,7 @@ pub fn expanded_lock(
                     }
                 }
             }
-            declared.insert(key.clone(), placed);
+            declared.insert(key.clone(), Placed(placed));
         }
         lock_files.insert(archive.key.clone(), FileTarget::Selected(declared));
     }
@@ -759,6 +759,60 @@ mod tests {
             "",
         );
         assert_eq!(flat_files(&lock), ["one", "x", "y", "o"]);
+    }
+
+    fn selected(json: &str) -> LockFiles {
+        serde_json::from_str(json).expect("lock files")
+    }
+
+    #[test]
+    fn a_folder_is_written_once_with_paths_relative_to_it() {
+        let old = r#"{"go.tar.gz": {"go/": {
+            "go/bin/go": "libexec/go/bin/go",
+            "go/VERSION": "libexec/go/VERSION"
+        }}}"#;
+        let lock = selected(old);
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({"go.tar.gz": {"go/": {
+                "from": "go/",
+                "to": "libexec/go/",
+                "files": ["bin/go", "VERSION"]
+            }}})
+        );
+        assert_eq!(selected(&written.to_string()), lock);
+        assert_eq!(
+            flat_files(&lock),
+            ["libexec/go/bin/go", "libexec/go/VERSION"]
+        );
+    }
+
+    #[test]
+    fn pairs_without_a_shared_folder_are_written_one_by_one() {
+        let lock = selected(
+            r#"{"a.zip": {
+                "*.exe": {"x/one.exe": "one.exe", "y/two.exe": "bin/two.exe"},
+                "tool": {"tool": "tool"}
+            }}"#,
+        );
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(
+            written["a.zip"]["*.exe"],
+            serde_json::json!({"x/one.exe": "one.exe", "y/two.exe": "bin/two.exe"})
+        );
+        assert_eq!(
+            written["a.zip"]["tool"],
+            serde_json::json!({"tool": "tool"})
+        );
+    }
+
+    #[test]
+    fn sources_that_part_inside_a_character_still_share_their_folder() {
+        let lock = selected(r#"{"a.zip": {"d/": {"d/é": "o/é", "d/è": "o/è"}}}"#);
+        let written = serde_json::to_value(&lock).unwrap();
+        assert_eq!(written["a.zip"]["d/"]["from"], "d/");
+        assert_eq!(selected(&written.to_string()), lock);
     }
 
     #[test]

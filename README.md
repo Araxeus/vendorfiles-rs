@@ -2053,11 +2053,16 @@ repository. Inside an archive, each declared member maps to the members it match
 }
 ```
 
+When the matched members share one folder and land in another, as a folder's files do, they're
+written once as `from`, `to` and a list of paths relative to both:
+
 ```json
 "files": {
   "{release}/ripgrep-{version}-x86_64-pc-windows-msvc.zip": {
     "ripgrep-{version}-x86_64-pc-windows-msvc/doc/": {
-      "ripgrep-14.1.1-x86_64-pc-windows-msvc/doc/FAQ.md": "doc/FAQ.md"
+      "from": "ripgrep-14.1.1-x86_64-pc-windows-msvc/doc/",
+      "to": "doc/",
+      "files": ["FAQ.md", "GUIDE.md"]
     }
   }
 }

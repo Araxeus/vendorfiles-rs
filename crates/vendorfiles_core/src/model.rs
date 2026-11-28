@@ -74,7 +74,111 @@ pub enum FileTarget {
     ExtractMap(IndexMap<String, String>),
     /// Lockfile only: each declared member of an archive, mapped to the members it matched and
     /// where each landed. Written for an archive whose members include a folder or pattern.
-    Selected(IndexMap<String, IndexMap<String, String>>),
+    Selected(IndexMap<String, Placed>),
+}
+
+/// The members one declared archive member matched, each mapped to where it landed.
+///
+/// A folder's files share a source folder and an output folder, so the lockfile writes them as
+/// `{ "from", "to", "files" }` with each path relative to both. Pairs that don't share them are
+/// written one by one. Both forms read back the same.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placed(pub IndexMap<String, String>);
+
+impl std::ops::Deref for Placed {
+    type Target = IndexMap<String, String>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Placed {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged)]
+enum PlacedForm {
+    Folder(PlacedFolder),
+    Pairs(IndexMap<String, String>),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct PlacedFolder {
+    from: String,
+    to: String,
+    files: Vec<String>,
+}
+
+impl Placed {
+    /// The source and output folders every pair shares, when there are at least two pairs.
+    fn folders<'a>(&'a self) -> Option<(&'a str, &'a str)> {
+        if self.len() < 2 {
+            return None;
+        }
+        let mut sources = self.keys();
+        let first = sources.next()?;
+        let common = sources.fold(first.len(), |len, source| {
+            first
+                .bytes()
+                .zip(source.bytes())
+                .take(len)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        // Bytes, since `common` may fall inside a character. A cut after `/` never does.
+        let cut = first.as_bytes()[..common]
+            .iter()
+            .rposition(|&byte| byte == b'/')
+            .map_or(0, |slash| slash + 1);
+        let from = &first[..cut];
+        let to_of = |(source, output): (&'_ String, &'a String)| -> Option<&'a str> {
+            output.strip_suffix(&source[from.len()..])
+        };
+        let to = to_of(self.first()?)?;
+        let shared =
+            (to.is_empty() || to.ends_with('/')) && self.iter().all(|pair| to_of(pair) == Some(to));
+        shared.then_some((from, to))
+    }
+}
+
+impl Serialize for Placed {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.folders() {
+            Some((from, to)) => PlacedForm::Folder(PlacedFolder {
+                from: from.to_owned(),
+                to: to.to_owned(),
+                files: self
+                    .keys()
+                    .map(|source| source[from.len()..].to_owned())
+                    .collect(),
+            }),
+            None => PlacedForm::Pairs(self.0.clone()),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Placed {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self(match PlacedForm::deserialize(deserializer)? {
+            PlacedForm::Folder(folder) => folder
+                .files
+                .into_iter()
+                .map(|file| {
+                    (
+                        format!("{}{file}", folder.from),
+                        format!("{}{file}", folder.to),
+                    )
+                })
+                .collect(),
+            PlacedForm::Pairs(pairs) => pairs,
+        }))
+    }
 }
 
 impl FileTarget {

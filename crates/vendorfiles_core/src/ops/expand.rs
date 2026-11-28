@@ -807,12 +807,14 @@ mod tests {
             entry["files"]["{url}"],
             json!({
                 "tool-{version}/bin/*": {
-                    "tool-1.2.3/bin/a": "bin/a",
-                    "tool-1.2.3/bin/b": "bin/b",
+                    "from": "tool-1.2.3/bin/",
+                    "to": "bin/",
+                    "files": ["a", "b"],
                 },
                 "tool-{version}/docs/": {
-                    "tool-1.2.3/docs/api/ref.md": "manual/api/ref.md",
-                    "tool-1.2.3/docs/guide.md": "manual/guide.md",
+                    "from": "tool-1.2.3/docs/",
+                    "to": "manual/",
+                    "files": ["api/ref.md", "guide.md"],
                 },
                 "tool-{version}/LICENSE": { "tool-1.2.3/LICENSE": "LICENSE" },
             })
