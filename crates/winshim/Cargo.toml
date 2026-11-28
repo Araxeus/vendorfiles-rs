@@ -11,6 +11,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage = "https://github.com/Araxeus/vendorfiles-rs/tree/main/crates/winshim"
+documentation = "https://docs.rs/winshim"
 
 [package.metadata.docs.rs]
 default-target = "x86_64-pc-windows-msvc"
