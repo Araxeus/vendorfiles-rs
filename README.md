@@ -74,6 +74,7 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Adding to the registry](#adding-to-the-registry)
   - [Programs you can add by name](#programs-you-can-add-by-name)
 - [Keeping vendorfiles updated](#keeping-vendorfiles-updated)
+- [Using vendor from an AI agent](#using-vendor-from-an-ai-agent)
 - [Authentication](#authentication)
   - [Where the token comes from](#where-the-token-comes-from)
   - [Logging in](#logging-in)
@@ -2028,6 +2029,62 @@ vendorFolder = 'C:/tools/bin'
 
 From then on, `vendor update` upgrades `vendor` along with everything else, and safely replaces the
 running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves the binary in place.
+
+## Using vendor from an AI agent
+
+The repository ships a skill that teaches coding agents like Claude Code to use `vendor`. It covers
+finding the config, adding programs and files, the commands, and global programs. To install it
+for Claude Code, and keep it current with `vendor update`, add this entry:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "vendor-skill": {
+            "repository": "https://github.com/Araxeus/vendorfiles-rs",
+            "files": [".agents/skills/vendor/SKILL.md"],
+            "hashVersionFile": true,
+            "vendorFolder": "~/.claude/skills/vendor"
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  vendor-skill:
+    repository: https://github.com/Araxeus/vendorfiles-rs
+    files:
+      - .agents/skills/vendor/SKILL.md
+    hashVersionFile: true
+    vendorFolder: ~/.claude/skills/vendor
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.vendor-skill]
+repository = 'https://github.com/Araxeus/vendorfiles-rs'
+files = ['.agents/skills/vendor/SKILL.md']
+hashVersionFile = true
+vendorFolder = '~/.claude/skills/vendor'
+```
+
+</details>
+<!-- /formats -->
+
+`hashVersionFile` tracks the file's commits, so an update arrives when the skill changes.
 
 ## Authentication
 

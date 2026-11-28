@@ -160,6 +160,12 @@ pub const PAGES: &[PageSpec] = &[
         "Let vendor update itself along with everything else.",
     ),
     page(
+        "reference/agent-skill",
+        Some("Agent skill"),
+        Start::Heading("Using vendor from an AI agent"),
+        "Install the skill that teaches coding agents like Claude Code to use vendor.",
+    ),
+    page(
         "reference/authentication",
         None,
         Start::Heading("Authentication"),
@@ -230,6 +236,7 @@ pub const SIDEBAR: &[(&str, &[&str])] = &[
             "reference/commands",
             "reference/program-list",
             "reference/self-update",
+            "reference/agent-skill",
             "reference/authentication",
             "reference/lockfile",
             "reference/json-schema",
