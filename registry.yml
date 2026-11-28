@@ -77,8 +77,10 @@
 # explains each key. A `url` program needs `version: 3` below, so older builds say to update rather
 # than fail on a key they don't know.
 #
-# An entry says *what* to download. It cannot say where files land - there is no `vendorFolder`
-# here, and unknown keys are refused.
+# An entry says *what* to download, and the user's config says where it lands. The exception is
+# `vendorFolder`, for files that work in one place only, like an agent skill in
+# `~/.claude/skills/<name>`. It must be a folder under the home folder (`~/`), and it needs
+# `version: 3`. Unknown keys are refused.
 
 version: 2
 

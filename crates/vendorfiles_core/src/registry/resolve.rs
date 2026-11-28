@@ -64,6 +64,8 @@ pub struct Entry {
     pub installer: Option<InstallerKey>,
     /// The installed files to expose as commands, relative to the dependency folder.
     pub bin: Vec<String>,
+    /// Where the files land, for a program that works in one place only.
+    pub vendor_folder: Option<String>,
 }
 
 /// Resolves `program` for the given host key.
@@ -75,6 +77,7 @@ pub struct Entry {
 /// escape the vendor folder.
 pub fn for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
     check_source(name, program)?;
+    check_vendor_folder(name, program)?;
     if let Some(path) = program.path.as_ref() {
         if !program.bin.is_empty() {
             return Err(VendorError::RegistryInvalidEntry {
@@ -276,7 +279,29 @@ fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
         hash_version_file: program.hash_version_file,
         installer: program.installer.clone(),
         bin: Vec::new(),
+        vendor_folder: program.vendor_folder.clone(),
     }
+}
+
+/// Refuses a `vendorFolder` outside the home folder, or one that climbs out of it.
+fn check_vendor_folder(name: &str, program: &Program) -> Result<()> {
+    let Some(folder) = program.vendor_folder.as_deref() else {
+        return Ok(());
+    };
+    let below_home = folder
+        .strip_prefix("~/")
+        .is_some_and(|rest| !rest.is_empty());
+    let climbs = folder.split(['/', '\\']).any(|segment| segment == "..");
+    if below_home && !climbs && !folder.contains(['{', '}']) {
+        return Ok(());
+    }
+    Err(VendorError::RegistryInvalidEntry {
+        name: name.to_owned(),
+        reason: format!(
+            "'vendorFolder' must be a folder under the home folder, like '~/.claude/skills/{name}', \
+             not '{folder}'"
+        ),
+    })
 }
 
 /// Refuses an installer program whose host downloads anything but the one file it runs.
@@ -1427,6 +1452,37 @@ programs:
         assert_eq!(linux.bin, ["libexec/py/bin/python3"]);
         let windows = for_host("py", program, "windows-x86_64").unwrap();
         assert_eq!(windows.bin, ["libexec/py/python.exe"]);
+    }
+
+    #[test]
+    fn a_folder_of_its_own_must_sit_under_the_home_folder() {
+        let entry_with = |folder: &str| {
+            let document = program(&format!(
+                "version: 3\nprograms:\n  skill:\n    repository: https://github.com/e/s\n    \
+                 path: SKILL.md\n    vendorFolder: '{folder}'\n"
+            ));
+            for_host("skill", &document.programs["skill"], "linux-x86_64")
+        };
+        let entry = entry_with("~/.claude/skills/skill").unwrap();
+        assert_eq!(
+            entry.vendor_folder.as_deref(),
+            Some("~/.claude/skills/skill")
+        );
+
+        for refused in [
+            "/usr/local/bin",
+            "C:/Windows",
+            "~",
+            "~/",
+            "~/../etc",
+            "{vendorFolder}",
+        ] {
+            let error = entry_with(refused).expect_err(refused);
+            assert!(
+                error.to_string().contains("home folder"),
+                "{refused}: {error}"
+            );
+        }
     }
 
     #[test]

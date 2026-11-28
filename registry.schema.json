@@ -104,6 +104,11 @@
           "items": { "type": "string", "minLength": 1 },
           "minItems": 1,
           "uniqueItems": true
+        },
+        "vendorFolder": {
+          "description": "Where the files land, for files that work in one place only, like an agent skill. Must be a folder under the home folder, like `~/.claude/skills/<name>`. Needs `version: 3`.",
+          "type": "string",
+          "pattern": "^~/[^{}]+$"
         }
       },
       "oneOf": [

@@ -189,6 +189,17 @@ To vendor a file from the repository instead of a release asset, use `path`. Wit
     hashVersionFile: true      # track the file by commit; no `targets` needed
 ```
 
+A file that works in one place only, like an agent skill, names that place with `vendorFolder`. It
+must be a folder under the home folder, and needs `version: 3`:
+
+```yaml
+  vendor-skill:
+    repository: https://github.com/Araxeus/vendorfiles-rs
+    path: .agents/skills/vendor/SKILL.md
+    hashVersionFile: true
+    vendorFolder: ~/.claude/skills/vendor
+```
+
 ## Programs that aren't on GitHub releases
 
 A program that ships from its own site sets `url` instead of `repository`, and `versionUrl` for

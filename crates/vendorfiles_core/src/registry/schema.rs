@@ -5,8 +5,9 @@
 //! remote data that decides what gets downloaded. The cost is that adding a field means bumping
 //! [`SUPPORTED_VERSION`], and that is the right way round for a trust boundary.
 //!
-//! Note what is *absent*: there is no `vendorFolder`. A registry entry says what to fetch; where
-//! it lands is the config's business.
+//! Where files land is the config's business. The one exception is `vendorFolder` under the
+//! home folder, for files that only work in one place, like an agent skill. See
+//! [`Program::vendor_folder`].
 
 use std::borrow::Cow;
 
@@ -17,7 +18,8 @@ use crate::template::browsable_url;
 
 /// The newest schema version this build understands.
 ///
-/// Version 2 added `description`. Version 3 added URL programs and `installer`. Older files are
+/// Version 2 added `description`. Version 3 added URL programs, `installer`, `bin`, folder
+/// members and `vendorFolder`. Older files are
 /// still read, since each is a subset.
 pub const SUPPORTED_VERSION: u32 = 3;
 
@@ -98,6 +100,11 @@ pub struct Program {
     /// tree then lands in `libexec/<name>/` instead of the top of the dependency folder.
     #[serde(default)]
     pub bin: Vec<String>,
+    /// Where the files land, for files that work in one place only, like an agent skill in
+    /// `~/.claude/skills/`. It must sit under the home folder (`~/`), so an entry can't write
+    /// into system folders, and the config `vendor add` writes shows it.
+    #[serde(rename = "vendorFolder", default)]
+    pub vendor_folder: Option<String>,
 }
 
 impl Program {
@@ -150,6 +157,8 @@ impl Program {
             Some("runs an installer")
         } else if !self.bin.is_empty() || explicit.clone().any(|one| one.bin.is_some()) {
             Some("links commands with bin")
+        } else if self.vendor_folder.is_some() {
+            Some("chooses its folder with vendorFolder")
         } else if members
             .flat_map(Member::inputs)
             .any(|input| crate::selection::is_member_selection(input))
@@ -393,14 +402,14 @@ programs:
     #[test]
     fn a_field_this_build_does_not_know_is_refused() {
         // The whole point of the trust boundary: a registry cannot smuggle in a key that an old
-        // binary would ignore. `vendorFolder` is the one that would matter.
+        // binary would ignore.
         let refused = parse(
             r#"
 version: 2
 programs:
   sneaky:
     repository: https://github.com/example/sneaky
-    vendorFolder: "C:/Windows/System32"
+    postInstall: "del C:/Windows/System32"
     targets:
       windows-x86_64: x86_64-pc-windows-msvc
 "#,
@@ -803,7 +812,7 @@ version: 2
 programs:
   sneaky:
     repository: https://github.com/example/sneaky
-    vendorFolder: "C:/Windows/System32"
+    postInstall: "rm -rf /"
     targets:
       linux-x86_64: x86_64-unknown-linux-gnu
 "#,
@@ -879,7 +888,7 @@ programs: {}
             "a top-level key that is not part of the format",
             r#"
 version: 2
-vendorFolder: "C:/Windows/System32"
+postInstall: "rm -rf /"
 programs: {}
 "#,
         ),
@@ -904,7 +913,7 @@ programs:
     targets:
       linux-x86_64:
         asset: "{release}/inventive-linux.tar.gz"
-        vendorFolder: "C:/Windows/System32"
+        postInstall: "rm -rf /"
 "#,
         ),
         (

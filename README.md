@@ -2034,57 +2034,14 @@ running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves t
 
 The repository ships a skill that teaches coding agents like Claude Code to use `vendor`. It covers
 finding the config, adding programs and files, the commands, and global programs. To install it
-for Claude Code, and keep it current with `vendor update`, add this entry:
+for Claude Code:
 
-<!-- formats -->
-<details open>
-<summary>JSON</summary>
-
-```json
-{
-    "vendorDependencies": {
-        "vendor-skill": {
-            "repository": "https://github.com/Araxeus/vendorfiles-rs",
-            "files": [".agents/skills/vendor/SKILL.md"],
-            "hashVersionFile": true,
-            "vendorFolder": "~/.claude/skills/vendor"
-        }
-    }
-}
+```bash
+vendor add vendor-skill
 ```
 
-</details>
-
-<details>
-<summary>YAML</summary>
-
-```yml
-vendorDependencies:
-  vendor-skill:
-    repository: https://github.com/Araxeus/vendorfiles-rs
-    files:
-      - .agents/skills/vendor/SKILL.md
-    hashVersionFile: true
-    vendorFolder: ~/.claude/skills/vendor
-```
-
-</details>
-
-<details>
-<summary>TOML</summary>
-
-```toml
-[vendorDependencies.vendor-skill]
-repository = 'https://github.com/Araxeus/vendorfiles-rs'
-files = ['.agents/skills/vendor/SKILL.md']
-hashVersionFile = true
-vendorFolder = '~/.claude/skills/vendor'
-```
-
-</details>
-<!-- /formats -->
-
-`hashVersionFile` tracks the file's commits, so an update arrives when the skill changes.
+It lands in `~/.claude/skills/vendor/`, wherever your other dependencies go, and `vendor update`
+keeps it current, since its entry tracks the file's commits.
 
 ## Authentication
 

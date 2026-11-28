@@ -594,6 +594,11 @@ fn fill_from_source(
         if entry.installer.is_none() {
             entry.installer = listed_installer(listed);
         }
+        // A program that works in one place only, like an agent skill, names its folder. It
+        // outranks `default`, which can't know that, and the entry is new, so nothing else set it.
+        if listed.vendor_folder.is_some() {
+            entry.vendor_folder.clone_from(&listed.vendor_folder);
+        }
         // `bin` names files inside the registry's layout, so it comes with the registry's files.
         if entry.bin.is_none()
             && !listed.bin.is_empty()
