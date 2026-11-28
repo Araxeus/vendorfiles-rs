@@ -1804,10 +1804,15 @@ fn search_marks_a_program_that_runs_an_installer() {
         .lines()
         .find(|line| line.contains("setuptool"))
         .unwrap_or_else(|| panic!("{printed}"));
-    assert!(
-        row.contains("(installer)") || row.contains("(installer, no "),
-        "{row}"
-    );
+    // Installers run on Windows only, so elsewhere the row says the host has no build instead.
+    if cfg!(windows) {
+        assert!(
+            row.contains("(installer)") || row.contains("(installer, no "),
+            "{row}"
+        );
+    } else {
+        assert!(!row.contains("installer"), "{row}");
+    }
 
     let plain = stdout(&vendor_with_registry(dir.path(), &["search", "fd"]));
     assert!(!plain.contains("installer"), "{plain}");
