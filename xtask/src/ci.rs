@@ -40,6 +40,11 @@ pub fn run() -> Result<()> {
     sh::run(&root, "Formatting", "cargo", &["fmt", "--all", "--check"])?;
     sh::run(&root, "Linting", "cargo", CLIPPY)?;
     sh::run(&root, "Testing", "cargo", &["test", "--workspace"])?;
+    // The launcher builds only with its feature, and only on Windows.
+    if cfg!(windows) {
+        let launcher = ["test", "--package", "winshim", "--features", "launcher"];
+        sh::run(&root, "Testing the launcher", "cargo", &launcher)?;
+    }
     println!("\nAll checks passed.");
     Ok(())
 }
