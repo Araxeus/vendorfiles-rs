@@ -62,6 +62,10 @@ Use `as` when the file's name is not the command you would type.
         as: "ox"
 ```
 
+A Linux AppImage is one of these. It is a single executable that carries its own files, so vendor
+saves it like any other binary and marks it executable. Name it with `as`, since its file name
+carries the version.
+
 ## Programs that need more than one file
 
 Some executables can't run alone. Give `member` a list, and every path in it keeps its folders
