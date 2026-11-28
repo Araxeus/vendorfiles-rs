@@ -1387,10 +1387,9 @@ alias = ['k8s', 'kc']
 
 ### Commands inside a folder
 
-A toolchain like Go needs its whole folder, with its commands in `bin/`. In a folder on your
-`PATH`, that tree would put `src/` and `lib/` beside your other programs, and its commands would
-still sit one folder too deep. `bin` names the files to run as commands, and each one gets a link
-at the top of the dependency folder:
+Some programs need their whole folder, like Go with its `bin/`, `lib/` and `src/`. `bin` names
+the files in it to run as commands, and each gets a link at the top of the dependency folder. A
+folder on your `PATH` then holds the commands, not the tree:
 
 <!-- formats -->
 <details open>
@@ -1455,20 +1454,18 @@ bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
 </details>
 <!-- /formats -->
 
-- On Linux and macOS, each link is a relative symlink, so the program still finds the rest of its
-  folder.
-- On Windows, each command gets a `.cmd` launcher for cmd and PowerShell, and an extensionless
-  `sh` launcher for Git Bash, as npm writes them. `go.exe` runs as `go`, and each entry must be an
-  `.exe`. A program that starts another one directly, without a shell, finds only `.exe` files, so
-  it won't find a launcher. Point such a program at the `.exe` itself.
-- `bin` takes one path or a list. A link never replaces a file vendor didn't write, and that's
-  checked before anything is removed or downloaded. A dependency that sets `installer` has
-  nothing to link.
-- `vendor update` and `vendor uninstall` remove the links with the files. A missing link counts as
-  a missing file, so the next `vendor sync` puts it back.
+- On Linux and macOS, a link is a relative symlink.
+- On Windows, a link is a small `go.exe` launcher and a `go.shim` file naming the program it runs.
+  It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
+  `.bat` and `.ps1` files.
+- `bin` takes one path or a list.
+- A link never replaces a file vendor didn't write.
+- `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
+  back a missing one.
+- A dependency with `installer` has nothing to link.
 
-Programs from the [registry](#program-registry) that need their folder, like go and neovim, set
-`bin` for you, and keep the folder in `libexec/<name>/`.
+[Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
+you and keep the folder in `libexec/<name>/`.
 
 ### Installers
 

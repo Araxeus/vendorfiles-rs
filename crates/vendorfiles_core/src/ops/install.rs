@@ -1938,7 +1938,7 @@ mod tests {
         assert!(installed.is_file());
 
         // Someone else's file holds the name the link needs.
-        let link = if cfg!(windows) { "tool.cmd" } else { "tool" };
+        let link = if cfg!(windows) { "tool.exe" } else { "tool" };
         std::fs::write(folder.join(link), "mine").unwrap();
         let linked = tool_config(&json!({
             "url": base, "version": "1", "files": files,
@@ -1999,7 +1999,7 @@ mod tests {
             b"tool bytes"
         );
         let links: Vec<String> = if cfg!(windows) {
-            vec!["tool.cmd".to_owned(), "tool".to_owned()]
+            vec!["tool.shim".to_owned(), "tool.exe".to_owned()]
         } else {
             vec!["tool".to_owned()]
         };

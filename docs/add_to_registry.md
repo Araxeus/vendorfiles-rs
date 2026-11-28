@@ -102,8 +102,8 @@ and each command gets a link at the top of your vendor folder:
         member: "helix-{version}-x86_64-windows/"
 ```
 
-- `bin` paths are relative to the folder `member` takes. `{exe}` adds `.exe` on Windows, where each
-  command must be an `.exe`.
+- `bin` paths are relative to the folder `member` takes. `{exe}` adds `.exe` on Windows, where a
+  command may also be a `.cmd`, `.bat` or `.ps1`.
 - A host whose tree is laid out differently sets its own `bin`, which replaces the program's, as
   `python.exe` on Windows does beside `bin/python3` elsewhere.
 - Leave `bin` out for a folder that holds only a few files to run, like OpenSSH's. Its files land

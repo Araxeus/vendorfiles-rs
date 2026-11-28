@@ -148,7 +148,7 @@
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "uniqueItems": true,
-          "description": "Installed files to run as commands, relative to the dependency folder. Each gets a link at the top of the folder: a symlink on Linux and macOS, and .cmd and sh launchers on Windows",
+          "description": "Installed files to run as commands, relative to the dependency folder. Each gets a link at the top of the folder: a symlink on Linux and macOS, and a .exe launcher on Windows, which also runs .cmd, .bat and .ps1 files",
           "examples": [["libexec/go/bin/go", "libexec/go/bin/gofmt"]]
         },
         "alias": {
