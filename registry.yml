@@ -3177,3 +3177,12 @@ programs:
       macos-aarch64: macos-arm64
       linux-x86_64: linux-x64
       linux-aarch64: linux-arm64
+
+  # An agent skill, which works only where Claude Code looks for skills.
+  vendor-skill:
+    description: "Skill that teaches AI coding agents like Claude Code to use vendor"
+    aliases: [vendorfiles-skill]
+    repository: https://github.com/Araxeus/vendorfiles-rs
+    path: .agents/skills/vendor/SKILL.md
+    hashVersionFile: true
+    vendorFolder: ~/.claude/skills/vendor

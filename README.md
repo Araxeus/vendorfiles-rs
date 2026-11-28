@@ -2357,7 +2357,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (199)</summary>
+<summary>Programs you can add by name (200)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2540,6 +2540,7 @@ list is out of date.
 | [upx](https://github.com/upx/upx) |  | Executable packer that compresses binaries to shrink their size | Windows x64, Linux |
 | [vault](https://releases.hashicorp.com/) |  | HashiCorp secrets manager CLI and server for keys, tokens and passwords | Windows x64, macOS, Linux |
 | [vegeta](https://github.com/tsenart/vegeta) |  | HTTP load testing tool and library at a constant request rate | All |
+| [vendor-skill](https://github.com/Araxeus/vendorfiles-rs) | `vendorfiles-skill` | Skill that teaches AI coding agents like Claude Code to use vendor | All |
 | [ventoy](https://github.com/ventoy/Ventoy) |  | Make a bootable USB drive once, then copy ISO files onto it to boot them | Windows x64 |
 | [vhs](https://github.com/charmbracelet/vhs) |  | Record terminal sessions to GIF and video from a script, for demos | Windows x64, macOS, Linux |
 | [viddy](https://github.com/sachaos/viddy) |  | Modern watch command that reruns a command and shows diffs and history | Windows x64, macOS, Linux |
