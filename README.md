@@ -2383,7 +2383,7 @@ list is out of date.
 | [btop](https://github.com/aristocratos/btop) |  | Resource monitor for CPU, memory, disks, network and processes like htop | Linux |
 | [buf](https://github.com/bufbuild/buf) |  | Protobuf toolkit to lint, format, check breaking changes and generate | All |
 | [carapace](https://github.com/carapace-sh/carapace-bin) | `carapace-bin` | Shell completion for hundreds of commands in bash, zsh, fish and more | All |
-| [cmake](https://github.com/Kitware/CMake) |  | C and C++ build system generator for make, ninja, MSBuild and Xcode | All |
+| [cmake](https://github.com/Kitware/CMake) |  | C and C++ build system generator for make, ninja, MSBuild and Xcode | All (installer on Windows) |
 | [copyq](https://github.com/hluk/CopyQ) |  | Clipboard manager with searchable, editable history and scripting | Windows x64 (installer) |
 | [coreutils](https://github.com/uutils/coreutils) | `uutils` | Rust rewrite of GNU coreutils: ls, cp, mv, cat, sort and more | Windows, Linux |
 | [cosign](https://github.com/sigstore/cosign) |  | Sign and verify container images and blobs with Sigstore | Windows x64, macOS, Linux |
@@ -2427,7 +2427,7 @@ list is out of date.
 | [git-lfs](https://github.com/git-lfs/git-lfs) |  | Git extension that stores large files like media outside the repo | All |
 | [gitleaks](https://github.com/gitleaks/gitleaks) |  | Find secrets like passwords, API keys and tokens in git repos and files | All |
 | [glow](https://github.com/charmbracelet/glow) |  | Render Markdown in the terminal, with a TUI to browse files | Windows x64, macOS, Linux |
-| [go](https://dl.google.com/go) | `golang` | Go programming language toolchain: compiler, go build, go test, gofmt | All |
+| [go](https://dl.google.com/go) | `golang` | Go programming language toolchain: compiler, go build, go test, gofmt | All (installer on Windows) |
 | [golangci-lint](https://github.com/golangci/golangci-lint) |  | Fast Go linters runner that runs many linters in parallel, with caching | All |
 | [gping](https://github.com/orf/gping) |  | Ping with a live graph in the terminal, for several hosts at once | Windows x64, macOS, Linux |
 | [grpcurl](https://github.com/fullstorydev/grpcurl) |  | Like curl, but for gRPC: call and inspect gRPC servers | All |
@@ -2444,7 +2444,7 @@ list is out of date.
 | [hurl](https://github.com/Orange-OpenSource/hurl) |  | Run and test HTTP requests from plain text files, for APIs and CI | Windows x64, macOS, Linux |
 | [hyperfine](https://github.com/sharkdp/hyperfine) |  | Command-line benchmarking tool that times and compares commands | All |
 | [imageglass](https://github.com/d2phap/ImageGlass) |  | Fast image viewer for 90+ formats, including WEBP, AVIF, JXL and HEIC | Windows (installer) |
-| [imagemagick](https://github.com/ImageMagick/ImageMagick) | `magick` | Create, edit, convert and resize images in 200+ formats with magick | Windows (installer) |
+| [imagemagick](https://github.com/ImageMagick/ImageMagick) | `magick` | Create, edit, convert and resize images in 200+ formats with magick | Windows, macOS arm64, Linux (installer on Windows) |
 | [jj](https://github.com/jj-vcs/jj) | `jujutsu` | Jujutsu, a Git-compatible version control system with undo and no index | All |
 | [jq](https://github.com/jqlang/jq) |  | Command-line JSON processor for querying, filtering and transforming | All |
 | [just](https://github.com/casey/just) |  | Command runner for project tasks and scripts, like make without builds | All |
@@ -2464,7 +2464,7 @@ list is out of date.
 | [libclang](https://www.nuget.org/api/v2/package) |  | Clang's C API as a shared library, for bindings and code analysis tools | Windows, macOS arm64, Linux |
 | [librecad](https://github.com/LibreCAD/LibreCAD) |  | 2D CAD drafting app for technical drawings, with DXF and DWG support | Windows x64 (installer) |
 | [litestream](https://github.com/benbjohnson/litestream) |  | Streams SQLite database changes to S3 and other storage for backup | All |
-| [llvm](https://github.com/llvm/llvm-project) | `clang`, `clangd`, `clang-format` | LLVM and Clang C and C++ toolchain: clang, clangd, lld and clang-format | Windows, Linux |
+| [llvm](https://github.com/llvm/llvm-project) | `clang`, `clangd`, `clang-format` | LLVM and Clang C and C++ toolchain: clang, clangd, lld and clang-format | Windows, Linux (installer on Windows) |
 | [lnav](https://github.com/tstack/lnav) |  | Log file viewer that merges, filters and queries logs with SQL | Windows, macOS arm64, Linux |
 | [localsend](https://github.com/localsend/localsend) |  | Share files to nearby devices over the local network, like AirDrop | Windows x64 (installer) |
 | [ls-interactive](https://github.com/Araxeus/ls-interactive) | `lsi` | Interactive ls for browsing files and navigating directories | All |
@@ -2475,9 +2475,9 @@ list is out of date.
 | [mpc-be](https://github.com/Aleksoid1978/MPC-BE) |  | Media player for video and audio, based on Media Player Classic | Windows x64 |
 | [mpc-hc](https://github.com/clsid2/mpc-hc) |  | Lightweight media player for video and audio, Media Player Classic | Windows x64 (installer) |
 | [mpv-net](https://github.com/mpvnet-player/mpv.net) | `mpv.net` | Media player built on mpv, with a context menu and settings GUI | Windows x64 (installer) |
-| [neovim](https://github.com/neovim/neovim) | `nvim` | Vim-based text editor with Lua plugins, LSP and tree-sitter | All |
+| [neovim](https://github.com/neovim/neovim) | `nvim` | Vim-based text editor with Lua plugins, LSP and tree-sitter | All (installer on Windows) |
 | [ninja](https://github.com/ninja-build/ninja) |  | Small, fast build system focused on speed, used by CMake and Meson | All |
-| [node](https://nodejs.org/) | `nodejs`, `npm` | Node.js JavaScript runtime with npm and npx, the LTS release | All |
+| [node](https://nodejs.org/) | `nodejs`, `npm` | Node.js JavaScript runtime with npm and npx, the LTS release | All (installer on Windows) |
 | [nushell](https://github.com/nushell/nushell) | `nu` | Cross-platform shell that treats command output as structured data | All |
 | [oh-my-posh](https://github.com/JanDeDobbeleer/oh-my-posh) | `posh` | Prompt theme engine for any shell: PowerShell, bash, zsh, fish, cmd | All |
 | [open-shell](https://github.com/Open-Shell/Open-Shell-Menu) | `classic-shell` | Classic Start menu and Explorer tweaks for Windows 10 and 11 | Windows x64 (installer) |
@@ -2495,7 +2495,7 @@ list is out of date.
 | [psmux](https://github.com/psmux/psmux) | `pmux` | Native tmux for Windows, a terminal multiplexer for PowerShell and cmd | Windows |
 | [pulumi](https://github.com/pulumi/pulumi) |  | Infrastructure as code in TypeScript, Python, Go or C# for any cloud | All |
 | [putty](https://the.earth.li/) |  | SSH and telnet client with PuTTYgen, Pageant, psftp and plink | Windows (installer) |
-| [pwsh](https://github.com/PowerShell/PowerShell) |  | PowerShell 7, the cross-platform shell and scripting language, portable | All |
+| [pwsh](https://github.com/PowerShell/PowerShell) |  | PowerShell 7, the cross-platform shell and scripting language, portable | macOS, Linux |
 | [python](https://github.com/astral-sh/python-build-standalone/releases/latest/download) | `python3`, `cpython` | Python interpreter with pip, the latest stable, as a portable build | All |
 | [qbittorrent](https://github.com/qbittorrent/qBittorrent) |  | BitTorrent client with a built-in search engine and no ads | Windows x64 (installer) |
 | [qsv](https://github.com/dathere/qsv) |  | Fast CSV toolkit to slice, join, sort, query, validate and convert data | Windows, macOS arm64, Linux |
@@ -2540,7 +2540,7 @@ list is out of date.
 | [upx](https://github.com/upx/upx) |  | Executable packer that compresses binaries to shrink their size | Windows x64, Linux |
 | [vault](https://releases.hashicorp.com/) |  | HashiCorp secrets manager CLI and server for keys, tokens and passwords | Windows x64, macOS, Linux |
 | [vegeta](https://github.com/tsenart/vegeta) |  | HTTP load testing tool and library at a constant request rate | All |
-| [ventoy](https://github.com/ventoy/Ventoy) |  | Make a bootable USB drive once, then copy ISO files onto it to boot them | Windows x64, Linux |
+| [ventoy](https://github.com/ventoy/Ventoy) |  | Make a bootable USB drive once, then copy ISO files onto it to boot them | Windows x64 |
 | [vhs](https://github.com/charmbracelet/vhs) |  | Record terminal sessions to GIF and video from a script, for demos | Windows x64, macOS, Linux |
 | [viddy](https://github.com/sachaos/viddy) |  | Modern watch command that reruns a command and shows diffs and history | Windows x64, macOS, Linux |
 | [watchexec](https://github.com/watchexec/watchexec) |  | Runs a command when files change, for rebuilds, tests and reloads | All |

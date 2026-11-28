@@ -945,16 +945,20 @@ programs:
         asset: "{release}/fnm-arm64.zip"
         member: fnm
 
-  # cmake needs its share/ folder beside bin/, so the whole tree comes out. Put its bin/ on PATH.
-  # macOS ships one universal app bundle.
+  # Windows runs the .msi. Elsewhere cmake needs its share/ folder beside bin/, so the whole tree
+  # comes out. macOS ships one universal app bundle.
   cmake:
     description: "C and C++ build system generator for make, ninja, MSBuild and Xcode"
     repository: https://github.com/Kitware/CMake
-    asset: "{release}/cmake-{version}-{target}{ext}"
+    installer: true
+    bin: [bin/cmake, bin/ctest, bin/cpack]
+    asset: "{release}/cmake-{version}-{target}.tar.gz"
     member: "cmake-{version}-{target}/"
     targets:
-      windows-x86_64: windows-x86_64
-      windows-aarch64: windows-arm64
+      windows-x86_64:
+        asset: "{release}/cmake-{version}-windows-x86_64.msi"
+      windows-aarch64:
+        asset: "{release}/cmake-{version}-windows-arm64.msi"
       macos-x86_64:
         asset: "{release}/cmake-{version}-macos-universal.tar.gz"
         member: "cmake-{version}-macos-universal/CMake.app/Contents/"
@@ -1763,6 +1767,7 @@ programs:
     description: "Modal terminal text editor, like Vim or Kakoune, with LSP built in"
     aliases: [hx]
     repository: https://github.com/helix-editor/helix
+    bin: ["hx{exe}"]
     targets:
       windows-x86_64:
         asset: "{release}/helix-{version}-x86_64-windows.zip"
@@ -1780,20 +1785,21 @@ programs:
         asset: "{release}/helix-{version}-aarch64-linux.tar.xz"
         member: "helix-{version}-aarch64-linux/"
 
-  # nvim needs the lib/ and share/ folders beside bin/, so the whole tree comes out. Put its bin/
-  # on PATH. The regex skips the rolling `stable` release, which is not marked pre-release.
+  # Windows runs the .msi. Elsewhere nvim needs the lib/ and share/ folders beside bin/, so the
+  # whole tree comes out. The regex skips the rolling `stable` release, which is not marked
+  # pre-release.
   neovim:
     description: "Vim-based text editor with Lua plugins, LSP and tree-sitter"
     aliases: [nvim]
     repository: https://github.com/neovim/neovim
     releaseRegex: '^v\d+\.\d+\.\d+$'
+    installer: true
+    bin: [bin/nvim]
     targets:
       windows-x86_64:
-        asset: "{release}/nvim-win64.zip"
-        member: "nvim-win64/"
+        asset: "{release}/nvim-win64.msi"
       windows-aarch64:
-        asset: "{release}/nvim-win-arm64.zip"
-        member: "nvim-win-arm64/"
+        asset: "{release}/nvim-win-arm64.msi"
       macos-x86_64:
         asset: "{release}/nvim-macos-x86_64.tar.gz"
         member: "nvim-macos-x86_64/"
@@ -1852,16 +1858,15 @@ programs:
       linux-x86_64: linux-amd64
       linux-aarch64: linux-arm64
 
-  # protoc looks for the well-known types in an include/ folder beside itself. Zips on every
-  # platform. No windows-aarch64.
+  # protoc looks for the well-known types in the include/ folder beside its bin/, so the whole
+  # archive comes out. Zips on every platform. No windows-aarch64.
   protoc:
     description: "Protocol Buffers compiler that generates code from .proto files"
     aliases: [protobuf]
     repository: https://github.com/protocolbuffers/protobuf
     asset: "{release}/protoc-{version}-{target}.zip"
-    member:
-      "bin/protoc{exe}": "protoc{exe}"
-      "include/": "include/"
+    member: "./"
+    bin: ["bin/protoc{exe}"]
     targets:
       windows-x86_64: win64
       macos-x86_64: osx-x86_64
@@ -1869,20 +1874,15 @@ programs:
       linux-x86_64: linux-x86_64
       linux-aarch64: linux-aarch_64
 
-  # The portable build. Each archive holds the whole runtime at its root, and Linux needs the
-  # system's libicu. `powershell` is the Windows installer.
+  # The portable build, for macOS and Linux. Each archive holds the whole runtime at its root, and
+  # Linux needs the system's libicu. On Windows, `powershell` runs the installer.
   pwsh:
     description: "PowerShell 7, the cross-platform shell and scripting language, portable"
     repository: https://github.com/PowerShell/PowerShell
     asset: "{release}/powershell-{version}-{target}.tar.gz"
     member: "./"
+    bin: [pwsh]
     targets:
-      windows-x86_64:
-        asset: "{release}/PowerShell-{version}-win-x64.zip"
-        member: "./"
-      windows-aarch64:
-        asset: "{release}/PowerShell-{version}-win-arm64.zip"
-        member: "./"
       macos-x86_64: osx-x64
       macos-aarch64: osx-arm64
       linux-x86_64: linux-x64
@@ -1890,7 +1890,7 @@ programs:
 
   # Standalone CPython builds, the ones uv installs. Each release holds every Python line, so
   # the version is the newest stable one among its asset names, like `3.15.2+20261124`. Each
-  # archive holds a python/ folder, which comes out whole. On macOS and Linux, put its bin/ on PATH.
+  # archive holds a python/ folder, which comes out whole. Run pip as `python3 -m pip`.
   python:
     description: "Python interpreter with pip, the latest stable, as a portable build"
     aliases: [python3, cpython]
@@ -1900,17 +1900,24 @@ programs:
     versionRegex: '^cpython-(\d+\.\d+\.\d+\+\d+)-x86_64-pc-windows-msvc-install_only\.tar\.gz$'
     asset: "{url}/cpython-{tag}-{target}-install_only.tar.gz"
     member: "python/"
+    bin: [bin/python3]
     targets:
-      windows-x86_64: x86_64-pc-windows-msvc
-      windows-aarch64: aarch64-pc-windows-msvc
+      windows-x86_64:
+        asset: "{url}/cpython-{tag}-x86_64-pc-windows-msvc-install_only.tar.gz"
+        member: "python/"
+        bin: [python.exe]
+      windows-aarch64:
+        asset: "{url}/cpython-{tag}-aarch64-pc-windows-msvc-install_only.tar.gz"
+        member: "python/"
+        bin: [python.exe]
       macos-x86_64: x86_64-apple-darwin
       macos-aarch64: aarch64-apple-darwin
       linux-x86_64: x86_64-unknown-linux-gnu
       linux-aarch64: aarch64-unknown-linux-gnu
 
   # Eclipse Temurin, the newest LTS OpenJDK. Adoptium's API names the latest LTS release, like
-  # `jdk-25.0.5.1+2`, which is also the archive's folder, and redirects to its GitHub asset. Put
-  # its bin/ on PATH and point JAVA_HOME at the folder. No windows-aarch64.
+  # `jdk-25.0.5.1+2`, which is also the archive's folder, and redirects to its GitHub asset. Point
+  # JAVA_HOME at libexec/temurin/. No windows-aarch64.
   temurin:
     description: "Eclipse Temurin OpenJDK, the latest LTS: java, javac and the JDK tools"
     aliases: [java, jdk, openjdk]
@@ -1919,6 +1926,7 @@ programs:
     versionJsonPointer: releases/0
     asset: "{url}/{target}/jdk/hotspot/normal/eclipse"
     member: "{tag}/"
+    bin: ["bin/java{exe}", "bin/javac{exe}", "bin/jar{exe}", "bin/jshell{exe}"]
     targets:
       windows-x86_64: windows/x64
       macos-x86_64:
@@ -1930,21 +1938,32 @@ programs:
       linux-x86_64: linux/x64
       linux-aarch64: linux/aarch64
 
-  # The whole toolchain, which is large: 900 MB for Windows, 2 GB for Linux. The regex skips
-  # release candidates. Put its bin/ on PATH. No macOS build.
+  # Windows runs the .msi. Elsewhere this takes the whole toolchain, which is large: 2 GB for
+  # Linux. The regex skips release candidates. No macOS build.
   # ci: skip-archive-check
   llvm:
     description: "LLVM and Clang C and C++ toolchain: clang, clangd, lld and clang-format"
     aliases: [clang, clangd, clang-format]
     repository: https://github.com/llvm/llvm-project
     releaseRegex: '^llvmorg-\d+\.\d+\.\d+$'
+    installer: true
+    bin:
+      - bin/clang
+      - bin/clang++
+      - bin/clangd
+      - bin/clang-format
+      - bin/clang-tidy
+      - bin/lld
+      - bin/ld.lld
+      - bin/lldb
+      - bin/llvm-ar
+      - bin/llvm-nm
+      - bin/llvm-objdump
     targets:
       windows-x86_64:
-        asset: "{release}/clang+llvm-{version}-x86_64-pc-windows-msvc.tar.xz"
-        member: "clang+llvm-{version}-x86_64-pc-windows-msvc/"
+        asset: "{release}/LLVM-{version}-win64.msi"
       windows-aarch64:
-        asset: "{release}/clang+llvm-{version}-aarch64-pc-windows-msvc.tar.xz"
-        member: "clang+llvm-{version}-aarch64-pc-windows-msvc/"
+        asset: "{release}/LLVM-{version}-woa64.msi"
       linux-x86_64:
         asset: "{release}/LLVM-{version}-Linux-X64.tar.xz"
         member: "LLVM-{version}-Linux-X64/"
@@ -2596,19 +2615,23 @@ programs:
       windows-x86_64: win64
       windows-aarch64: win64a
 
-  # go.dev/VERSION holds the tag, like `go1.27.4`, then a date line. go needs its whole tree,
-  # so the archive's go/ folder comes out. Put its bin/ on PATH.
+  # go.dev/VERSION holds the tag, like `go1.27.4`, then a date line. Windows runs the .msi.
+  # Elsewhere go needs its whole tree, so the archive's go/ folder comes out.
   go:
     description: "Go programming language toolchain: compiler, go build, go test, gofmt"
     aliases: [golang]
     url: https://dl.google.com/go
     versionUrl: https://go.dev/VERSION?m=text
     versionRegex: '^go(\d+\.\d+\.\d+)'
-    asset: "{url}/go{version}.{target}{ext}"
+    installer: true
+    bin: [bin/go, bin/gofmt]
+    asset: "{url}/go{version}.{target}.tar.gz"
     member: "go/"
     targets:
-      windows-x86_64: windows-amd64
-      windows-aarch64: windows-arm64
+      windows-x86_64:
+        asset: "{url}/go{version}.windows-amd64.msi"
+      windows-aarch64:
+        asset: "{url}/go{version}.windows-arm64.msi"
       macos-x86_64: darwin-amd64
       macos-aarch64: darwin-arm64
       linux-x86_64: linux-amd64
@@ -2621,6 +2644,7 @@ programs:
     url: https://ziglang.org/download/{version}
     versionUrl: https://ziglang.org/download/index.json
     versionRegex: '"(\d+\.\d+\.\d+)": \{'
+    bin: ["zig{exe}"]
     targets:
       windows-x86_64:
         asset: "{url}/zig-x86_64-windows-{version}.zip"
@@ -2642,21 +2666,21 @@ programs:
         member: "zig-aarch64-linux-{version}/"
 
   # The newest LTS release. index.tab lists releases newest first, and its tenth column names
-  # the LTS line, or holds `-`. npm and npx live in node_modules/, so the whole folder comes out.
-  # On macOS and Linux, put its bin/ on PATH.
+  # the LTS line, or holds `-`. Windows runs the .msi. Elsewhere npm and npx live in
+  # lib/node_modules/, so the whole folder comes out.
   node:
     description: "Node.js JavaScript runtime with npm and npx, the LTS release"
     aliases: [nodejs, npm]
     url: https://nodejs.org/dist/v{version}
     versionUrl: https://nodejs.org/dist/index.tab
     versionRegex: '\nv(\d+\.\d+\.\d+)\t(?:[^\t\n]*\t){8}[A-Za-z]'
+    installer: true
+    bin: [bin/node, bin/npm, bin/npx]
     targets:
       windows-x86_64:
-        asset: "{url}/node-v{version}-win-x64.zip"
-        member: "node-v{version}-win-x64/"
+        asset: "{url}/node-v{version}-x64.msi"
       windows-aarch64:
-        asset: "{url}/node-v{version}-win-arm64.zip"
-        member: "node-v{version}-win-arm64/"
+        asset: "{url}/node-v{version}-arm64.msi"
       macos-x86_64:
         asset: "{url}/node-v{version}-darwin-x64.tar.gz"
         member: "node-v{version}-darwin-x64/"
@@ -2671,7 +2695,7 @@ programs:
         member: "node-v{version}-linux-arm64/"
 
   # The newest LTS SDK. latest.version holds only the version. Each archive holds the whole SDK
-  # at its root. Point DOTNET_ROOT at the folder.
+  # at its root, and dotnet finds it from its own folder.
   dotnet:
     description: ".NET SDK for C#, F# and ASP.NET apps: dotnet build, run, test, publish"
     aliases: [dotnet-sdk]
@@ -2679,6 +2703,7 @@ programs:
     versionUrl: https://builds.dotnet.microsoft.com/dotnet/Sdk/LTS/latest.version
     asset: "{url}/dotnet-sdk-{version}-{target}"
     member: "./"
+    bin: ["dotnet{exe}"]
     targets:
       windows-x86_64: win-x64.zip
       windows-aarch64: win-arm64.zip
@@ -2904,6 +2929,7 @@ programs:
   mpc-be:
     description: "Media player for video and audio, based on Media Player Classic"
     repository: https://github.com/Aleksoid1978/MPC-BE
+    bin: [mpc-be64.exe]
     targets:
       windows-x86_64:
         asset: "{release}/MPC-BE.{version}.x64.7z"
@@ -3026,19 +3052,15 @@ programs:
         asset: "{release}/rufus-{version}_arm64.exe"
         as: rufus.exe
 
-  # Ventoy2Disk runs from its folder, beside the boot images it writes.
+  # Ventoy2Disk runs from its folder, beside the boot images it writes. Windows only: the Linux
+  # scripts refuse to run anywhere but their own folder.
   ventoy:
     description: "Make a bootable USB drive once, then copy ISO files onto it to boot them"
     repository: https://github.com/ventoy/Ventoy
+    bin: [Ventoy2Disk.exe]
     targets:
       windows-x86_64:
         asset: "{release}/ventoy-{version}-windows.zip"
-        member: "ventoy-{version}/"
-      linux-x86_64:
-        asset: "{release}/ventoy-{version}-linux.tar.gz"
-        member: "ventoy-{version}/"
-      linux-aarch64:
-        asset: "{release}/ventoy-{version}-linux.tar.gz"
         member: "ventoy-{version}/"
 
   # Not on GitHub. The download page links the setup by its full version, like 1.4.1.1032.
@@ -3091,14 +3113,22 @@ programs:
       windows-x86_64:
         asset: "{url}/krita-x64-{version}-setup.exe"
 
-  # The Q16 HDRI build with DLLs. Tags are like `7.1.2-36`, and the setup carries the whole tag.
+  # The Q16 HDRI build. Tags are like `7.1.2-36`, and every asset carries the whole tag. Windows
+  # runs the setup with DLLs. Elsewhere the portable build comes out as a folder. No
+  # macos-x86_64.
   imagemagick:
     description: "Create, edit, convert and resize images in 200+ formats with magick"
     aliases: [magick]
     repository: https://github.com/ImageMagick/ImageMagick
     installer: true
+    bin: [bin/magick]
+    asset: "{release}/ImageMagick-{tag}-portable-Q16-HDRI-{target}.tar.xz"
+    member: "ImageMagick-{tag}-portable-Q16-HDRI-{target}/"
     targets:
       windows-x86_64:
         asset: "{release}/ImageMagick-{tag}-Q16-HDRI-x64-dll.exe"
       windows-aarch64:
         asset: "{release}/ImageMagick-{tag}-Q16-HDRI-arm64-dll.exe"
+      macos-aarch64: macos-arm64
+      linux-x86_64: linux-x64
+      linux-aarch64: linux-arm64
