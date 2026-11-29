@@ -17,6 +17,8 @@ categories.workspace = true
 # they add nothing there.
 winshim.workspace = true
 arboard.workspace = true
+brotli-decompressor.workspace = true
+bzip2.workspace = true
 fancy-regex.workspace = true
 flate2.workspace = true
 futures-util.workspace = true
@@ -45,6 +47,7 @@ tokio.workspace = true
 toml_edit.workspace = true
 yaml-edit.workspace = true
 zip.workspace = true
+zstd.workspace = true
 
 # One native credential store per platform. `keyring_core::set_default_store` is told which one
 # to use in `github::auth`; on any other target the keyring is simply unavailable and token
@@ -62,6 +65,7 @@ zbus-secret-service-keyring-store.workspace = true
 linux-keyutils-keyring-store.workspace = true
 
 [dev-dependencies]
+brotli.workspace = true
 jsonschema.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
 sevenz-rust2 = { workspace = true, features = ["compress"] }

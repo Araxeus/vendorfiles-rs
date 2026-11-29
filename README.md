@@ -889,8 +889,10 @@ files = [
 </details>
 <!-- /formats -->
 
-- The supported formats are zip, tar, gzip, xz, tar.gz, tar.xz, 7z and `.crx`/`.xpi`.
-  `vendor` detects the format from the file's contents, not its name.
+- The supported formats are zip, tar, 7z and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
+  brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
+  detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
+  name marks it.
 - Only the files you name are unpacked. Members can also be
   [folders and patterns](#inside-archives).
 - For a large `.zip`, only those files are downloaded, using HTTP range requests. The rest of the

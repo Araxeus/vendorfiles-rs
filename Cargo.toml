@@ -21,6 +21,12 @@ winshim = { path = "crates/winshim", version = "0.1.0" }
 anyhow = "1.0.105"
 # `vendor login` copies the one-time code. Text only: `image-data` would pull in the `image` crate.
 arboard = { version = "3.7.0", default-features = false }
+# `.br` files. Brotli has no magic bytes, so a `.br` name is what marks one. The encoder in
+# `brotli` is for tests only.
+brotli = "9.1.3"
+brotli-decompressor = "6.4.0"
+# `.bz2` and `.tar.bz2`, through the pure-Rust backend `zip` already uses.
+bzip2 = "0.6.1"
 clap = { version = "4.6.10", features = ["derive", "string"] }
 clap_complete = "4.6.12"
 dialoguer = { version = "0.12.0", default-features = false }
@@ -147,6 +153,8 @@ toml_edit = { version = "0.25.17", features = ["serde"] }
 # decodes `!!binary` scalars through base64, which no config holds.
 yaml-edit = { version = "0.3.6", default-features = false }
 zip = { version = "9.9.0", default-features = false, features = ["deflate", "bzip2", "zstd"] }
+# `.zst` and `.tar.zst`, through the same crate `zip` already uses.
+zstd = { version = "0.14.5", default-features = false }
 
 # The lint set CI enforces, declared here so a bare `cargo clippy` is the same gate as the
 # workflow. `priority = -1` keeps these groups below any individual lint, so a specific
