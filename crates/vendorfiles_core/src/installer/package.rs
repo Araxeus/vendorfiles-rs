@@ -372,7 +372,7 @@ fn ownership_path(config: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Records a package installed by this workspace. An already present build grants no ownership.
-pub(crate) async fn record(config: &Path, name: &str, installed: &Installed) -> Result<()> {
+pub async fn record(config: &Path, name: &str, installed: &Installed) -> Result<()> {
     let path = ownership_path(config, name)?;
     let data = serde_json::to_string(installed).map_err(|error| VendorError::SerializeConfig {
         path: path.display().to_string(),
@@ -383,7 +383,7 @@ pub(crate) async fn record(config: &Path, name: &str, installed: &Installed) -> 
 
 /// Removes a package only when the local installation record matches. Returns whether that
 /// record existed. With `keep`, forgets ownership and leaves the package installed.
-pub(crate) async fn uninstall_owned(
+pub async fn uninstall_owned(
     config: &Path,
     name: &str,
     installed: Installed,

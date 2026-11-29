@@ -18,7 +18,7 @@ use crate::bin_links;
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, stream_to_file};
 use crate::github::GitHubClient;
-use crate::installer;
+use crate::installer::{self, Installed};
 use crate::lockfile::{
     LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_entry,
     retire_folder_entry, save_path, saved_folder, write_lockfile,
@@ -259,33 +259,24 @@ impl Session {
         // Installers run here, one at a time in config order, while later downloads go on.
         // Two installers at once fight over the Windows Installer lock, and a UAC prompt is
         // easier to answer when it is the only one.
-        let installed = match &staging {
-            Some(staging) => {
-                progress.committing("running installer");
-                let outcome = run_installer(
+        let installed = if let Some(staging) = staging {
+            progress.committing("running installer");
+            Some(
+                run_installer(
                     &dependency,
                     &version,
                     options.force,
-                    self.workspace.config.relaunch_programs,
+                    &self.workspace,
                     staging.path(),
                     previous.as_ref(),
                     &progress,
                 )
                 .await
-                .map_err(|error| blame(&progress, error))?;
-                if cfg!(target_os = "linux")
-                    && outcome.ran
-                    && outcome.installed.kind == installer::InstallerKind::Package
-                {
-                    installer::package::record(&config_path, &dependency.name, &outcome.installed)
-                        .await
-                        .map_err(|error| blame(&progress, error))?;
-                }
-                Some(outcome.installed)
-            }
-            None => None,
+                .map_err(|error| blame(&progress, error))?,
+            )
+        } else {
+            None
         };
-        drop(staging);
 
         // The lock entry is written last because it marks the install complete.
         let old_version = dependency.version.clone();
@@ -687,15 +678,19 @@ async fn run_installer(
     dependency: &Dependency,
     version: &str,
     reinstall: bool,
-    relaunch: bool,
+    workspace: &crate::config::Workspace,
     staging: &Path,
     previous: Option<&VendorLock>,
     progress: &progress::Dependency,
-) -> Result<installer::Outcome> {
+) -> Result<Installed> {
     let Some(mut options) = dependency.installer.clone() else {
         unreachable!("only an installer dependency is staged");
     };
-    options.relaunch = Some(options.relaunch.unwrap_or(relaunch));
+    options.relaunch = Some(
+        options
+            .relaunch
+            .unwrap_or(workspace.config.relaunch_programs),
+    );
     // Validation guarantees exactly one file.
     let file = flat_files(&config_files_to_lock_files(&dependency.files, version))
         .into_iter()
@@ -731,7 +726,11 @@ async fn run_installer(
                 .or(installed.display_name.as_deref())
                 .unwrap_or(&dependency.name)
         ));
-        return Ok(outcome);
+        return Ok(outcome.installed);
+    }
+    if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
+        installer::package::record(&workspace.file.settings.path, &dependency.name, installed)
+            .await?;
     }
     progress.note(match (&installed.display_name, &installed.package) {
         // A package names the manager that installed it.
@@ -755,7 +754,7 @@ async fn run_installer(
             dependency.name
         ));
     }
-    Ok(outcome)
+    Ok(outcome.installed)
 }
 
 /// Marks a dependency's row failed and hands the error straight back.
