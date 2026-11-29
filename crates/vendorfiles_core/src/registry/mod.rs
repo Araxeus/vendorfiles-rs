@@ -488,7 +488,7 @@ programs:
                         "{canonical} for {host}: host placeholders should be expanded, found {asset}"
                     );
                     // An entry that names a member is extracted, so the asset has to be a
-                    // container `archive::sniff` recognises. This is what catches a `.tar.xz`
+                    // container the extractor reads. This is what catches a `.tar.xz`
                     // release, which looks reasonable and cannot be opened. A URL often has no
                     // extension at all, so a `url` program is left to the live members check.
                     if !on_the_web && matches!(target, crate::model::FileTarget::ExtractMap(_)) {

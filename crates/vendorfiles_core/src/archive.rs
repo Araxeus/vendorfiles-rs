@@ -19,17 +19,8 @@ pub enum ArchiveKind {
     Zip,
     /// A Chrome extension: a signed header followed by a ZIP.
     Crx,
-    /// Gzip: a `.tar.gz` if the decompressed stream is a tar, otherwise a single file.
-    Gzip,
-    /// Xz: likewise a `.tar.xz`, or a single compressed file.
-    Xz,
-    /// Bzip2: likewise a `.tar.bz2`, or a single compressed file.
-    Bzip2,
-    /// Zstandard: likewise a `.tar.zst`, or a single compressed file.
-    Zstd,
-    /// Brotli: likewise a `.tar.br`, or a single compressed file. Brotli has no magic bytes, so
-    /// only a `.br` name marks one.
-    Brotli,
+    /// A compressed stream: a tarball if it decompresses to a tar, otherwise a single file.
+    Compressed(Compression),
     Tar,
     /// 7z: files packed into blocks, where a solid archive packs many files into one.
     SevenZip,
@@ -58,39 +49,26 @@ pub fn sniff(header: &[u8]) -> Option<ArchiveKind> {
         return Some(ArchiveKind::Crx);
     }
     if header.starts_with(&[0x1f, 0x8b]) {
-        return Some(ArchiveKind::Gzip);
+        return Some(ArchiveKind::Compressed(Compression::Gzip));
     }
     if header.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
-        return Some(ArchiveKind::Xz);
+        return Some(ArchiveKind::Compressed(Compression::Xz));
     }
     if header.starts_with(SEVEN_ZIP_MAGIC) {
         return Some(ArchiveKind::SevenZip);
     }
-    // `BZh` and a block size from 1 to 9.
-    if let [b'B', b'Z', b'h', b'1'..=b'9', ..] = header {
-        return Some(ArchiveKind::Bzip2);
-    }
     if header.starts_with(ZSTD_MAGIC) {
-        return Some(ArchiveKind::Zstd);
+        return Some(ArchiveKind::Compressed(Compression::Zstd));
     }
+    // A tar opens with its first member's name, which could spell bzip2's printable magic.
     if is_tar(header) {
         return Some(ArchiveKind::Tar);
     }
-    None
-}
-
-impl ArchiveKind {
-    /// The compression of a stream that holds a tar or a lone file.
-    const fn compression(self) -> Option<Compression> {
-        match self {
-            Self::Gzip => Some(Compression::Gzip),
-            Self::Xz => Some(Compression::Xz),
-            Self::Bzip2 => Some(Compression::Bzip2),
-            Self::Zstd => Some(Compression::Zstd),
-            Self::Brotli => Some(Compression::Brotli),
-            Self::Zip | Self::Crx | Self::Tar | Self::SevenZip => None,
-        }
+    // `BZh` and a block size from 1 to 9.
+    if let [b'B', b'Z', b'h', b'1'..=b'9', ..] = header {
+        return Some(ArchiveKind::Compressed(Compression::Bzip2));
     }
+    None
 }
 
 /// Whether `header` opens a tar.
@@ -131,14 +109,12 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
     std::fs::create_dir_all(dest)?;
 
     let (file, kind) = open_sniffed(archive)?;
-    if let Some(compression) = kind.and_then(ArchiveKind::compression) {
-        return uncompress(archive, compression, file, dest);
-    }
     match kind {
+        Some(ArchiveKind::Zip) | None => unzip(file, dest),
         Some(ArchiveKind::Crx) => unzip_crx(archive, dest),
         Some(ArchiveKind::Tar) => untar(file, dest),
+        Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
-        _ => unzip(file, dest),
     }
 }
 
@@ -174,20 +150,21 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
 
     let mut selection = Selection::new(dest, wanted);
     let (file, kind) = open_sniffed(archive)?;
-    if let Some(compression) = kind.and_then(ArchiveKind::compression) {
-        uncompress_selected(archive, compression, file, dest, &mut selection)?;
-    } else {
-        match kind {
-            Some(ArchiveKind::Crx) => {
-                let bytes = std::fs::read(archive)?;
-                let start = crx_payload_offset(&bytes)
-                    .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-                unzip_selected(std::io::Cursor::new(&bytes[start..]), dest, &mut selection)?;
-            }
-            Some(ArchiveKind::Tar) => untar_selected(BufReader::new(file), dest, &mut selection)?,
-            Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
-            _ => unzip_selected(BufReader::new(file), dest, &mut selection)?,
+    match kind {
+        Some(ArchiveKind::Zip) | None => {
+            unzip_selected(BufReader::new(file), dest, &mut selection)?;
         }
+        Some(ArchiveKind::Crx) => {
+            let bytes = std::fs::read(archive)?;
+            let start = crx_payload_offset(&bytes)
+                .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
+            unzip_selected(std::io::Cursor::new(&bytes[start..]), dest, &mut selection)?;
+        }
+        Some(ArchiveKind::Tar) => untar_selected(BufReader::new(file), dest, &mut selection)?,
+        Some(ArchiveKind::Compressed(compression)) => {
+            uncompress_selected(archive, compression, file, dest, &mut selection)?;
+        }
+        Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
     }
 
     if selection.satisfied() {
@@ -379,7 +356,7 @@ fn open_sniffed(archive: &Path) -> Result<(File, Option<ArchiveKind>)> {
         archive
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("br"))
-            .then_some(ArchiveKind::Brotli)
+            .then_some(ArchiveKind::Compressed(Compression::Brotli))
     });
     Ok((file, kind))
 }
@@ -412,11 +389,7 @@ fn lone_file_name(archive: &Path, suffix: &str) -> String {
         || "archive".to_owned(),
         |n| n.to_string_lossy().into_owned(),
     );
-    let cut = name.len().saturating_sub(suffix.len());
-    match (name.get(..cut), name.get(cut..)) {
-        (Some(stem), Some(end)) if end.eq_ignore_ascii_case(suffix) => stem.to_owned(),
-        _ => name,
-    }
+    name.strip_suffix(suffix).unwrap_or(&name).to_owned()
 }
 
 fn unzip(file: File, dest: &Path) -> Result<()> {
@@ -463,10 +436,8 @@ fn uncompress(archive: &Path, compression: Compression, file: File, dest: &Path)
 /// Returns an error if the container cannot be read or is not a supported archive.
 pub fn members(archive: &Path) -> Result<Vec<String>> {
     let (file, kind) = open_sniffed(archive)?;
-    if let Some(compression) = kind.and_then(ArchiveKind::compression) {
-        return compressed_names(archive, compression, file);
-    }
     match kind {
+        Some(ArchiveKind::Zip) | None => zip_names(BufReader::new(file)),
         Some(ArchiveKind::Crx) => {
             let bytes = std::fs::read(archive)?;
             let start = crx_payload_offset(&bytes)
@@ -474,8 +445,8 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
             zip_names(std::io::Cursor::new(&bytes[start..]))
         }
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
+        Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
-        _ => zip_names(BufReader::new(file)),
     }
 }
 
@@ -500,12 +471,13 @@ fn compressed_names(archive: &Path, compression: Compression, file: File) -> Res
 }
 
 /// The stream compressors a release wraps a tar, or a lone file, in.
-#[derive(Debug, Clone, Copy)]
-enum Compression {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
     Gzip,
     Xz,
     Bzip2,
     Zstd,
+    /// Brotli has no magic bytes, so only a `.br` name marks it.
     Brotli,
 }
 
@@ -530,10 +502,12 @@ impl Compression {
             Self::Gzip => (Box::new(flate2::read::MultiGzDecoder::new(file)), "gzip"),
             Self::Xz => (Box::new(lzma_rust2::XzReader::new(file, true)), "xz"),
             Self::Bzip2 => (Box::new(bzip2::read::MultiBzDecoder::new(file)), "bzip2"),
-            Self::Zstd => (
-                Box::new(zstd::stream::read::Decoder::with_buffer(file)?),
-                "zstd",
-            ),
+            Self::Zstd => {
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
+                // Accepts the largest window, which `zstd --long=31` writes.
+                decoder.window_log_max(31)?;
+                (Box::new(decoder), "zstd")
+            }
             Self::Brotli => (
                 Box::new(brotli_decompressor::Decompressor::new(file, 64 * 1024)),
                 "brotli",
@@ -762,14 +736,17 @@ pub fn crx_payload_offset(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveKind, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
+    use super::{ArchiveKind, Compression, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
     use std::io::Write;
 
     #[test]
     fn sniffing_recognises_the_supported_containers() {
         assert_eq!(sniff(b"PK\x03\x04rest"), Some(ArchiveKind::Zip));
         assert_eq!(sniff(b"Cr24\x02\0\0\0"), Some(ArchiveKind::Crx));
-        assert_eq!(sniff(&[0x1f, 0x8b, 0x08]), Some(ArchiveKind::Gzip));
+        assert_eq!(
+            sniff(&[0x1f, 0x8b, 0x08]),
+            Some(ArchiveKind::Compressed(Compression::Gzip))
+        );
         assert_eq!(sniff(b"not an archive"), None);
 
         let mut tar = vec![0u8; 512];
@@ -886,7 +863,10 @@ mod tests {
         std::fs::write(&archive_path, &compressed).unwrap();
 
         // Sniffed from its magic bytes, like every other container.
-        assert_eq!(sniff(&compressed), Some(ArchiveKind::Xz));
+        assert_eq!(
+            sniff(&compressed),
+            Some(ArchiveKind::Compressed(Compression::Xz))
+        );
         let out = dir.path().join("out");
         extract(&archive_path, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("fresh")).unwrap(), "hi");
@@ -1683,10 +1663,21 @@ mod tests {
 
     #[test]
     fn bzip2_and_zstd_are_sniffed_from_their_magic_bytes() {
-        assert_eq!(sniff(&compress("bz2", b"x")), Some(ArchiveKind::Bzip2));
-        assert_eq!(sniff(&compress("zst", b"x")), Some(ArchiveKind::Zstd));
+        assert_eq!(
+            sniff(&compress("bz2", b"x")),
+            Some(ArchiveKind::Compressed(Compression::Bzip2))
+        );
+        assert_eq!(
+            sniff(&compress("zst", b"x")),
+            Some(ArchiveKind::Compressed(Compression::Zstd))
+        );
         // `BZh` needs a block size digit after it.
         assert_eq!(sniff(b"BZhello"), None);
+        // A tar whose first member spells the bzip2 magic is still a tar.
+        assert_eq!(
+            sniff(&tar_of(&[("BZh9-notes.txt", b"hi")])),
+            Some(ArchiveKind::Tar)
+        );
     }
 
     #[test]
@@ -1757,14 +1748,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let brotli = compress("br", b"plain content");
 
-        let named = dir.path().join("notes.txt.BR");
+        let named = dir.path().join("notes.txt.br");
         std::fs::write(&named, &brotli).unwrap();
         assert_eq!(super::members(&named).unwrap(), ["notes.txt"]);
+
+        // The name marks brotli in any case, and the member keeps the name's case.
+        let shouted = dir.path().join("NOTES.TXT.BR");
+        std::fs::write(&shouted, &brotli).unwrap();
+        assert_eq!(super::members(&shouted).unwrap(), ["NOTES.TXT.BR"]);
 
         // The same bytes under another name are not an archive vendor reads.
         let unnamed = dir.path().join("notes.bin");
         std::fs::write(&unnamed, &brotli).unwrap();
         assert!(super::members(&unnamed).is_err());
+    }
+
+    #[test]
+    fn a_long_window_zstd_frame_extracts() {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.long_distance_matching(true).unwrap();
+        encoder.window_log(31).unwrap();
+        encoder.write_all(b"long range").unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt.zst");
+        std::fs::write(&path, compressed).unwrap();
+        assert_eq!(super::members(&path).unwrap(), ["notes.txt"]);
     }
 
     #[test]
