@@ -12,7 +12,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor};
 use crate::model::{FileEntry, FileTarget, Placed};
 use crate::selection::{Matched, Member, Selections, is_selection};
-use crate::template::{basename, replace_version};
+use crate::template::replace_version;
 
 /// The `files` map of a single locked dependency: config input → what landed on disk.
 ///
@@ -131,24 +131,11 @@ fn replace_version_in_target(target: &FileTarget, version: &str) -> FileTarget {
 /// See [`expanded_lock`].
 #[must_use]
 pub fn config_files_to_lock_files(files: &[FileEntry], version: &str) -> LockFiles {
-    let mut out = LockFiles::new();
-    for entry in files {
-        match entry {
-            FileEntry::Simple(input) if is_selection(input) => {}
-            FileEntry::Simple(input) => {
-                out.insert(
-                    input.clone(),
-                    FileTarget::Rename(replace_version(&basename(input), version)),
-                );
-            }
-            FileEntry::Mapped(map) => {
-                for (input, target) in map.iter().filter(|(input, _)| !is_selection(input)) {
-                    out.insert(input.clone(), replace_version_in_target(target, version));
-                }
-            }
-        }
-    }
-    out
+    crate::model::flatten_files(files)
+        .into_iter()
+        .filter(|spec| !is_selection(&spec.input))
+        .map(|spec| (spec.input, replace_version_in_target(&spec.output, version)))
+        .collect()
 }
 
 /// A dependency's lock `files`, given what each selection matched.

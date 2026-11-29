@@ -284,7 +284,8 @@ pub struct FileSpec {
     pub output: FileTarget,
 }
 
-/// Flattens a `files` array into ordered input→output pairs.
+/// Flattens a `files` array into ordered input→output pairs. Archive member maps for
+/// the same input are joined so several registry flavors can share a download.
 #[must_use]
 pub fn flatten_files(files: &[FileEntry]) -> Vec<FileSpec> {
     let mut out = Vec::with_capacity(files.len());
@@ -300,6 +301,24 @@ pub fn flatten_files(files: &[FileEntry]) -> Vec<FileSpec> {
             })),
         }
     }
+    let mut archives = IndexMap::<String, IndexMap<String, String>>::new();
+    for spec in &mut out {
+        if let FileTarget::ExtractMap(members) = &mut spec.output {
+            archives
+                .entry(spec.input.clone())
+                .or_default()
+                .extend(std::mem::take(members));
+        }
+    }
+    out.retain_mut(|spec| {
+        if let FileTarget::ExtractMap(members) = &mut spec.output {
+            let Some(combined) = archives.shift_remove(&spec.input) else {
+                return false;
+            };
+            *members = combined;
+        }
+        true
+    });
     out
 }
 
