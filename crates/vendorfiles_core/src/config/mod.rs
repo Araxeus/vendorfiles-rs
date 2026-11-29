@@ -299,8 +299,11 @@ pub async fn config_in(folder: &Path) -> Option<PathBuf> {
 }
 
 /// A `package.json` in `folder` that the search passes over because it holds no vendor keys.
+///
+/// The folder is resolved as the search resolves it, so the path compares equal to a config
+/// found beside it, even where `TEMP` is an 8.3 short name.
 pub async fn unclaimed_package_json(folder: &Path) -> Option<PathBuf> {
-    let path = folder.join(PACKAGE_JSON);
+    let path = real_path(folder).ok()?.join(PACKAGE_JSON);
     let text = tokio::fs::read_to_string(&path).await.ok()?;
     (!has_vendor_keys(&text)).then(|| normalize(&path))
 }
