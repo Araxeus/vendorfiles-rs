@@ -223,6 +223,12 @@ pub enum VendorError {
     #[error("'{version}' looks like a version, not a source. Did you mean '{suggestion}'?")]
     VersionAsSource { version: String, suggestion: String },
 
+    /// A font dependency with a folder of its own, where this system finds no fonts.
+    #[error(
+        "vendorDependencies.{name} installs fonts, which this system reads only from the user font folder, so it can't set vendorFolder"
+    )]
+    FontFolderMoved { name: String },
+
     /// A font that Windows would not list or load.
     #[error("could not install the font {font}: {reason}")]
     FontRegistration { font: String, reason: String },

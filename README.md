@@ -1816,7 +1816,8 @@ install = 'font'
 - `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
 - `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
   font's file open.
-- A `vendorFolder` of the dependency's own still decides where the files go.
+- On Windows a `vendorFolder` of the dependency's own still decides where the files go. Linux and
+  macOS read fonts only from their font folder, so there it's an error.
 
 ### Default options
 

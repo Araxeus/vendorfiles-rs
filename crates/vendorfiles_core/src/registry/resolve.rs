@@ -1397,6 +1397,32 @@ programs:
     }
 
     #[test]
+    fn a_font_program_installs_fonts_on_every_host() {
+        let program = one_program(
+            r#"
+repository: https://github.com/ryanoasis/nerd-fonts
+asset: "{release}/JetBrainsMono.tar.xz"
+member: ["JetBrainsMonoNerdFont-*.ttf"]
+install: font
+targets:
+  linux-x86_64: x
+  windows-x86_64: x
+"#,
+        );
+        for host in ["linux-x86_64", "windows-x86_64"] {
+            let entry = for_host("nerd-font", &program, host).unwrap();
+            assert!(
+                entry
+                    .install
+                    .as_ref()
+                    .is_some_and(super::InstallKey::is_font),
+                "{host}"
+            );
+        }
+        assert_eq!(program.needs_version_3(), Some("installs fonts"));
+    }
+
+    #[test]
     fn a_windows_installer_takes_the_place_of_the_tree() {
         let document = program(TOOLCHAIN);
         let entry = for_host("go", &document.programs["go"], "windows-x86_64").unwrap();

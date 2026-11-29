@@ -608,10 +608,19 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .map(Planned::kept_outputs)
         .unwrap_or_default();
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
+    // They are where the lock says, which a moved folder makes differ from the new one.
     if prepared.dependency.fonts
         && let Some(previous) = prepared.previous.as_ref()
     {
-        crate::fonts::unregister(&anchored(&prepared.folder, &previous.files));
+        let lock_dir = prepared
+            .lockfile_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let folder = saved_folder(lock_dir, previous).unwrap_or_else(|| prepared.folder.clone());
+        crate::fonts::unregister(
+            &prepared.dependency.name,
+            &anchored(&folder, &previous.files),
+        );
     }
     let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
     let cleared = match marked {
@@ -1144,7 +1153,7 @@ fn lock_files(
 /// Makes a font dependency's fonts usable once its files are in place.
 fn register_fonts(dependency: &Dependency, folder: &Path, files: &LockFiles) -> Result<()> {
     if dependency.fonts {
-        crate::fonts::register(&anchored(folder, files))?;
+        crate::fonts::register(&dependency.name, folder, &anchored(folder, files))?;
     }
     Ok(())
 }

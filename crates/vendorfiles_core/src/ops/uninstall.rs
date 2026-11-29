@@ -77,14 +77,14 @@ impl Session {
             }
             let fonts = dependency.installs_fonts();
             if fonts {
-                crate::fonts::unregister(&owned.paths());
+                crate::fonts::unregister(name, &owned.paths());
             }
             owned
                 .delete()
                 .await
                 .inspect_err(|error| progress.failed(&error.brief()))?;
             if fonts {
-                crate::fonts::refresh(&crate::fonts::user_folder());
+                crate::fonts::refresh(&folder);
             }
         }
 

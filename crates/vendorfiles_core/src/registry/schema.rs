@@ -145,6 +145,12 @@ impl Program {
             .flatten();
         if self.url.is_some() {
             Some("downloads from a url")
+        } else if self
+            .install
+            .as_ref()
+            .is_some_and(crate::installer::InstallKey::is_font)
+        {
+            Some("installs fonts")
         } else if self.install.is_some() {
             Some("runs an installer")
         } else if !self.bin.is_empty() || explicit.clone().any(|one| one.bin.is_some()) {

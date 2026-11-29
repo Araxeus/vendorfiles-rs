@@ -52,25 +52,29 @@ pub fn is_font(path: &Path) -> bool {
         })
 }
 
-/// Makes the fonts among `files` usable, after they are written.
+/// Makes the fonts among `files`, which dependency `owner` wrote into `folder`, usable.
 ///
 /// # Errors
 ///
 /// On Windows, an error when a font can't be listed in the registry or loaded.
-pub fn register(files: &[PathBuf]) -> Result<()> {
+pub fn register(owner: &str, folder: &Path, files: &[PathBuf]) -> Result<()> {
     let fonts: Vec<&PathBuf> = files.iter().filter(|file| is_font(file)).collect();
     #[cfg(windows)]
     {
         for font in &fonts {
-            windows::register(font)?;
+            windows::register(owner, font)?;
         }
         if !fonts.is_empty() {
             windows::announce();
         }
+        let _ = folder;
     }
     #[cfg(not(windows))]
-    if let Some(folder) = fonts.first().and_then(|font| font.parent()) {
-        refresh(folder);
+    {
+        let _ = owner;
+        if !fonts.is_empty() {
+            refresh(folder);
+        }
     }
     Ok(())
 }
@@ -79,19 +83,19 @@ pub fn register(files: &[PathBuf]) -> Result<()> {
 ///
 /// Windows keeps a loaded font's file open, so it is unloaded first. Nothing here fails, since
 /// a font that was never registered has nothing to undo.
-pub fn unregister(files: &[PathBuf]) {
+pub fn unregister(owner: &str, files: &[PathBuf]) {
     #[cfg(windows)]
     {
         let fonts: Vec<&PathBuf> = files.iter().filter(|file| is_font(file)).collect();
         for font in &fonts {
-            windows::unregister(font);
+            windows::unregister(owner, font);
         }
         if !fonts.is_empty() {
             windows::announce();
         }
     }
     #[cfg(not(windows))]
-    let _ = files;
+    let _ = (owner, files);
 }
 
 /// Refreshes Linux's font cache for `folder`, after fonts there change.
@@ -108,9 +112,10 @@ pub fn refresh(folder: &Path) {
     }
 }
 
-/// The name the registry lists `font` under: its file stem and its kind.
+/// The name the registry lists `font` under: the dependency that owns it, its file stem and its
+/// kind. The owner keeps two dependencies' `Regular.ttf` apart.
 #[cfg_attr(not(windows), allow(dead_code))]
-fn listed_name(font: &Path) -> String {
+fn listed_name(owner: &str, font: &Path) -> String {
     let stem = font
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -119,7 +124,7 @@ fn listed_name(font: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("otc"));
     format!(
-        "{stem} ({})",
+        "{owner}: {stem} ({})",
         if opentype { "OpenType" } else { "TrueType" }
     )
 }
@@ -145,33 +150,38 @@ mod windows {
     }
 
     /// Lists `font` for the current user and loads it.
-    pub(super) fn register(font: &Path) -> Result<()> {
+    pub(super) fn register(owner: &str, font: &Path) -> Result<()> {
         let failed = |reason: String| VendorError::FontRegistration {
             font: font.display().to_string(),
             reason,
         };
-        windows_registry::CURRENT_USER
+        let name = super::listed_name(owner, font);
+        let key = windows_registry::CURRENT_USER
             .create(FONTS_KEY)
-            .and_then(|key| {
-                key.set_string(super::listed_name(font), font.to_string_lossy().as_ref())
-            })
+            .map_err(|error| failed(error.to_string()))?;
+        key.set_string(&name, font.to_string_lossy().as_ref())
             .map_err(|error| failed(error.to_string()))?;
         // SAFETY: a NUL-terminated wide path that outlives the call.
         let loaded = unsafe { AddFontResourceW(wide(font).as_ptr()) };
         if loaded == 0 {
+            let _ = key.remove_value(&name);
             return Err(failed("Windows could not load it".to_owned()));
         }
         Ok(())
     }
 
     /// Unloads `font` and removes its listing, ignoring either one that isn't there.
-    pub(super) fn unregister(font: &Path) {
+    /// The listing is removed only while it still points at `font`.
+    pub(super) fn unregister(owner: &str, font: &Path) {
         // SAFETY: a NUL-terminated wide path that outlives the call.
         unsafe {
             RemoveFontResourceW(wide(font).as_ptr());
         }
-        if let Ok(key) = windows_registry::CURRENT_USER.create(FONTS_KEY) {
-            let _ = key.remove_value(super::listed_name(font));
+        let name = super::listed_name(owner, font);
+        if let Ok(key) = windows_registry::CURRENT_USER.create(FONTS_KEY)
+            && key.get_string(&name).ok().as_deref() == Some(font.to_string_lossy().as_ref())
+        {
+            let _ = key.remove_value(&name);
         }
     }
 
@@ -209,10 +219,13 @@ mod tests {
     #[test]
     fn the_registry_name_says_the_font_kind() {
         assert_eq!(
-            listed_name(Path::new("C:/f/A-Bold.ttf")),
-            "A-Bold (TrueType)"
+            listed_name("nerd-font", Path::new("C:/f/A-Bold.ttf")),
+            "nerd-font: A-Bold (TrueType)"
         );
-        assert_eq!(listed_name(Path::new("C:/f/B.otf")), "B (OpenType)");
+        assert_eq!(
+            listed_name("fonts", Path::new("C:/f/B.otf")),
+            "fonts: B (OpenType)"
+        );
     }
 
     #[test]

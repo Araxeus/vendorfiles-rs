@@ -835,6 +835,17 @@ impl RawDependency {
             .or_else(|| self.installs_fonts().then_some(crate::fonts::FONT_FOLDER))
     }
 
+    /// Checks that fonts land where the system looks for them. Windows loads a font from any
+    /// folder, while Linux and macOS read only the user font folder.
+    fn validate_fonts(&self, name: &str) -> Result<()> {
+        if self.installs_fonts() && self.vendor_folder.is_some() && !cfg!(windows) {
+            return Err(VendorError::FontFolderMoved {
+                name: name.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
     /// Checks that `bin` names files to link without replacing any the dependency writes.
     fn validate_bin(&self, name: &str) -> Result<()> {
         let Some(bin) = self.bin.as_deref().filter(|bin| !bin.is_empty()) else {
@@ -966,6 +977,7 @@ impl RawDependency {
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
         self.validate_bin(name)?;
+        self.validate_fonts(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
                 return Err(VendorError::RepositoryAndUrl {
@@ -1818,6 +1830,31 @@ mod tests {
         let written = entry.config_value().unwrap();
         assert_eq!(written["latest"]["find"]["file"]["json"], "/file");
         assert_eq!(written["latest"]["url"], page);
+    }
+
+    #[test]
+    fn a_font_dependency_lands_in_the_user_font_folder() {
+        let fonts =
+            dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font"}"#);
+        fonts.validate("Foo").unwrap();
+        assert_eq!(fonts.folder_key(), Some(crate::fonts::FONT_FOLDER));
+        assert!(fonts.resolve("Foo").unwrap().fonts);
+        let config = crate::model::VendorConfig::default();
+        assert_eq!(
+            crate::config::dependency_folder(
+                &config,
+                std::path::Path::new("/p/vendor.json"),
+                fonts.folder_key(),
+                "Foo"
+            ),
+            crate::fonts::user_folder().join("Foo")
+        );
+        assert_eq!(
+            err(
+                r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font","bin":["a.ttf"]}"#
+            ),
+            "vendorDependencies.Foo.bin: 'a.ttf' has nothing to link, because fonts are not commands"
+        );
     }
 
     #[test]
