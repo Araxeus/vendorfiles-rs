@@ -541,6 +541,10 @@ files = ['dist/coloris.min.js', { LICENSE = '../licenses/COLORIS_LICENSE' }]
 
 An absolute destination is used exactly as written, like an absolute `vendorFolder`.
 
+A destination that ends in `/` is a folder, and the file keeps its name inside it. With
+`"LICENSE": "docs/"`, the file saves as `docs/LICENSE`. The same works for a file taken out of an
+archive.
+
 If every file has a destination, you can leave out the array:
 
 ```json

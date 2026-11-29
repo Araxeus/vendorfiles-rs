@@ -15,7 +15,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::error::{Result, VendorError};
 use crate::installer::{InstallKey, InstallerOptions};
 use crate::lockfile::{config_files_to_lock_files, flat_files};
-use crate::selection::{Selections, asset_matcher, is_asset_pattern, is_selection};
+use crate::selection::{
+    Member, Selections, asset_matcher, is_asset_pattern, is_member_selection, is_selection,
+};
 use crate::template::{
     basename, browsable_url, expand_url, is_github_url, is_http_url, is_release_path,
     owner_and_name_from_repo_url, replace_version, strip_release_prefix, uses_version,
@@ -319,7 +321,50 @@ pub fn flatten_files(files: &[FileEntry]) -> Vec<FileSpec> {
         }
         true
     });
+    for spec in &mut out {
+        match &mut spec.output {
+            FileTarget::Rename(output) if !is_selection(&spec.input) => {
+                if let Some(file) = into_folder(output, &spec.input) {
+                    *output = file;
+                }
+            }
+            FileTarget::ExtractMap(members) => {
+                for (member, output) in members.iter_mut() {
+                    if is_member_selection(member) {
+                        continue;
+                    }
+                    if let Some(file) = into_folder(output, member) {
+                        *output = file;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     out
+}
+
+/// The file a single file saves as when its destination is a folder, one ending in `/` or
+/// naming `.`. The file keeps its own name inside that folder.
+///
+/// `None` for a destination that names a file, or a source whose name is a placeholder.
+fn into_folder(output: &str, input: &str) -> Option<String> {
+    let folder = if output == "." {
+        ""
+    } else {
+        output.strip_suffix(['/', '\\'])?
+    };
+    let folder = folder.trim_start_matches("./");
+    let folder = if folder == "." { "" } else { folder };
+    let name = basename(input);
+    if name.starts_with('{') && name.ends_with('}') {
+        return None;
+    }
+    Some(if folder.is_empty() {
+        name
+    } else {
+        format!("{folder}/{name}")
+    })
 }
 
 /// The `files` key a `url` dependency's own download goes under.
@@ -1218,12 +1263,26 @@ impl RawDependency {
         // folder named `{tag}/` into `/`.
         let chosen =
             Selections::of(files, "1.0.0", repository).map_err(|invalid| invalid.named(name))?;
-        if !chosen.is_empty() && self.installer(name)?.is_some() {
-            let literal = flat_files(&config_files_to_lock_files(files, "")).len();
-            return Err(VendorError::InstallerNeedsOneFile {
-                name: name.to_owned(),
-                count: literal + chosen.repo.len() + chosen.archives.len(),
+        if self.installer(name)?.is_some() {
+            let archive_member = chosen.archives.iter().flat_map(|archive| {
+                archive
+                    .members
+                    .iter()
+                    .filter(|(_, member)| matches!(member, Member::Selected(_)))
+                    .map(|(member, _)| member)
             });
+            let selected = chosen
+                .repo
+                .iter()
+                .map(|selection| &selection.key)
+                .chain(archive_member)
+                .next();
+            if let Some(key) = selected {
+                return Err(VendorError::InstallerSelects {
+                    name: name.to_owned(),
+                    key: key.clone(),
+                });
+            }
         }
         Ok(())
     }
@@ -1700,6 +1759,30 @@ mod tests {
     }
 
     #[test]
+    fn a_single_file_keeps_its_name_inside_a_folder_destination() {
+        let d = dep(
+            r#"{"files": [{"a/LICENSE": "docs/", "b/README": "./", "COPYING": ".", "x": "y"},
+                {"t.zip": {"t/rg.exe": "bin/", "t/a": "./", "t/*.txt": "./", "t/doc/": "doc/"}}]}"#,
+        );
+        let flat = flatten_files(d.files.as_ref().unwrap());
+        let renamed: Vec<_> = flat[..4]
+            .iter()
+            .map(|spec| match &spec.output {
+                FileTarget::Rename(output) => output.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(renamed, ["docs/LICENSE", "README", "COPYING", "y"]);
+        let FileTarget::ExtractMap(members) = &flat[4].output else {
+            panic!("expected an extract map");
+        };
+        assert_eq!(members["t/rg.exe"], "bin/rg.exe");
+        assert_eq!(members["t/a"], "a");
+        assert_eq!(members["t/*.txt"], "./");
+        assert_eq!(members["t/doc/"], "doc/");
+    }
+
+    #[test]
     fn wrong_types_degrade_to_absent_rather_than_failing_to_parse() {
         let d = dep(r#"{"repository": 42, "files": {"LICENSE": 42}, "locked": "yes"}"#);
         assert!(d.repository.is_none());
@@ -1837,6 +1920,12 @@ mod tests {
         assert_eq!(
             err(&format!(r#"{{{base},"files":["a.exe","b.exe"]}}"#)),
             "vendorDependencies.Foo runs an installer, so its files must name exactly one file to run (they name 2)"
+        );
+        assert_eq!(
+            err(&format!(
+                r#"{{{base},"files":{{"{{release}}/a.zip":{{"*.exe":"./"}}}}}}"#
+            )),
+            "vendorDependencies.Foo runs an installer, so its files must name the one file to run, not the folder or pattern '*.exe'"
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
