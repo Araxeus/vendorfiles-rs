@@ -297,13 +297,10 @@ impl Session {
         )
         .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
-        let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
-            save_path(
-                lockfile_path.parent().unwrap_or_else(|| Path::new(".")),
-                config_path.parent().unwrap_or_else(|| Path::new(".")),
-                &folder,
-            )
-        });
+        let single_lock = self.workspace.config.single_lockfile.is_some();
+        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        let save_path = single_lock.then(|| save_path(lock_dir, config_dir, &folder));
         write_lockfile(
             &dependency.name,
             VendorLock {
@@ -325,7 +322,7 @@ impl Session {
         .await
         .map_err(|error| blame(&progress, error))?;
 
-        if self.workspace.config.single_lockfile.is_some() {
+        if single_lock {
             retire_folder_entry(&dependency.name, &folder, &lockfile_path).await;
         }
 
