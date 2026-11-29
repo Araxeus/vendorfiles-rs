@@ -150,7 +150,7 @@ impl Reporter {
     /// machine-readable output.
     #[must_use]
     pub fn detect() -> Self {
-        Self::new(std::io::stdout().is_terminal() && !ui::pr_mode())
+        Self::new(std::io::stdout().is_terminal() && !ui::quiet())
     }
 
     /// Builds a reporter, choosing explicitly whether to animate.

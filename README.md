@@ -2044,6 +2044,9 @@ installer, and leaves the lockfile alone. The next `vendor sync` sees the config
 lockfile and installs the new versions. A program that updated itself is already at the new
 version, so that sync records it and runs no installer.
 
+`--json` prints the version changes as a JSON list instead of the usual output, as
+[`vendor outdated --json`](#vendor-outdated) does.
+
 `--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
 With `--offline` it can't look for newer versions, so it shows the configured ones.
 
@@ -2053,6 +2056,24 @@ With `--offline` it can't look for newer versions, so it shows the configured on
 
 `vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
 version links to its release page and shows how long ago it came out.
+
+`--json` prints them as a JSON list instead, for scripts and CI. It lists only dependencies whose
+config version is behind, and prints `[]` when none are:
+
+```json
+[
+  {
+    "name": "ripgrep",
+    "source": "https://github.com/BurntSushi/ripgrep",
+    "from": "14.1.0",
+    "to": "14.1.1",
+    "releaseUrl": "https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1",
+    "publishedAt": "2024-09-09T00:00:00+00:00"
+  }
+]
+```
+
+`releaseUrl` and `publishedAt` are `null` when the version doesn't come from a GitHub release.
 
 ---
 

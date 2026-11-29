@@ -38,6 +38,24 @@ pub struct Session {
     /// What each `url` dependency's lookup found this run, by name, so the values that came with
     /// a version need no second request.
     pub(crate) found: std::sync::Mutex<std::collections::HashMap<String, crate::url_source::Found>>,
+    /// Version moves this run made or found, in config order. Filled only in `--json` mode.
+    pub changes: Vec<Change>,
+}
+
+/// One dependency whose version moved, or would move, as `--json` prints it.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Change {
+    pub name: String,
+    /// The repository or `url` the dependency comes from.
+    pub source: String,
+    /// The version in the config before the run. `None` for a new dependency.
+    pub from: Option<String>,
+    pub to: String,
+    /// The GitHub release page for `to`, when there is one.
+    pub release_url: Option<String>,
+    /// When that release was published, in RFC 3339.
+    pub published_at: Option<String>,
 }
 
 impl Session {
@@ -56,6 +74,7 @@ impl Session {
             workspace,
             progress: Arc::new(progress),
             found: std::sync::Mutex::default(),
+            changes: Vec::new(),
         }
     }
 }

@@ -6,6 +6,7 @@ release)
 Options:
   --pr                 Output pull request text for gh action (default: false)
   --no-install         Write the new versions to the config, download nothing
+  --json               Print the version changes as JSON
   --dry-run            Print what updating does, change nothing
   --offline            With --dry-run, skip the network
   --allow-installers   Run installers from a config that is not your own

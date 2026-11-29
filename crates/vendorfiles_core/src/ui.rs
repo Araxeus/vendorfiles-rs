@@ -21,6 +21,26 @@ pub fn pr_mode() -> bool {
     PR_MODE.load(Ordering::Relaxed)
 }
 
+/// `--json` mode: suppresses INFO/SUCCESS/WARNING and result lines so only the JSON reaches stdout.
+static JSON_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Enables or disables `--json` mode for the remainder of the process.
+pub fn set_json_mode(enabled: bool) {
+    JSON_MODE.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether `--json` mode is active.
+#[must_use]
+pub fn json_mode() -> bool {
+    JSON_MODE.load(Ordering::Relaxed)
+}
+
+/// Whether stdout belongs to `--pr` or `--json` output.
+#[must_use]
+pub fn quiet() -> bool {
+    pr_mode() || json_mode()
+}
+
 macro_rules! color_fn {
     ($(#[$meta:meta])* $name:ident, $code:literal) => {
         $(#[$meta])*
@@ -98,25 +118,25 @@ pub fn rule() -> String {
     dim(&"─".repeat(usize::from(width)))
 }
 
-/// Prints `WARNING: {message}` in yellow to stderr, unless `--pr` mode is active.
+/// Prints `WARNING: {message}` in yellow to stderr, unless [`quiet`].
 pub fn warning(message: impl Display) {
-    if pr_mode() {
+    if quiet() {
         return;
     }
     crate::progress::print_err(&yellow(&format!("WARNING: {message}")));
 }
 
-/// Prints `SUCCESS: {message}` in green to stdout, unless `--pr` mode is active.
+/// Prints `SUCCESS: {message}` in green to stdout, unless [`quiet`].
 pub fn success(message: impl Display) {
-    if pr_mode() {
+    if quiet() {
         return;
     }
     crate::progress::print_out(&green(&format!("SUCCESS: {message}")));
 }
 
-/// Prints `INFO: {message}` in cyan to stdout, unless `--pr` mode is active.
+/// Prints `INFO: {message}` in cyan to stdout, unless [`quiet`].
 pub fn info(message: impl Display) {
-    if pr_mode() {
+    if quiet() {
         return;
     }
     crate::progress::print_out(&cyan(&format!("INFO: {message}")));

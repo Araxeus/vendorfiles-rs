@@ -106,6 +106,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     {
         vendorfiles_core::ui::set_pr_mode(true);
     }
+    let json = cli.command.json();
+    vendorfiles_core::ui::set_json_mode(json);
 
     let config_location = cli.config;
     let workspace = match Workspace::load(config_location.as_deref()).await {
@@ -147,6 +149,9 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     session.allow_installers |= cli.command.allows_installers();
 
     let outcome = run_command(&mut session, cli.command).await;
+    if json && outcome.is_ok() {
+        println!("{}", serde_json::to_string_pretty(&session.changes)?);
+    }
 
     let already_said = outcome
         .as_ref()
@@ -261,7 +266,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             }
         }
 
-        Command::Outdated => {
+        Command::Outdated { .. } => {
             session
                 .sync(SyncOptions {
                     should_update: true,

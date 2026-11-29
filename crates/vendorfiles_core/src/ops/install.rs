@@ -28,7 +28,7 @@ use crate::model::{
     flatten_files,
 };
 use crate::ops::expand::{Fetched, Planned, download_selected};
-use crate::ops::{OpResult, Session};
+use crate::ops::{Change, OpResult, Session};
 use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
@@ -344,6 +344,7 @@ impl Session {
         }
 
         if options.should_update {
+            self.note_change(&dependency, &version).await;
             match old_version.as_deref() {
                 Some(old) if old != version => progress.updated(old, &version),
                 _ => progress.installed(&version),
@@ -357,12 +358,19 @@ impl Session {
 
     /// Prints the `outdated` line for a stale dependency, and settles the row quietly otherwise.
     async fn report_outdated(
-        &self,
+        &mut self,
         dependency: &Dependency,
         version: &str,
         needs_update: bool,
         progress: &progress::Dependency,
     ) {
+        if ui::json_mode() {
+            if needs_update {
+                self.note_change(dependency, version).await;
+            }
+            progress.finish_quietly();
+            return;
+        }
         // An unversioned `url` dependency has nothing newer to offer.
         if needs_update && !(version.is_empty() && dependency.is_url()) {
             let release = self.release_of(dependency, version).await;
@@ -383,11 +391,30 @@ impl Session {
         self.record(dependency, &version)
             .await
             .map_err(|error| blame(progress, error))?;
+        self.note_change(dependency, &version).await;
         match dependency.version.as_deref() {
             Some(old) if old != version => progress.updated(old, &version),
             _ => progress.installed(&version),
         }
         Ok(Some(version))
+    }
+
+    /// Records that `dependency` moves to `version`, for `--json`. Does nothing outside it, or
+    /// when the version stays the same.
+    async fn note_change(&mut self, dependency: &Dependency, version: &str) {
+        if !ui::json_mode() || version.is_empty() || dependency.version.as_deref() == Some(version)
+        {
+            return;
+        }
+        let release = self.release_of(dependency, version).await;
+        self.changes.push(Change {
+            name: dependency.name.clone(),
+            source: dependency.repository.clone(),
+            from: dependency.version.clone().filter(|v| !v.is_empty()),
+            to: version.to_owned(),
+            release_url: release.as_ref().map(|release| release.url.clone()),
+            published_at: release.and_then(|release| release.date),
+        });
     }
 
     /// The GitHub release `version` came from, for `outdated` to link and date. `None` for a
@@ -410,6 +437,7 @@ impl Session {
         Some(ReleaseLink {
             url: release.html_url.to_string(),
             published: release.published_at.map(|at| at.timestamp()),
+            date: release.published_at.map(|at| at.to_rfc3339()),
         })
     }
 
@@ -584,6 +612,8 @@ struct ReleaseLink {
     url: String,
     /// Unix seconds.
     published: Option<i64>,
+    /// RFC 3339.
+    date: Option<String>,
 }
 
 /// The link files `bin` writes for `dependency`, relative to its folder. An installer keeps none.

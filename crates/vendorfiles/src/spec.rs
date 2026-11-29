@@ -207,6 +207,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--json",
+                arity: Arity::None,
+                display: "--json",
+            },
+            OptionSpec {
+                short: None,
                 long: "--dry-run",
                 arity: Arity::None,
                 display: "--dry-run",
@@ -230,7 +236,12 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "outdated",
         aliases: &["o"],
         max_operands: Some(0),
-        options: &[],
+        options: &[OptionSpec {
+            short: None,
+            long: "--json",
+            arity: Arity::None,
+            display: "--json",
+        }],
         help: include_str!("help/outdated.txt"),
     },
     CommandSpec {

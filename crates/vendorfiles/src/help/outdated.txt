@@ -3,9 +3,11 @@ Usage: vendor outdated|o [options]
 List outdated dependencies
 
 Options:
+  --json      Print the newer versions as JSON
   -h, --help  display help for command
 
 Examples:
     vendor outdated
     vendor o
+    vendor outdated --json
 
