@@ -297,8 +297,8 @@ mod tests {
     use crate::model::FileEntry;
     use crate::ops::install::archive_name;
     use crate::selection::pick_asset;
-    use crate::template::{expand_url, is_http_url, replace_version, strip_release_prefix};
-    use crate::url_source::{fetch, latest_version};
+    use crate::template::{is_http_url, replace_version, strip_release_prefix};
+    use crate::url_source::{UrlSource, fetch, latest};
 
     const REGISTRY: &str = r#"
 version: 1
@@ -613,20 +613,25 @@ programs:
         println!("verified {checked} asset names against live releases");
     }
 
-    /// The version a `url` program resolves to, as an install would resolve it.
+    /// The version a `url` program resolves to, as an install would resolve it, with its source
+    /// holding the values found alongside.
     async fn url_version(
         github: &crate::GitHubClient,
         canonical: &str,
         program: &super::schema::Program,
         problems: &mut Vec<String>,
-    ) -> Option<String> {
-        let source = program
+    ) -> Option<(String, UrlSource)> {
+        let mut source = program
             .latest
             .clone()
             .unwrap_or_default()
             .source(program.url.clone().unwrap_or_default());
-        match latest_version(github.http(), &source).await {
-            Ok(version) => Some(version.unwrap_or_default()),
+        match latest(github.http(), &source).await {
+            Ok(found) => {
+                let found = found.unwrap_or_default();
+                source.values = found.values;
+                Some((found.version, source))
+            }
             Err(error) => {
                 problems.push(format!("{canonical}: no usable version ({error})"));
                 None
@@ -643,10 +648,10 @@ programs:
         program: &super::schema::Program,
         problems: &mut Vec<String>,
     ) -> usize {
-        let Some(version) = url_version(github, canonical, program, problems).await else {
+        let Some((version, source)) = url_version(github, canonical, program, problems).await
+        else {
             return 0;
         };
-        let url = program.url.as_deref().unwrap_or_default();
         let mut checked = 0;
         for host in program.targets.keys() {
             let entry = match super::resolve::for_host(canonical, program, host) {
@@ -657,7 +662,7 @@ programs:
                 }
             };
             for (asset, _) in assets(&entry) {
-                let wanted = replace_version(&expand_url(asset, url), &version);
+                let wanted = source.download_url(asset, &version);
                 match fetch(github.http(), &wanted).await {
                     Ok(_) => checked += 1,
                     Err(error) => {
@@ -678,6 +683,7 @@ programs:
         github: &crate::GitHubClient,
         program: &super::schema::Program,
         repo: Option<&crate::Repository>,
+        source: &UrlSource,
         asset: &str,
         tag: &str,
     ) -> (String, crate::Result<reqwest::Response>) {
@@ -696,10 +702,7 @@ programs:
                 .await;
             return (asset_name, response);
         }
-        let url = replace_version(
-            &expand_url(asset, program.url.as_deref().unwrap_or_default()),
-            tag,
-        );
+        let url = source.download_url(asset, tag);
         // Named after where the URL lands, as the install path names it.
         let response = fetch(github.http(), &url).await;
         let landed = response.as_ref().map_or(url.as_str(), |r| r.url().as_str());
@@ -840,6 +843,7 @@ programs:
                 .repository
                 .as_deref()
                 .map(|repository| owner_and_name_from_repo_url(repository).expect("a GitHub URL"));
+            let mut source = UrlSource::default();
             let tag = match &repo {
                 Some(repo) => match github
                     .latest_release(repo, program.release_regex.as_deref())
@@ -852,14 +856,17 @@ programs:
                     }
                 },
                 None => match url_version(&github, canonical, program, &mut problems).await {
-                    Some(version) => version,
+                    Some((version, found)) => {
+                        source = found;
+                        version
+                    }
                     None => continue,
                 },
             };
 
             for (asset, wanted_members) in archives {
                 let (asset_name, response) =
-                    fetch_archive(&github, program, repo.as_ref(), &asset, &tag).await;
+                    fetch_archive(&github, program, repo.as_ref(), &source, &asset, &tag).await;
                 let response = match response {
                     Ok(response) => response,
                     Err(error) => {

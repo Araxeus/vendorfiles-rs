@@ -94,11 +94,23 @@ pub enum VendorError {
     KeyNotString { key: String },
 
     /// A `latest` that is neither a URL nor an object of the keys it takes.
-    #[error("config key '{key}' must be a URL or {{ url, regex, selector, json }}")]
+    #[error("config key '{key}' must be a URL or {{ url, regex, selector, json, find }}")]
     InvalidLatestKey { key: String },
 
+    /// A `latest.find` lookup that cannot work.
+    #[error("config key 'vendorDependencies.{name}.latest.find.{key}' {reason}")]
+    InvalidFindKey {
+        name: String,
+        key: String,
+        reason: String,
+    },
+
+    /// A `latest.find` that is not a map of lookups, or a lookup key it does not take.
+    #[error("config key '{key}' must be a map of lookups, each {{ url, regex, selector, json }}")]
+    InvalidLookupKey { key: String },
+
     /// A key inside `latest` that it does not take.
-    #[error("config key '{key}' is unknown. 'latest' takes {{ url, regex, selector, json }}")]
+    #[error("config key '{key}' is unknown. 'latest' takes {{ url, regex, selector, json, find }}")]
     UnknownLatestKey { key: String },
 
     #[error("config key 'vendorDependencies.{name}.alias' must be a name or a list of names")]
@@ -302,6 +314,29 @@ pub enum VendorError {
     /// A `latest` page answered, but nothing in the answer reads as a version.
     #[error("found no version at {url}")]
     NoVersionAt { url: String },
+
+    /// The values a `url` dependency's URLs need are known for another version only.
+    #[error(
+        "{name} needs the values 'latest' finds with {version}, but the page now shows '{latest}'. Run 'vendor update {name}'"
+    )]
+    ValuesNotFound {
+        name: String,
+        version: String,
+        latest: String,
+    },
+
+    /// A download whose digest is not the one its `latest` page published.
+    #[error("{file} does not match its published {algorithm}: expected {expected}, got {actual}")]
+    ChecksumMismatch {
+        file: String,
+        algorithm: &'static str,
+        expected: String,
+        actual: String,
+    },
+
+    /// A `latest.find` lookup answered, but nothing in the answer reads as its value.
+    #[error("found no value for '{name}' at {url}")]
+    NoValueAt { name: String, url: String },
 
     /// A `latest` page refused the request with a status other than 404.
     #[error("looking up the version at {url} failed: {source}")]

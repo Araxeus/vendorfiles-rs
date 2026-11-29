@@ -348,6 +348,10 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
                             key: format!("{prefix}.latest.{key}"),
                         });
                     }
+                    if key == "find" {
+                        check_find(&format!("{prefix}.latest.find"), value)?;
+                        continue;
+                    }
                     // YAML reads an unquoted `latest: {url}` as a map whose `url` is null.
                     if !value.is_string() {
                         return Err(VendorError::KeyNotString {
@@ -364,6 +368,28 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
             Some(_) => {
                 return Err(VendorError::InvalidLatestKey {
                     key: format!("{prefix}.latest"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a `latest.find` that is not a map of lookups, each a map of strings under the keys a
+/// lookup takes.
+fn check_find(prefix: &str, find: &serde_json::Value) -> Result<()> {
+    let invalid = |key: String| VendorError::InvalidLookupKey { key };
+    let lookups = find.as_object().ok_or_else(|| invalid(prefix.to_owned()))?;
+    for (name, lookup) in lookups {
+        let at = format!("{prefix}.{name}");
+        let fields = lookup.as_object().ok_or_else(|| invalid(at.clone()))?;
+        for (key, value) in fields {
+            if !Latest::LOOKUP_KEYS.contains(&key.as_str()) {
+                return Err(invalid(format!("{at}.{key}")));
+            }
+            if !value.is_string() {
+                return Err(VendorError::KeyNotString {
+                    key: format!("{at}.{key}"),
                 });
             }
         }
@@ -509,12 +535,14 @@ mod tests {
         );
         assert_eq!(
             message(r#"{"default":{"latest":["v1"]}}"#).as_deref(),
-            Some("config key 'default.latest' must be a URL or { url, regex, selector, json }")
+            Some(
+                "config key 'default.latest' must be a URL or { url, regex, selector, json, find }"
+            )
         );
         assert_eq!(
             message(r#"{"default":{"latest":{"versionRegex":"v1"}}}"#).as_deref(),
             Some(
-                "config key 'default.latest.versionRegex' is unknown. 'latest' takes { url, regex, selector, json }"
+                "config key 'default.latest.versionRegex' is unknown. 'latest' takes { url, regex, selector, json, find }"
             )
         );
         // YAML's unquoted `latest: {url}` is a map holding a null.
@@ -529,7 +557,19 @@ mod tests {
             message(r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{}}}}"#)
                 .as_deref(),
             Some(
-                "config key 'vendorDependencies.a.latest' must be a URL or { url, regex, selector, json }"
+                "config key 'vendorDependencies.a.latest' must be a URL or { url, regex, selector, json, find }"
+            )
+        );
+        assert_eq!(
+            message(r#"{"default":{"latest":{"find":{"f":{"jsonPointer":"/x"}}}}}"#).as_deref(),
+            Some(
+                "config key 'default.latest.find.f.jsonPointer' must be a map of lookups, each { url, regex, selector, json }"
+            )
+        );
+        assert_eq!(
+            message(r#"{"default":{"latest":{"find":{"f":{"json":null}}}}}"#).as_deref(),
+            Some(
+                "config key 'default.latest.find.f.json' must be a string. In YAML, quote a value that starts with '{'"
             )
         );
         for fine in [

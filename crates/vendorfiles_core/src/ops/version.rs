@@ -8,7 +8,7 @@ use crate::installer;
 use crate::lockfile::{expanded_lock, flat_files, locked_matches, read_lockfile, saved_folder};
 use crate::model::{Dependency, Repository, Source};
 use crate::ops::Session;
-use crate::url_source::latest_version;
+use crate::url_source::latest;
 
 /// Whether a failed release lookup means the repository simply has no release.
 ///
@@ -44,10 +44,15 @@ impl Session {
             // Without a `latest` the dependency is unversioned: the configured version
             // stands, and an empty one means "install once".
             Source::Url(source) => {
-                let latest = latest_version(self.github.http(), source).await?;
-                return Ok(latest
-                    .or_else(|| dependency.version.clone())
-                    .unwrap_or_default());
+                let Some(found) = latest(self.github.http(), source).await? else {
+                    return Ok(dependency.version.clone().unwrap_or_default());
+                };
+                let version = found.version.clone();
+                self.found
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(dependency.name.clone(), found);
+                return Ok(version);
             }
         };
         if let Some(path) = dependency.hash_version_target()? {
@@ -90,6 +95,59 @@ impl Session {
             // An install reports a missing repository once its downloads fail, so a repository
             // without releases costs no extra request here.
             Err(_) => Ok(String::new()),
+        }
+    }
+
+    /// Gives a `url` dependency the values its lookup finds with `version`.
+    ///
+    /// They come from this run's lookup, then from the lockfile, which keeps what the last
+    /// install found. Without either, the lookup runs now, and its values count only when it
+    /// finds the same version.
+    pub(crate) async fn attach_values(
+        &self,
+        dependency: &mut Dependency,
+        version: &str,
+    ) -> Result<()> {
+        let name = dependency.name.clone();
+        let folder = self
+            .workspace
+            .dependency_folder(dependency.vendor_folder.as_deref(), &name);
+        let Source::Url(source) = &mut dependency.source else {
+            return Ok(());
+        };
+        if version.is_empty() || !source.finds_values() {
+            return Ok(());
+        }
+        let cached = self
+            .found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&name)
+            .filter(|found| found.version == version)
+            .map(|found| found.values.clone());
+        if let Some(values) = cached {
+            source.values = values;
+            return Ok(());
+        }
+        let lockfile_path = self.workspace.lockfile_path(&folder);
+        if let Ok(lockfile) = read_lockfile(&lockfile_path).await
+            && let Some(locked) = lockfile
+                .get(&name)
+                .filter(|locked| locked.version == version && !locked.values.is_empty())
+        {
+            source.values.clone_from(&locked.values);
+            return Ok(());
+        }
+        match latest(self.github.http(), source).await? {
+            Some(found) if found.version == version => {
+                source.values = found.values;
+                Ok(())
+            }
+            found => Err(VendorError::ValuesNotFound {
+                name,
+                version: version.to_owned(),
+                latest: found.map(|found| found.version).unwrap_or_default(),
+            }),
         }
     }
 
@@ -138,6 +196,12 @@ impl Session {
             return true;
         };
         if locked.version != new_version {
+            return true;
+        }
+        // A rebuild publishes a new file at the same version, like GIMP's `-setup-2`.
+        if let Source::Url(source) = &dependency.source
+            && source.values != locked.values
+        {
             return true;
         }
         // A changed `url` downloads from somewhere else, even at the same version.

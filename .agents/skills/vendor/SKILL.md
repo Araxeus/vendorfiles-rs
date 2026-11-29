@@ -82,7 +82,8 @@ version comes from:
 ```
 
 `latest` also takes an object, `{ url, regex, selector, json }`, whose `regex`, `selector` or `json`
-picks the version out of a page, HTML element or JSON answer. The README section "Downloading from other sites" explains each.
+picks the version out of a page, HTML element or JSON answer. Named groups in `regex` and
+`latest.find` lookups read more values, like a file name or a checksum, into `{name}` placeholders. The README section "Downloading from other sites" explains each.
 
 ## 4. Other keys
 

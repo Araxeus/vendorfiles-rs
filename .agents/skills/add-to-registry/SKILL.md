@@ -39,6 +39,7 @@ version. Many sites have one, so look before scraping a page. Prefer the first t
 | JSON with versions inside objects or arrays | `json` with a `*` segment, like `*/version` | Go's `go.dev/dl/?mode=json` |
 | XML with a version field | `selector`, with `::attr(name)` for an attribute | A VS Code manifest's `Identity::attr(Version)` |
 | A redirect to a file named after the version | `regex` on the redirected URL | `file-pilot`, `curl` |
+| A download URL with parts no template builds, like a year folder or a rebuild number | Named groups in `regex`, or `find` lookups | sqlite, GIMP in the README section "Reading other values from the page" |
 | Only an HTML page | `selector` or `regex` | `wiztree`'s download page |
 
 Fetch the `latest` URL and check that it gives the version you expect, then request each host's

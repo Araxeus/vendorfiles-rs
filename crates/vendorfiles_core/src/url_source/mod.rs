@@ -12,10 +12,12 @@ pub mod tags;
 
 use std::time::Duration;
 
+use indexmap::IndexMap;
 use reqwest::header::CONTENT_TYPE;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VendorError};
-use crate::template::expand_url;
+use crate::template::{expand_url, replace_values, replace_version};
 
 /// A protocol v2 `ls-refs` request for tags alone.
 const LS_TAGS: &[u8] = b"0014command=ls-refs\n0001001aref-prefix refs/tags/\n0000";
@@ -44,13 +46,144 @@ const MAX_REFS_BODY: usize = 64 << 20;
 const MAX_VERSION_LEN: usize = 128;
 
 /// Where a URL dependency downloads from and how its version is found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UrlSource {
     pub url: String,
     pub version_url: Option<String>,
     pub version_regex: Option<String>,
     pub version_selector: Option<String>,
     pub version_json_pointer: Option<String>,
+    /// `latest.find`: values to read alongside the version, by name.
+    pub find: IndexMap<String, Lookup>,
+    /// The values found for the version being installed. They fill placeholders of the same
+    /// names in the URLs this source downloads.
+    pub values: IndexMap<String, String>,
+}
+
+/// One `latest.find` entry: where a value comes from, and how to read it.
+///
+/// Without a `url` it reads the page `latest` fetched. `regex`, `selector` and `json` work as
+/// they do for the version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lookup {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<String>,
+}
+
+/// A digest a download must have, as a found value published it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checksum {
+    pub algorithm: &'static str,
+    /// Lowercase hex.
+    pub hex: String,
+}
+
+/// Checks that the file at `path`, downloaded for `file`, has `checksum`'s digest.
+///
+/// # Errors
+///
+/// [`VendorError::ChecksumMismatch`] when it differs, and an I/O error when the file can't be read.
+pub async fn verify(path: &std::path::Path, checksum: &Checksum, file: &str) -> Result<()> {
+    let owned = path.to_owned();
+    let algorithm = checksum.algorithm;
+    let actual = tokio::task::spawn_blocking(move || digest(&owned, algorithm))
+        .await
+        .map_err(|error| VendorError::Http(error.to_string()))??;
+    if actual == checksum.hex {
+        return Ok(());
+    }
+    Err(VendorError::ChecksumMismatch {
+        file: file.to_owned(),
+        algorithm,
+        expected: checksum.hex.clone(),
+        actual,
+    })
+}
+
+/// The lowercase hex digest of the file at `path`.
+fn digest(path: &std::path::Path, algorithm: &str) -> std::io::Result<String> {
+    use sha2::Digest as _;
+
+    fn hash<D: sha2::Digest + std::io::Write>(
+        mut hasher: D,
+        path: &std::path::Path,
+    ) -> std::io::Result<String> {
+        std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
+        Ok(hasher
+            .finalize()
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            }))
+    }
+    match algorithm {
+        "sha512" => hash(sha2::Sha512::new(), path),
+        "sha3_256" => hash(sha3::Sha3_256::new(), path),
+        _ => hash(sha2::Sha256::new(), path),
+    }
+}
+
+/// What a lookup found: the version, and the values its named groups and `find` gave.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub version: String,
+    pub values: IndexMap<String, String>,
+}
+
+impl UrlSource {
+    /// Whether installing needs found values, because the lookup produces some.
+    #[must_use]
+    pub fn finds_values(&self) -> bool {
+        !self.find.is_empty()
+            || self
+                .version_regex
+                .as_deref()
+                .and_then(|re| fancy_regex::Regex::new(re).ok())
+                .is_some_and(|re| {
+                    re.capture_names()
+                        .flatten()
+                        .any(|name| !matches!(name, "version" | "value"))
+                })
+    }
+
+    /// The digest a found value says the `url` download must have: `sha512`, `sha256` or
+    /// `sha3_256`, in that order.
+    #[must_use]
+    pub fn checksum(&self) -> Option<Checksum> {
+        ["sha512", "sha256", "sha3_256"]
+            .into_iter()
+            .find_map(|algorithm| {
+                self.values.get(algorithm).map(|hex| Checksum {
+                    algorithm,
+                    hex: hex.to_ascii_lowercase(),
+                })
+            })
+    }
+
+    /// Whether `input` downloads the `url` itself, the file a published checksum is for.
+    #[must_use]
+    pub fn is_url_download(&self, input: &str, version: &str) -> bool {
+        self.download_url(input, version) == self.download_url("{url}", version)
+    }
+
+    /// The URL `input` downloads from at `version`: `{url}`, then the found values, then the
+    /// version placeholders.
+    #[must_use]
+    pub fn download_url(&self, input: &str, version: &str) -> String {
+        replace_version(
+            &replace_values(&expand_url(input, &self.url), &self.values),
+            version,
+        )
+    }
 }
 
 /// Whether `version_url` names a git repository, read for its tags.
@@ -63,14 +196,25 @@ pub fn is_git_url(version_url: &str) -> bool {
 
 /// The latest version of `source`, or `None` when it has no `latest`.
 ///
+/// # Errors
+///
+/// As [`latest`].
+pub async fn latest_version(http: &reqwest::Client, source: &UrlSource) -> Result<Option<String>> {
+    Ok(latest(http, source).await?.map(|found| found.version))
+}
+
+/// The latest version of `source` and the values found with it, or `None` when it has no
+/// `latest`.
+///
 /// `{url}` in the `latest` URL expands to the `url`, so a download can hold its own version.
 ///
 /// # Errors
 ///
 /// [`VendorError::NoVersionAt`] when the answer holds no version or is a 404,
+/// [`VendorError::NoValueAt`] when a `find` lookup reads nothing,
 /// [`VendorError::RequestFailed`] for any other refusal, and [`VendorError::Http`] when the host
 /// cannot be reached or takes longer than [`LOOKUP_TIMEOUT`].
-pub async fn latest_version(http: &reqwest::Client, source: &UrlSource) -> Result<Option<String>> {
+pub async fn latest(http: &reqwest::Client, source: &UrlSource) -> Result<Option<Found>> {
     let Some(version_url) = source.version_url.as_deref() else {
         return Ok(None);
     };
@@ -85,12 +229,12 @@ pub async fn latest_version(http: &reqwest::Client, source: &UrlSource) -> Resul
         })
 }
 
-/// [`latest_version`] without its deadline.
+/// [`latest`] without its deadline.
 async fn look_up(
     http: &reqwest::Client,
     source: &UrlSource,
     version_url: &str,
-) -> Result<Option<String>> {
+) -> Result<Option<Found>> {
     let miss = || VendorError::NoVersionAt {
         url: version_url.to_owned(),
     };
@@ -112,58 +256,173 @@ async fn look_up(
         .transpose()
         .map_err(|_| miss())?;
 
-    let found = if is_git_url(version_url) {
-        let mut tags = git_tags(http, version_url)
-            .await
-            .map_err(refused)?
-            .ok_or_else(miss)?;
-        tags.retain(|tag| is_plausible_version(tag));
-        let latest = tags::latest_tag(&tags, regex.as_ref());
-        // A monorepo tags its packages, which count only when a regex picks one.
-        if latest.is_none()
-            && regex.is_none()
-            && let Some(example) = tags.iter().find(|tag| tag.contains('@'))
-        {
-            return Err(VendorError::OnlyPackageTags {
-                url: version_url.to_owned(),
-                example: example.clone(),
-            });
-        }
-        latest
-    } else {
-        let response = send(http.get(version_url)).await.map_err(refused)?;
-
-        // A redirect can carry the version in its target, like `/latest` to `/v1.2.3/tool.zip`.
-        // Without one, the URL is the configured `latest` URL and says nothing new.
-        let redirected = reqwest::Url::parse(version_url).ok().as_ref() != Some(response.url());
-        if redirected
-            && source.version_selector.is_none()
-            && source.version_json_pointer.is_none()
-            && let Some(version) = regex
-                .as_ref()
-                .and_then(|re| page::extract_version(response.url().as_str(), Some(re)))
-                .filter(|version| is_plausible_version(version))
-        {
-            return Ok(Some(version));
-        }
-
-        let body = read_capped(response, MAX_VERSION_BODY).await?;
-        let body = String::from_utf8_lossy(&body);
-        if let Some(pointer) = source.version_json_pointer.as_deref() {
-            page::find_json_version(&body, pointer, regex.as_ref())
+    // The texts the version came from, which named groups read too, and the page that `find`
+    // lookups without a URL read.
+    let (found, texts, page): (Option<String>, Vec<String>, Option<String>) =
+        if is_git_url(version_url) {
+            let mut tags = git_tags(http, version_url)
+                .await
+                .map_err(refused)?
+                .ok_or_else(miss)?;
+            tags.retain(|tag| is_plausible_version(tag));
+            let latest = tags::latest_tag(&tags, regex.as_ref());
+            // A monorepo tags its packages, which count only when a regex picks one.
+            if latest.is_none()
+                && regex.is_none()
+                && let Some(example) = tags.iter().find(|tag| tag.contains('@'))
+            {
+                return Err(VendorError::OnlyPackageTags {
+                    url: version_url.to_owned(),
+                    example: example.clone(),
+                });
+            }
+            // The version is the whole tag, which is what a regex's named groups read.
+            (latest.clone(), latest.into_iter().collect(), None)
         } else {
-            let selector = source
-                .version_selector
-                .as_deref()
-                .map(|text| page::VersionSelector::parse(text).ok_or_else(miss))
-                .transpose()?;
-            page::find_version(&body, selector.as_ref(), regex.as_ref())
+            let response = send(http.get(version_url)).await.map_err(refused)?;
+
+            // A redirect can carry the version in its target, like `/latest` to `/v1.2.3/tool.zip`.
+            // Without one, the URL is the configured `latest` URL and says nothing new.
+            let redirected = reqwest::Url::parse(version_url).ok().as_ref() != Some(response.url());
+            let target = response.url().as_str().to_owned();
+            let from_target = if redirected
+                && source.version_selector.is_none()
+                && source.version_json_pointer.is_none()
+            {
+                regex
+                    .as_ref()
+                    .and_then(|re| page::extract_version(&target, Some(re)))
+                    .filter(|version| is_plausible_version(version))
+            } else {
+                None
+            };
+            if let Some(version) = from_target {
+                // The redirect target can be a large download, so it is read only for a lookup
+                // that needs the page.
+                let page = if source.find.values().any(|lookup| lookup.url.is_none()) {
+                    Some(body_text(response).await?)
+                } else {
+                    None
+                };
+                (Some(version), vec![target], page)
+            } else {
+                let body = body_text(response).await?;
+                let selector = source
+                    .version_selector
+                    .as_deref()
+                    .map(|text| page::VersionSelector::parse(text).ok_or_else(miss))
+                    .transpose()?;
+                let pointer = source.version_json_pointer.as_deref();
+                let version = pointer.map_or_else(
+                    || page::find_version(&body, selector.as_ref(), regex.as_ref()),
+                    |pointer| page::find_json_version(&body, pointer, regex.as_ref()),
+                );
+                let texts = page::texts(&body, selector.as_ref(), pointer);
+                (version, texts, Some(body))
+            }
+        };
+    let version = found
+        .filter(|version| is_plausible_version(version))
+        .ok_or_else(miss)?;
+
+    let mut values = regex
+        .as_ref()
+        .and_then(|re| {
+            texts
+                .iter()
+                .find(|text| {
+                    *text == &version
+                        || page::extract_version(text, Some(re)).as_deref() == Some(&version)
+                })
+                .map(|text| page::named_values(text, re))
+        })
+        .unwrap_or_default();
+    find_all(
+        http,
+        source,
+        version_url,
+        &version,
+        &mut values,
+        page.as_deref(),
+    )
+    .await?;
+    Ok(Some(Found { version, values }))
+}
+
+/// Runs every `find` lookup in order, adding each value to `values`.
+async fn find_all(
+    http: &reqwest::Client,
+    source: &UrlSource,
+    version_url: &str,
+    version: &str,
+    values: &mut IndexMap<String, String>,
+    page: Option<&str>,
+) -> Result<()> {
+    for (name, lookup) in &source.find {
+        let value = find(http, source, (name, lookup), version, values, page)
+            .await
+            .map_err(|error| match error {
+                VendorError::RequestFailed { status: 404, .. } => VendorError::NoValueAt {
+                    name: name.clone(),
+                    url: lookup.url.clone().unwrap_or_else(|| version_url.to_owned()),
+                },
+                other => other,
+            })?;
+        values.insert(name.clone(), value);
+    }
+    Ok(())
+}
+
+/// The value one `find` lookup reads, at `version` and after the values found before it.
+async fn find(
+    http: &reqwest::Client,
+    source: &UrlSource,
+    (name, lookup): (&str, &Lookup),
+    version: &str,
+    values: &IndexMap<String, String>,
+    page: Option<&str>,
+) -> Result<String> {
+    let fetched;
+    let (body, at) = match lookup.url.as_deref() {
+        None => (
+            page.ok_or_else(|| VendorError::NoValueAt {
+                name: name.to_owned(),
+                url: source.version_url.clone().unwrap_or_default(),
+            })?,
+            source.version_url.clone().unwrap_or_default(),
+        ),
+        Some(url) => {
+            let url = replace_version(
+                &replace_values(&expand_url(url, &source.url), values),
+                version,
+            );
+            fetched = body_text(send(http.get(&url)).await?).await?;
+            (fetched.as_str(), url)
         }
     };
-    found
-        .filter(|version| is_plausible_version(version))
-        .map(Some)
-        .ok_or_else(miss)
+    let none = || VendorError::NoValueAt {
+        name: name.to_owned(),
+        url: at.clone(),
+    };
+    let selector = lookup
+        .selector
+        .as_deref()
+        .map(|text| page::VersionSelector::parse(text).ok_or_else(none))
+        .transpose()?;
+    let regex = lookup
+        .regex
+        .as_deref()
+        .map(fancy_regex::Regex::new)
+        .transpose()
+        .map_err(|_| none())?;
+    let texts = page::texts(body, selector.as_ref(), lookup.json.as_deref());
+    page::find_value(&texts, regex.as_ref()).ok_or_else(none)
+}
+
+/// The response body as text, cut off at [`MAX_VERSION_BODY`].
+async fn body_text(response: reqwest::Response) -> Result<String> {
+    let body = read_capped(response, MAX_VERSION_BODY).await?;
+    Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
 /// Whether `version` can be one: letters, digits and `.`, `_`, `+`, `-`, `@`, starting with a
@@ -259,10 +518,12 @@ async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Ve
 
 #[cfg(test)]
 mod tests {
-    use super::{LOOKUP_TIMEOUT, UrlSource, fetch, latest_version, tags};
+    use super::{
+        Checksum, LOOKUP_TIMEOUT, Lookup, UrlSource, fetch, latest, latest_version, tags, verify,
+    };
     use crate::error::VendorError;
     use crate::github::http::client;
-    use crate::test_server::{route, serve, serve_silence};
+    use crate::test_server::{route, serve, serve_counted, serve_silence};
 
     #[tokio::test]
     async fn a_git_url_resolves_to_its_latest_tag() {
@@ -278,6 +539,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -303,6 +565,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -325,6 +588,7 @@ mod tests {
             version_regex: Some(r"v(\d+\.\d+\.\d+)".into()),
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -344,6 +608,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(latest_version(&http, &none).await.unwrap(), None);
 
@@ -369,6 +634,7 @@ mod tests {
             version_regex: Some(r"@version +([0-9.]+)".into()),
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -394,6 +660,7 @@ mod tests {
             version_regex: None,
             version_selector: Some("#latest".into()),
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -418,6 +685,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: Some("/versions".into()),
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -444,6 +712,7 @@ mod tests {
                 version_regex: None,
                 version_selector: None,
                 version_json_pointer: None,
+                ..UrlSource::default()
             };
             let error = latest_version(&http, &source).await.unwrap_err();
             assert_eq!(
@@ -464,6 +733,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         send(latest_version(&http, &source));
     }
@@ -477,6 +747,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         let error = latest_version(&client().unwrap(), &source)
             .await
@@ -504,6 +775,7 @@ mod tests {
                 version_regex: None,
                 version_selector: None,
                 version_json_pointer: None,
+                ..UrlSource::default()
             };
             let outcome = tokio::time::timeout(
                 LOOKUP_TIMEOUT + LOOKUP_TIMEOUT / 10,
@@ -531,6 +803,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         for path in ["climb", "json", "word"] {
             let error = latest_version(&http, &lookup(path)).await.unwrap_err();
@@ -560,6 +833,7 @@ mod tests {
             version_regex: Some(r"[?&]v=([^&]+)".into()),
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         let error = latest_version(&client().unwrap(), &source)
             .await
@@ -602,6 +876,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         let error = latest_version(&client().unwrap(), &source)
             .await
@@ -629,6 +904,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         let error = latest_version(&client().unwrap(), &source)
             .await
@@ -653,6 +929,7 @@ mod tests {
             version_regex: None,
             version_selector: None,
             version_json_pointer: None,
+            ..UrlSource::default()
         };
         assert_eq!(
             latest_version(&client().unwrap(), &source)
@@ -671,6 +948,154 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(error, VendorError::RequestFailed { status: 404, .. }),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn named_groups_and_find_lookups_come_with_the_version() {
+        // GIMP publishes its versions and installer names as JSON. The folder listing is a
+        // second page.
+        let versions = br#"{"STABLE":[{"version":"3.2.8","windows":[{"filename":"gimp-3.2.8-setup-2.exe","sha256":"AB12"}]}]}"#;
+        let listing = br#"<a href="blender-5.3.0-windows-x64.zip">x</a> <a href="blender-5.3.1-windows-x64.zip">y</a>"#;
+        let (base, requests) = serve_counted(vec![
+            route(
+                "/versions.json",
+                200,
+                "Content-Type: application/json\r\n",
+                versions,
+            ),
+            route("/v3.2/", 200, "Content-Type: text/html\r\n", listing),
+        ]);
+        let mut find = indexmap::IndexMap::new();
+        find.insert(
+            "file".to_owned(),
+            Lookup {
+                json: Some("STABLE/0/windows/0/filename".into()),
+                ..Lookup::default()
+            },
+        );
+        find.insert(
+            "sha256".to_owned(),
+            Lookup {
+                json: Some("STABLE/0/windows/0/sha256".into()),
+                ..Lookup::default()
+            },
+        );
+        find.insert(
+            "zip".to_owned(),
+            Lookup {
+                url: Some(format!("{base}/v{{version.2}}/")),
+                regex: Some(r#"href="(blender-[\d.]+-windows-x64\.zip)""#.into()),
+                ..Lookup::default()
+            },
+        );
+        let source = UrlSource {
+            url: "https://download.example/{file}".into(),
+            version_url: Some(format!("{base}/versions.json")),
+            version_json_pointer: Some("STABLE/0/version".into()),
+            find,
+            ..UrlSource::default()
+        };
+
+        let found = latest(&client().unwrap(), &source).await.unwrap().unwrap();
+        assert_eq!(found.version, "3.2.8");
+        assert_eq!(found.values["file"], "gimp-3.2.8-setup-2.exe");
+        assert_eq!(found.values["zip"], "blender-5.3.1-windows-x64.zip");
+        // The version page is read once, and the lookup without a URL reuses it.
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let source = UrlSource {
+            values: found.values,
+            ..source
+        };
+        assert_eq!(
+            source.download_url("{url}", "3.2.8"),
+            "https://download.example/gimp-3.2.8-setup-2.exe"
+        );
+        assert!(source.is_url_download("{url}", "3.2.8"));
+        assert!(!source.is_url_download("{url}.sig", "3.2.8"));
+        assert_eq!(
+            source.checksum(),
+            Some(Checksum {
+                algorithm: "sha256",
+                hex: "ab12".into()
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_regex_named_group_fills_a_placeholder() {
+        // sqlite's download page, cut to one line.
+        let page = b"PRODUCT,3.54.1,2026/sqlite-tools-win-x64-3540100.zip,4324601,ab";
+        let base = serve(vec![route("/download.html", 200, "", page)]);
+        let source = UrlSource {
+            url: "https://www.sqlite.org/{path}".into(),
+            version_url: Some(format!("{base}/download.html")),
+            version_regex: Some(
+                r"PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip)".into(),
+            ),
+            ..UrlSource::default()
+        };
+        assert!(source.finds_values());
+        let found = latest(&client().unwrap(), &source).await.unwrap().unwrap();
+        assert_eq!(found.version, "3.54.1");
+        assert_eq!(
+            found.values["path"],
+            "2026/sqlite-tools-win-x64-3540100.zip"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_lookup_that_finds_nothing_names_its_value() {
+        let base = serve(vec![route("/v", 200, "", b"1.2.3")]);
+        let mut find = indexmap::IndexMap::new();
+        find.insert(
+            "file".to_owned(),
+            Lookup {
+                regex: Some("nothing-(here)".into()),
+                ..Lookup::default()
+            },
+        );
+        let source = UrlSource {
+            url: "https://x.io/{file}".into(),
+            version_url: Some(format!("{base}/v")),
+            find,
+            ..UrlSource::default()
+        };
+        let error = latest(&client().unwrap(), &source).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("found no value for 'file' at {base}/v")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_download_is_checked_against_its_published_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        let sha256 = Checksum {
+            algorithm: "sha256",
+            hex: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+        };
+        verify(&path, &sha256, "a.txt").await.unwrap();
+        let sha3 = Checksum {
+            algorithm: "sha3_256",
+            hex: "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532".into(),
+        };
+        verify(&path, &sha3, "a.txt").await.unwrap();
+
+        let wrong = Checksum {
+            algorithm: "sha256",
+            hex: "00".into(),
+        };
+        let error = verify(&path, &wrong, "a.txt")
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("a.txt does not match its published sha256: expected 00, got ba78"),
             "{error}"
         );
     }

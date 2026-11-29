@@ -1,11 +1,12 @@
 //! Reading a version out of a page: its whole body, one element, a JSON value, or a regex match.
 
+use indexmap::IndexMap;
 use scraper::{Html, Selector};
 
 /// The version in `text`.
 ///
-/// Without a regex the trimmed text is the version. With one, it is capture group 1, or the
-/// whole match when the regex has no groups. Either way a version is non-empty and holds no
+/// Without a regex the trimmed text is the version. With one, it is the group named `version`,
+/// else capture group 1, or the whole match when the regex has no groups. Either way a version is non-empty and holds no
 /// whitespace, so an HTML page or a sentence is never mistaken for one.
 #[must_use]
 pub fn extract_version(text: &str, regex: Option<&fancy_regex::Regex>) -> Option<String> {
@@ -13,12 +14,123 @@ pub fn extract_version(text: &str, regex: Option<&fancy_regex::Regex>) -> Option
         None => text,
         Some(re) => {
             let captures = re.captures(text).ok()??;
-            let group = usize::from(re.captures_len() > 1);
-            captures.get(group)?.as_str()
+            captures.get(main_group(re))?.as_str()
         }
     }
     .trim();
     (!found.is_empty() && !found.contains(char::is_whitespace)).then(|| found.to_owned())
+}
+
+/// The group that holds a regex's answer: the one named `version` or `value`, else group 1, or
+/// the whole match when the regex has no groups.
+fn main_group(re: &fancy_regex::Regex) -> usize {
+    re.capture_names()
+        .position(|name| matches!(name, Some("version" | "value")))
+        .unwrap_or_else(|| usize::from(re.captures_len() > 1))
+}
+
+/// The named groups of `regex`'s first match in `text`, other than `version` and `value`.
+///
+/// They fill placeholders of the same names, so each one must be a usable value.
+#[must_use]
+pub fn named_values(text: &str, regex: &fancy_regex::Regex) -> IndexMap<String, String> {
+    let Ok(Some(captures)) = regex.captures(text) else {
+        return IndexMap::new();
+    };
+    regex
+        .capture_names()
+        .flatten()
+        .filter(|name| !matches!(*name, "version" | "value"))
+        .filter_map(|name| {
+            let value = captures.name(name)?.as_str().trim();
+            is_usable_value(value).then(|| (name.to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
+/// Whether a found value can fill a placeholder: non-empty, one line with no spaces, and no
+/// `..` that could climb out of a folder.
+#[must_use]
+pub fn is_usable_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 2048
+        && !value.chars().any(|c| c.is_whitespace() || c.is_control())
+        && !value.split(['/', '\\']).any(|part| part == "..")
+}
+
+/// The texts a version or value is read from: the whole body, the matched element's text and
+/// then its HTML, or the JSON values at a pointer.
+#[must_use]
+pub fn texts(body: &str, selector: Option<&VersionSelector>, pointer: Option<&str>) -> Vec<String> {
+    if let Some(pointer) = pointer {
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+            return Vec::new();
+        };
+        let pointer = absolute_pointer(pointer);
+        let found = select(&json, &pointer);
+        return match found.as_slice() {
+            [serde_json::Value::Array(items)] => items.iter().filter_map(scalar).collect(),
+            _ => found.into_iter().filter_map(scalar).collect(),
+        };
+    }
+    let Some(selector) = selector else {
+        return vec![body.to_owned()];
+    };
+    let page = Html::parse_document(body);
+    let Some(element) = page.select(&selector.css).next() else {
+        return Vec::new();
+    };
+    if let Some(name) = &selector.attribute {
+        return element
+            .value()
+            .attrs()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, value)| vec![value.to_owned()])
+            .unwrap_or_default();
+    }
+    vec![element.text().collect::<String>(), element.html()]
+}
+
+/// A value read out of `texts`, as a `find` lookup reads it.
+///
+/// Without a regex it is the first text, trimmed. With one, every match in every text counts,
+/// each giving its `value` group, group 1 or the whole match. The match whose numbers are
+/// highest wins, so `gimp-3.2.8-setup-2.exe` beats `gimp-3.2.8-setup-1.exe` and
+/// `gimp-3.2.8-setup.exe`. Among equals the first wins.
+#[must_use]
+pub fn find_value(texts: &[String], regex: Option<&fancy_regex::Regex>) -> Option<String> {
+    let Some(re) = regex else {
+        return texts
+            .first()
+            .map(|text| text.trim().to_owned())
+            .filter(|value| is_usable_value(value));
+    };
+    let group = main_group(re);
+    let mut best: Option<(Vec<u64>, String)> = None;
+    for text in texts {
+        for captures in re.captures_iter(text).flatten() {
+            let Some(found) = captures.get(group) else {
+                continue;
+            };
+            let value = found.as_str().trim();
+            if !is_usable_value(value) {
+                continue;
+            }
+            let rank = digit_runs(value);
+            if best.as_ref().is_none_or(|(top, _)| rank > *top) {
+                best = Some((rank, value.to_owned()));
+            }
+        }
+    }
+    best.map(|(_, value)| value)
+}
+
+/// The runs of digits in `text`, as numbers. A longer list outranks its own prefix.
+fn digit_runs(text: &str) -> Vec<u64> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|run| !run.is_empty())
+        .map(|run| run.parse().unwrap_or(u64::MAX))
+        .collect()
 }
 
 /// A parsed `latest.selector`: a CSS selector, and the attribute to read when it ends in
@@ -98,12 +210,7 @@ pub fn find_json_version(
 ) -> Option<String> {
     let json: serde_json::Value = serde_json::from_str(body).ok()?;
 
-    // The leading `/` is optional, so `latest_version` reads that top-level key.
-    let pointer = if pointer.is_empty() || pointer.starts_with('/') {
-        pointer.to_owned()
-    } else {
-        format!("/{pointer}")
-    };
+    let pointer = absolute_pointer(pointer);
     let found = select(&json, &pointer);
     let list = match found.as_slice() {
         [serde_json::Value::Array(items)] => items.iter().collect(),
@@ -123,6 +230,15 @@ pub fn find_json_version(
         .filter(|version| super::is_plausible_version(version))
         .collect();
     super::tags::latest_tag(&versions, if captured.is_some() { None } else { regex })
+}
+
+/// `pointer` with its leading `/`, which is optional, so `latest_version` reads that top-level key.
+fn absolute_pointer(pointer: &str) -> String {
+    if pointer.is_empty() || pointer.starts_with('/') {
+        pointer.to_owned()
+    } else {
+        format!("/{pointer}")
+    }
 }
 
 /// The values `pointer` reaches in `json`, where a `*` segment reaches every child.
@@ -154,7 +270,84 @@ fn scalar(value: &serde_json::Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{VersionSelector, extract_version, find_json_version, find_version};
+    use super::{
+        VersionSelector, extract_version, find_json_version, find_value, find_version,
+        named_values, texts,
+    };
+
+    fn re(text: &str) -> fancy_regex::Regex {
+        fancy_regex::Regex::new(text).unwrap()
+    }
+
+    #[test]
+    fn named_groups_become_values_and_a_version_group_is_the_version() {
+        // sqlite's download page, one line of its machine-readable block.
+        let line = "PRODUCT,3.54.1,2026/sqlite-tools-win-x64-3540100.zip,4324601,555635de";
+        let regex = re(
+            r"PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip),\d+,(?<sha3_256>\w+)",
+        );
+        assert_eq!(
+            extract_version(line, Some(&regex)).as_deref(),
+            Some("3.54.1")
+        );
+        let values = named_values(line, &regex);
+        assert_eq!(values["path"], "2026/sqlite-tools-win-x64-3540100.zip");
+        assert_eq!(values["sha3_256"], "555635de");
+        assert!(!values.contains_key("version"));
+    }
+
+    #[test]
+    fn a_value_with_spaces_or_a_parent_folder_is_not_used() {
+        let regex = re(r"v=(?<a>[^;]*);");
+        assert!(named_values("v=../x;", &regex).is_empty());
+        assert!(named_values("v=a b;", &regex).is_empty());
+        assert_eq!(named_values("v=a..b;", &regex)["a"], "a..b");
+    }
+
+    #[test]
+    fn the_match_with_the_highest_numbers_wins() {
+        let listing = vec![
+            r#"<a href="gimp-3.2.8-setup.exe">"#.to_owned(),
+            r#"<a href="gimp-3.2.8-setup-2.exe"> <a href="gimp-3.2.8-setup-1.exe">"#.to_owned(),
+            r#"<a href="gimp-3.2.6-setup-9.exe">"#.to_owned(),
+        ];
+        assert_eq!(
+            find_value(
+                &listing,
+                Some(&re(r#"href="(gimp-[^"]+-setup[^"]*\.exe)""#))
+            )
+            .as_deref(),
+            Some("gimp-3.2.8-setup-2.exe")
+        );
+        assert_eq!(
+            find_value(&[" plain ".to_owned()], None).as_deref(),
+            Some("plain")
+        );
+    }
+
+    #[test]
+    fn texts_come_from_json_a_selector_or_the_body() {
+        let json = r#"{"STABLE":[{"windows":[{"filename":"gimp-3.2.8-setup.exe"}]}]}"#;
+        assert_eq!(
+            texts(json, None, Some("STABLE/0/windows/0/filename")),
+            ["gimp-3.2.8-setup.exe"]
+        );
+        assert_eq!(texts(r#"{"v":["1","2"]}"#, None, Some("/v")), ["1", "2"]);
+        let page = r#"<p id="f" data-x="y">a.zip</p>"#;
+        assert_eq!(
+            texts(page, Some(&VersionSelector::parse("#f").unwrap()), None)[0],
+            "a.zip"
+        );
+        assert_eq!(
+            texts(
+                page,
+                Some(&VersionSelector::parse("#f::attr(data-x)").unwrap()),
+                None
+            ),
+            ["y"]
+        );
+        assert_eq!(texts("body", None, None), ["body"]);
+    }
 
     #[test]
     fn a_plain_body_is_the_version() {

@@ -32,7 +32,7 @@ use crate::ops::{OpResult, Session};
 use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
-use crate::template::{expand_url, is_release_path, replace_version, strip_release_prefix};
+use crate::template::{is_release_path, replace_version, strip_release_prefix};
 use crate::ui;
 use crate::url_source::{self, UrlSource};
 
@@ -103,7 +103,15 @@ impl Session {
                 .linked_to(&dependency.link()),
         );
         progress.status("resolving version");
-        let version = match self.decide_version(&dependency, &options).await {
+        let mut dependency = dependency;
+        let decided = match self.decide_version(&dependency, &options).await {
+            Ok(version) => self
+                .attach_values(&mut dependency, &version)
+                .await
+                .map(|()| version),
+            Err(error) => Err(error),
+        };
+        let version = match decided {
             Ok(version) => version,
             // Reported as this dependency's failure rather than handed straight out by `?`. The
             // version lookup is the first request an install makes and the one a bad token trips
@@ -306,6 +314,7 @@ impl Session {
                 installed,
                 save_path,
                 pending: false,
+                values: found_values(&dependency),
             },
             &lockfile_path,
         )
@@ -1110,6 +1119,14 @@ async fn download_urls(
     Ok(())
 }
 
+/// The values a `url` dependency's lookup found, which its lock entry keeps.
+fn found_values(dependency: &Dependency) -> indexmap::IndexMap<String, String> {
+    match &dependency.source {
+        Source::Url(source) => source.values.clone(),
+        Source::GitHub(_) => indexmap::IndexMap::new(),
+    }
+}
+
 /// Downloads one file of a `url` dependency, extracting it when the target names archive
 /// members.
 async fn download_url_file(
@@ -1121,7 +1138,10 @@ async fn download_url_file(
     spec: &FileSpec,
     progress: &progress::Dependency,
 ) -> Result<Vec<PathBuf>> {
-    let url = replace_version(&expand_url(&spec.input, &source.url), version);
+    let url = source.download_url(&spec.input, version);
+    let checksum = source
+        .checksum()
+        .filter(|_| source.is_url_download(&spec.input, version));
     let response =
         url_source::fetch(http, &url)
             .await
@@ -1138,6 +1158,12 @@ async fn download_url_file(
         };
         let save_path = anchor(folder, replace_version(output, version).as_str());
         save(response, &save_path, progress).await?;
+        if let Some(checksum) = &checksum
+            && let Err(error) = url_source::verify(&save_path, checksum, &spec.input).await
+        {
+            let _ = tokio::fs::remove_file(&save_path).await;
+            return Err(error);
+        }
         return Ok(vec![save_path]);
     };
 
@@ -1152,7 +1178,15 @@ async fn download_url_file(
     // After redirects, so `/latest` saves under the versioned name it points at.
     let name = archive_name(response.url().as_str());
     progress.status(format!("downloading {name}"));
-    save_and_extract(response, &name, &wanted, temp.path(), progress).await?;
+    save_and_extract(
+        response,
+        &name,
+        &wanted,
+        temp.path(),
+        checksum.as_ref(),
+        progress,
+    )
+    .await?;
     place_members(&temp.path().join("extracted"), &pairs, version, folder).await
 }
 
@@ -1286,7 +1320,7 @@ async fn download_and_extract(
     // back: what happens next is a download, and the line has to say so.
     progress.status(format!("downloading {asset}"));
     let response = fetch_asset(github, dependency, repo, asset, version).await?;
-    save_and_extract(response, asset, wanted, temp, progress).await
+    save_and_extract(response, asset, wanted, temp, None, progress).await
 }
 
 /// Saves an archive into `temp` under `archive_name` and extracts the wanted members into
@@ -1296,6 +1330,7 @@ async fn save_and_extract(
     archive_name: &str,
     wanted: &[String],
     temp: &Path,
+    checksum: Option<&url_source::Checksum>,
     progress: &progress::Dependency,
 ) -> Result<()> {
     // Saved under the archive's own name: a lone `.gz` or `.xz` extracts to its name minus the
@@ -1310,6 +1345,9 @@ async fn save_and_extract(
     save(response, &archive_path, progress)
         .await
         .map_err(|source| cannot_extract(archive_name, source))?;
+    if let Some(checksum) = checksum {
+        url_source::verify(&archive_path, checksum, archive_name).await?;
+    }
 
     let extract_target = temp.join("extracted");
     let wanted = wanted.to_vec();
@@ -2110,5 +2148,88 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let written = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
         assert!(!written.contains("\"version\""), "{written}");
+    }
+
+    /// The sha256 of `bytes`, in lowercase hex.
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
+
+    /// A tool whose latest page names its file and publishes its digest, as GIMP's does.
+    fn found_tool(base: &str) -> serde_json::Value {
+        json!({
+            "url": format!("{base}/dl/{{file}}"),
+            "latest": {
+                "url": format!("{base}/latest.json"),
+                "json": "version",
+                "find": { "file": { "json": "file" }, "sha256": { "json": "sha256" } },
+            },
+            "files": [{ "{url}": "tool.bin" }],
+        })
+    }
+
+    #[tokio::test]
+    async fn found_values_pick_the_download_and_stay_in_the_lock() {
+        let page = format!(
+            r#"{{"version":"1.2.3","file":"tool-1.2.3-2.bin","sha256":"{}"}}"#,
+            sha256_hex(b"tool bytes")
+        );
+        let (base, requests) = serve_counted(vec![
+            route("/latest.json", 200, "", page.as_bytes()),
+            route("/dl/tool-1.2.3-2.bin", 200, "", b"tool bytes"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = session(dir.path(), &tool_config(&found_tool(&base))).await;
+        sync(&mut first, true, false).await.unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.path().join("vendor/tool/tool.bin")).unwrap(),
+            b"tool bytes"
+        );
+        let lock = read_lockfile(&dir.path().join("vendor/tool/vendor-lock.json"))
+            .await
+            .unwrap();
+        assert_eq!(lock["tool"].version, "1.2.3");
+        assert_eq!(lock["tool"].values["file"], "tool-1.2.3-2.bin");
+        // One lookup for the version and its values, then the download.
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // A plain sync at the recorded version takes the values from the lock, asking nothing.
+        std::fs::remove_file(dir.path().join("vendor/tool/tool.bin")).unwrap();
+        let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+        let mut again = session(dir.path(), &config).await;
+        sync(&mut again, false, false).await.unwrap();
+        assert!(dir.path().join("vendor/tool/tool.bin").exists());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_misses_its_published_digest_is_removed() {
+        let page = format!(
+            r#"{{"version":"1.2.3","file":"tool.bin","sha256":"{}"}}"#,
+            sha256_hex(b"other bytes")
+        );
+        let base = serve(vec![
+            route("/latest.json", 200, "", page.as_bytes()),
+            route("/dl/tool.bin", 200, "", b"tool bytes"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(dir.path(), &tool_config(&found_tool(&base))).await;
+        let error = sync(&mut session, true, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("does not match its published sha256"),
+            "{error}"
+        );
+        assert!(!dir.path().join("vendor/tool/tool.bin").exists());
     }
 }

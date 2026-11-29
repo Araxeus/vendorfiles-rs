@@ -82,7 +82,7 @@
                 "url": { "$ref": "#/definitions/latestUrl" },
                 "regex": {
                   "type": "string",
-                  "description": "Picks the version out of what the page returns: capture group 1, or the whole match. For a .git URL or a json list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
+                  "description": "Picks the version out of what the page returns: the group named version, capture group 1, or the whole match. Other named groups fill placeholders of their names. For a .git URL or a json list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
                   "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
                 },
                 "selector": {
@@ -95,6 +95,22 @@
                   "type": "string",
                   "description": "A JSON pointer, with the leading / optional, to the value of a JSON answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a * segment gathers a value from every entry.",
                   "examples": ["data/0/version", "versions", "*/version"]
+                },
+                "find": {
+                  "type": "object",
+                  "description": "Other values to read beside the version, by name. Each fills the {name} placeholder in the url and in file URLs, and the lockfile keeps them. A lookup without a url reads the latest page. Values named sha256, sha512 or sha3_256 check the url download.",
+                  "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "url": { "$ref": "#/definitions/latestUrl" },
+                      "regex": { "type": "string", "minLength": 1, "description": "Picks the value out of the text: the group named value, capture group 1, or the whole match. When it matches more than once, the match with the highest numbers wins." },
+                      "selector": { "type": "string", "minLength": 1 },
+                      "json": { "type": "string" }
+                    },
+                    "not": { "required": ["selector", "json"] }
+                  }
                 }
               },
               "not": { "required": ["selector", "json"] }

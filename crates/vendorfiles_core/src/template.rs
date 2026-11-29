@@ -153,6 +153,14 @@ pub fn replace_version(path: &str, version: &str) -> String {
         .replace("{tag}", version)
 }
 
+/// Replaces each `{name}` placeholder in `text` with the value found under that name.
+#[must_use]
+pub fn replace_values(text: &str, values: &indexmap::IndexMap<String, String>) -> String {
+    values.iter().fold(text.to_owned(), |text, (name, value)| {
+        text.replace(&format!("{{{name}}}"), value)
+    })
+}
+
 /// Replaces every `{url}` placeholder in `input`.
 #[must_use]
 pub fn expand_url(input: &str, url: &str) -> String {

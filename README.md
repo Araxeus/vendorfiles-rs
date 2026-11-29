@@ -1297,6 +1297,157 @@ json = 'versions'
   list of releases, so `*/version` ranks the `version` of each.
 - `json` and `selector` can't both be set.
 
+#### Reading other values from the page
+
+Some download URLs hold more than the version, like a year folder or a rebuild number. Values
+read beside the version fill placeholders of their own names in `url` and in file URLs.
+
+A named group in `latest.regex` is one such value. sqlite's download page lists each file with its
+version and SHA3 hash, so one regex gives all three. A group named `version` is the version:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "sqlite": {
+            "url": "https://www.sqlite.org/{path}",
+            "latest": {
+                "url": "https://www.sqlite.org/download.html",
+                "regex": "PRODUCT,(?<version>[\\d.]+),(?<path>\\d{4}/sqlite-tools-win-x64-\\d+\\.zip),\\d+,(?<sha3_256>\\w+)"
+            },
+            "files": { "{url}": ["sqlite3.exe"] }
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  sqlite:
+    url: https://www.sqlite.org/{path}
+    latest:
+      url: https://www.sqlite.org/download.html
+      regex: PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip),\d+,(?<sha3_256>\w+)
+    files:
+      '{url}':
+        - sqlite3.exe
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.sqlite]
+url = 'https://www.sqlite.org/{path}'
+
+[vendorDependencies.sqlite.latest]
+url = 'https://www.sqlite.org/download.html'
+regex = 'PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip),\d+,(?<sha3_256>\w+)'
+
+[vendorDependencies.sqlite.files]
+'{url}' = ['sqlite3.exe']
+```
+
+</details>
+<!-- /formats -->
+
+`latest.find` reads values by name, each with its own `regex`, `selector` or `json`. A lookup
+without a `url` reads the `latest` page, so GIMP's version list gives the installer's file name
+and digest in one request:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "gimp": {
+            "url": "https://download.gimp.org/gimp/v{version.2}/windows/{file}",
+            "latest": {
+                "url": "https://www.gimp.org/gimp_versions.json",
+                "json": "STABLE/0/version",
+                "find": {
+                    "file": { "json": "STABLE/0/windows/0/filename" },
+                    "sha256": { "json": "STABLE/0/windows/0/sha256" }
+                }
+            },
+            "files": "gimp-setup.exe",
+            "install": "installer"
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  gimp:
+    url: https://download.gimp.org/gimp/v{version.2}/windows/{file}
+    latest:
+      url: https://www.gimp.org/gimp_versions.json
+      json: STABLE/0/version
+      find:
+        file:
+          json: STABLE/0/windows/0/filename
+        sha256:
+          json: STABLE/0/windows/0/sha256
+    files: gimp-setup.exe
+    install: installer
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.gimp]
+url = 'https://download.gimp.org/gimp/v{version.2}/windows/{file}'
+files = 'gimp-setup.exe'
+install = 'installer'
+
+[vendorDependencies.gimp.latest]
+url = 'https://www.gimp.org/gimp_versions.json'
+json = 'STABLE/0/version'
+
+[vendorDependencies.gimp.latest.find.file]
+json = 'STABLE/0/windows/0/filename'
+
+[vendorDependencies.gimp.latest.find.sha256]
+json = 'STABLE/0/windows/0/sha256'
+```
+
+</details>
+<!-- /formats -->
+
+- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version
+  placeholders and the values found before it, like
+  `https://download.blender.org/release/Blender{version.2}/`.
+- `regex` takes the group named `value`, its first group, or the whole match. When it matches
+  more than once, the match with the highest numbers wins, so `gimp-3.2.8-setup-2.exe` beats
+  `gimp-3.2.8-setup-1.exe`.
+- A value is one line with no spaces and no `..` folder, so a page can't steer a file outside its
+  folder.
+- A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
+  match is deleted and the install fails.
+- The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value
+  at the same version, like a rebuilt installer, counts as an update.
+
 ### Locking a dependency
 
 Set `locked: true` to keep a dependency at its current version:

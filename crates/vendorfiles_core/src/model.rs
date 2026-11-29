@@ -21,7 +21,7 @@ use crate::template::{
     owner_and_name_from_repo_url, replace_version, strip_release_prefix, uses_version,
 };
 use crate::url_source::page::VersionSelector;
-use crate::url_source::{UrlSource, is_git_url};
+use crate::url_source::{Lookup, UrlSource, is_git_url};
 
 /// `owner`/`name` pair extracted from a GitHub repository URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -398,13 +398,14 @@ where
 ///
 /// A string is the page's URL. The object form adds how to read the version out of the page:
 /// `regex` picks it out of text, `selector` picks the element that holds it, and `json` points at
-/// a JSON value.
+/// a JSON value. `find` reads other values beside the version, by name.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Latest {
     pub url: Option<String>,
     pub regex: Option<String>,
     pub selector: Option<String>,
     pub json: Option<String>,
+    pub find: IndexMap<String, Lookup>,
 }
 
 /// The fields `latest` takes in its object form.
@@ -419,11 +420,33 @@ struct LatestFields {
     selector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     json: Option<String>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    find: IndexMap<String, Lookup>,
 }
+
+/// Placeholders vendor fills itself, which a found value may not take the name of.
+const RESERVED_VALUE_NAMES: [&str; 13] = [
+    "version",
+    "value",
+    "tag",
+    "url",
+    "release",
+    "vendorFolder",
+    "target",
+    "ext",
+    "exe",
+    "path",
+    "filename",
+    "stem",
+    "parent",
+];
 
 impl Latest {
     /// The keys the object form takes.
-    pub const KEYS: [&'static str; 4] = ["url", "regex", "selector", "json"];
+    pub const KEYS: [&'static str; 5] = ["url", "regex", "selector", "json", "find"];
+
+    /// The keys a `find` lookup takes.
+    pub const LOOKUP_KEYS: [&'static str; 4] = ["url", "regex", "selector", "json"];
 
     /// The `latest` a resolved source was read from, or `None` when it has none.
     #[must_use]
@@ -433,6 +456,7 @@ impl Latest {
             regex: source.version_regex.clone(),
             selector: source.version_selector.clone(),
             json: source.version_json_pointer.clone(),
+            find: source.find.clone(),
         };
         (latest != Self::default()).then_some(latest)
     }
@@ -476,6 +500,8 @@ impl Latest {
             version_regex: self.regex.clone().filter(|r| !r.is_empty()),
             version_selector: self.selector.clone(),
             version_json_pointer: self.json.clone(),
+            find: self.find.clone(),
+            ..UrlSource::default()
         }
     }
 }
@@ -491,17 +517,20 @@ impl Serialize for Latest {
                 regex: None,
                 selector: None,
                 json: None,
-            } => url.serialize(serializer),
+                find,
+            } if find.is_empty() => url.serialize(serializer),
             Self {
                 url,
                 regex,
                 selector,
                 json,
+                find,
             } => LatestFields {
                 url: url.clone(),
                 regex: regex.clone(),
                 selector: selector.clone(),
                 json: json.clone(),
+                find: find.clone(),
             }
             .serialize(serializer),
         }
@@ -527,9 +556,62 @@ impl<'de> Deserialize<'de> for Latest {
                 regex: fields.regex,
                 selector: fields.selector,
                 json: fields.json,
+                find: fields.find,
             },
         })
     }
+}
+
+/// Checks the `find` lookups of a `url` dependency's `latest`.
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "`{url}` is a config placeholder"
+)]
+fn validate_find(name: &str, latest: &Latest, version_url: Option<&str>) -> Result<()> {
+    for (key, lookup) in &latest.find {
+        let refuse = |reason: &str| {
+            Err(VendorError::InvalidFindKey {
+                name: name.to_owned(),
+                key: key.clone(),
+                reason: reason.to_owned(),
+            })
+        };
+        let identifier = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !identifier {
+            return refuse("is not a placeholder name. Use letters, digits and _");
+        }
+        if RESERVED_VALUE_NAMES.contains(&key.as_str()) {
+            return refuse("is a placeholder vendor fills itself");
+        }
+        if let Some(url) = &lookup.url
+            && !is_http_url(url)
+            && !url.starts_with("{url}")
+        {
+            return refuse("has a url that is not http(s) and does not start with {url}");
+        }
+        if lookup.url.is_none() && version_url.is_none_or(is_git_url) {
+            return refuse("needs a url, because 'latest' reads no page it could search");
+        }
+        if lookup
+            .regex
+            .as_deref()
+            .is_some_and(|regex| fancy_regex::Regex::new(regex).is_err())
+        {
+            return refuse("has a regex that is not valid");
+        }
+        if lookup
+            .selector
+            .as_deref()
+            .is_some_and(|selector| VersionSelector::parse(selector).is_none())
+        {
+            return refuse("has a selector that is not valid");
+        }
+        if lookup.selector.is_some() && lookup.json.is_some() {
+            return refuse("sets both selector and json; keep one");
+        }
+    }
+    Ok(())
 }
 
 /// Options shared by every dependency via the `default` / `defaultVendorOptions` block.
@@ -961,6 +1043,8 @@ impl RawDependency {
             return Err(VendorError::KeyNeedsPage { name: name(), key });
         }
 
+        validate_find(&name(), &latest, version_url.as_deref())?;
+
         let versioned =
             self.version.as_deref().is_some_and(|v| !v.is_empty()) || latest.url.is_some();
         if mentions_version && !versioned {
@@ -1070,7 +1154,7 @@ impl RawDependency {
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| url.clone());
             let source = self.latest.clone().unwrap_or_default().source(url.clone());
-            (Source::Url(source), url.clone(), host)
+            (Source::Url(Box::new(source)), url.clone(), host)
         } else {
             let repository = self
                 .repository
@@ -1113,7 +1197,7 @@ pub enum Source {
     /// Repository files and release assets.
     GitHub(Repository),
     /// Plain URLs.
-    Url(UrlSource),
+    Url(Box<UrlSource>),
 }
 
 /// A dependency with everything the install pipeline needs, owned outright.
@@ -1589,6 +1673,63 @@ mod tests {
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
             "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
+    }
+
+    #[test]
+    fn find_lookups_are_checked_and_written_back() {
+        let with_find = |find: &str, latest_url: &str| {
+            format!(
+                r#"{{"url":"https://x.io/{{file}}","latest":{{"url":"{latest_url}","find":{find}}},"files":[{{"{{url}}":"a"}}]}}"#
+            )
+        };
+        let page = "https://x.io/v.json";
+        dep(&with_find(r#"{"file":{"json":"/file"}}"#, page))
+            .validate("Foo")
+            .unwrap();
+        let cases = [
+            (
+                r#"{"my-file":{"json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.my-file' is not a placeholder name. Use letters, digits and _",
+            ),
+            (
+                r#"{"tag":{"json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.tag' is a placeholder vendor fills itself",
+            ),
+            (
+                r#"{"file":{"regex":"("}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' has a regex that is not valid",
+            ),
+            (
+                r#"{"file":{"selector":"a","json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' sets both selector and json; keep one",
+            ),
+            (
+                r#"{"file":{"json":"/f"}}"#,
+                "https://x.io/r.git",
+                "'vendorDependencies.Foo.latest.find.file' needs a url, because 'latest' reads no page it could search",
+            ),
+            (
+                r#"{"file":{"url":"ftp://x.io","json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' has a url that is not http(s) and does not start with {url}",
+            ),
+        ];
+        for (find, latest_url, message) in cases {
+            assert_eq!(
+                err(&with_find(find, latest_url)),
+                format!("config key {message}")
+            );
+        }
+
+        // An entry with `find` writes back as the object form, with `find` kept.
+        let entry = dep(&with_find(r#"{"file":{"json":"/file"}}"#, page));
+        let written = entry.config_value().unwrap();
+        assert_eq!(written["latest"]["find"]["file"]["json"], "/file");
+        assert_eq!(written["latest"]["url"], page);
     }
 
     #[test]

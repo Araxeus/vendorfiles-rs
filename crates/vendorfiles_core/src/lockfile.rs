@@ -57,6 +57,9 @@ pub struct VendorLock {
     /// that install may have written, so the next one can clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// The values `latest` found with this version. A `url` dependency's URLs use them.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub values: IndexMap<String, String>,
 }
 
 /// The `savePath` to record for `folder`, given the folder holding the lockfile.
@@ -544,6 +547,7 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
         };
 
         let error = write_lockfile("a", entry, &path).await.unwrap_err();
@@ -569,6 +573,7 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
         };
 
         mark_pending("a", &path, LockFiles::new()).await.unwrap();
@@ -596,6 +601,7 @@ mod tests {
                 installed: None,
                 save_path: None,
                 pending: false,
+                values: indexmap::IndexMap::new(),
             },
         );
         std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
@@ -624,6 +630,7 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
         };
         let mut folder_lock = Lockfile::new();
         folder_lock.insert("a".to_owned(), entry("1"));
@@ -665,6 +672,7 @@ mod tests {
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
+                values: indexmap::IndexMap::new(),
             },
         );
         std::fs::write(&shared, to_json(&lockfile).unwrap()).unwrap();
@@ -718,6 +726,7 @@ mod tests {
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
+                values: indexmap::IndexMap::new(),
             },
         );
         std::fs::write(folder.join("vendor-lock.json"), to_json(&earlier).unwrap()).unwrap();
@@ -844,6 +853,7 @@ mod tests {
                 installed: None,
                 save_path: None,
                 pending: false,
+                values: indexmap::IndexMap::new(),
             },
         );
         assert_eq!(
