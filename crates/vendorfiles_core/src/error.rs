@@ -245,6 +245,14 @@ pub enum VendorError {
     #[error("'{name}:{typed}' does not name a variant. Use letters, digits, '-', '_' and '.'")]
     InvalidVariant { name: String, typed: String },
 
+    /// A program with variants that is not on GitHub.
+    #[error("'{name}' has variants but downloads from a url. Variants name release assets")]
+    VariantsNeedRelease { name: String },
+
+    /// A bare variant of a program whose flavors have no default.
+    #[error("'{name}' needs a flavor too, like {known}")]
+    NeedsFlavor { name: String, known: String },
+
     /// A flavor the program does not list.
     #[error("'{name}' has no flavor '{flavor}'. It takes {known}")]
     UnknownFlavor {

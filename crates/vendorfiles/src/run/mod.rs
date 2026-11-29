@@ -214,7 +214,6 @@ fn config_name(session: &Session, typed: String) -> String {
         .map_or(typed, str::to_owned)
 }
 
-/// `vendor update <name>` - re-resolve one dependency to its latest version.
 /// Removes the variant `typed` names from the entry that holds it, and reinstalls what is left.
 /// The last variant goes with the whole entry.
 async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Result<()> {
@@ -223,7 +222,16 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
     let Some(listed) = registry.entry(typed)? else {
         bail!("'{program}' is not in the program registry");
     };
-    let name = listed.name.clone();
+    // The entry may have been renamed with `-n`, so it is found by its repository too.
+    let name = if session.workspace.dependencies.contains_key(&listed.name) {
+        listed.name.clone()
+    } else {
+        listed
+            .repository
+            .as_deref()
+            .and_then(|repository| install::variant_home(&session.workspace, repository))
+            .unwrap_or_else(|| listed.name.clone())
+    };
     let entry = session
         .workspace
         .dependencies
@@ -242,13 +250,12 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
     if files.is_empty() {
         return Ok(session.uninstall(&name, keep).await?);
     }
+    if keep {
+        bail!(
+            "--keep leaves a whole entry's files in place, so it can't take one variant out of '{name}'"
+        );
+    }
     let value = vendorfiles_core::model::files_config_value(&files, entry.url.as_deref());
-    session
-        .workspace
-        .file
-        .document
-        .set_dependency_value(&name, "files", &value)?;
-    session.workspace.file.write().await?;
     let mut entry = entry;
     entry.files = Some(files);
     session
@@ -256,13 +263,20 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
         .dependencies
         .insert(name.clone(), entry.clone());
     // The files changed, so the install clears the old ones, unloading any fonts, and puts the
-    // rest back at the recorded version.
+    // rest back at the recorded version. The config changes once that has worked.
     session
         .install(entry.resolve(&name)?, InstallOptions::default())
         .await?;
+    session
+        .workspace
+        .file
+        .document
+        .set_dependency_value(&name, "files", &value)?;
+    session.workspace.file.write().await?;
     Ok(())
 }
 
+/// `vendor update <name>` - re-resolve one dependency to its latest version.
 async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
     let entry = session
         .workspace

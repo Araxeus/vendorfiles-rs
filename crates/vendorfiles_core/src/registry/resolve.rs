@@ -305,6 +305,21 @@ fn check_vendor_folder(name: &str, program: &Program) -> Result<()> {
     })
 }
 
+/// [`for_host`], with a program's example variant chosen, as the registry checks resolve it.
+///
+/// # Errors
+///
+/// As [`for_host`] and [`Entry::choose_variant`].
+pub fn example_for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
+    let mut entry = for_host(name, program, host)?;
+    let example = program
+        .variants
+        .as_ref()
+        .map(|variants| variants.example.as_str());
+    entry.choose_variant(program.variants.as_ref(), example)?;
+    Ok(entry)
+}
+
 impl Entry {
     /// Fills `{variant}` and `{flavor}` with the variant `typed` after the name, as
     /// `variant/flavor`.
@@ -339,9 +354,14 @@ impl Entry {
             }
             (Some(variants), Some(typed)) => (variants, typed),
         };
+        // A variant names part of a release asset, so a program off GitHub takes none.
+        if self.url.is_some() {
+            return Err(VendorError::VariantsNeedRelease { name: name() });
+        }
         let (variant, flavor) = typed.split_once('/').unwrap_or((typed, ""));
         let plain = |text: &str| {
             !text.is_empty()
+                && !text.starts_with('.')
                 && !text.contains("..")
                 && text
                     .chars()
@@ -356,6 +376,17 @@ impl Entry {
         let filled = match variants.flavors.get(flavor) {
             Some(filled) => filled.as_str(),
             None if flavor.is_empty() && variants.flavors.is_empty() => "",
+            None if flavor.is_empty() => {
+                return Err(VendorError::NeedsFlavor {
+                    name: name(),
+                    known: variants
+                        .flavors
+                        .keys()
+                        .map(|key| format!("'{variant}/{key}'"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                });
+            }
             None => {
                 return Err(VendorError::UnknownFlavor {
                     name: name(),

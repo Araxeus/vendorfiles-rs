@@ -521,7 +521,7 @@ programs:
                 continue;
             }
             for host in program.targets.keys() {
-                let entry = super::resolve::for_host(canonical, program, host)
+                let entry = super::resolve::example_for_host(canonical, program, host)
                     .unwrap_or_else(|error| panic!("{canonical} for {host}: {error}"));
                 let named = assets(&entry);
                 assert!(
@@ -623,7 +623,7 @@ programs:
             let published: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
 
             for host in program.targets.keys() {
-                let entry = match super::resolve::for_host(canonical, program, host) {
+                let entry = match super::resolve::example_for_host(canonical, program, host) {
                     Ok(entry) => entry,
                     Err(error) => {
                         problems.push(format!("{canonical} for {host}: {error}"));
@@ -705,7 +705,7 @@ programs:
         };
         let mut checked = 0;
         for host in program.targets.keys() {
-            let entry = match super::resolve::for_host(canonical, program, host) {
+            let entry = match super::resolve::example_for_host(canonical, program, host) {
                 Ok(entry) => entry,
                 Err(error) => {
                     problems.push(format!("{canonical} for {host}: {error}"));
@@ -778,7 +778,7 @@ programs:
         hosts.sort_by_key(|host| *host != local_host);
 
         for host in hosts {
-            let entry = match super::resolve::for_host(canonical, program, host) {
+            let entry = match super::resolve::example_for_host(canonical, program, host) {
                 Ok(entry) => entry,
                 Err(error) => {
                     problems.push(format!("{canonical} for {host}: {error}"));
