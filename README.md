@@ -288,7 +288,8 @@ format.
 3. `vendor.yaml`
 4. `vendor.json`
 5. `vendor.json5`
-6. `package.json`
+6. `package.json`, when it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions`
+   key
 
 It doesn't search parent folders. To use a config somewhere else, pass `-c <path>` or set
 `VENDOR_CONFIG`.

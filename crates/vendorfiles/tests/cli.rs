@@ -542,6 +542,44 @@ fn a_missing_config_is_reported_in_colour_on_stderr() {
     assert_eq!(code(&out), 1);
 }
 
+/// A temporary folder holding only `package.json`.
+fn npm_project(package_json: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(dir.path().join("package.json"), package_json).expect("writing package.json");
+    dir
+}
+
+#[test]
+fn a_package_json_without_vendor_keys_is_not_a_config() {
+    let dir = npm_project(r#"{"name": "app"}"#);
+    let out = vendor(dir.path(), &["sync"]);
+    assert!(
+        stderr(&out).contains("No configuration file found"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(code(&out), 1);
+}
+
+#[test]
+fn a_package_json_with_any_vendor_key_is_a_config() {
+    for key in ["vendorConfig", "vendorDependencies", "defaultVendorOptions"] {
+        let dir = npm_project(&format!(r#"{{"name": "app", "{key}": {{}}}}"#));
+        let out = vendor(dir.path(), &["sync"]);
+        assert_eq!(stderr(&out), "", "{key}");
+        assert_eq!(code(&out), 0, "{key}");
+    }
+}
+
+#[test]
+fn a_package_json_named_by_the_config_option_is_used_without_vendor_keys() {
+    let dir = npm_project(r#"{"name": "app"}"#);
+    let file = dir.path().join("package.json").display().to_string();
+    let out = vendor(dir.path(), &["sync", "-c", &file]);
+    assert_eq!(stderr(&out), "");
+    assert_eq!(code(&out), 0);
+}
+
 #[test]
 fn login_does_not_need_a_config_file() {
     // A deliberate divergence: the reference loads the config for every command.
