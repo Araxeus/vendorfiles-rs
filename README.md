@@ -1817,7 +1817,8 @@ install = 'font'
 - `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
   font's file open.
 - On Windows a `vendorFolder` of the dependency's own still decides where the files go. Linux and
-  macOS read fonts only from their font folder, so there it's an error.
+  macOS read fonts only from their font folder, so there it's an error. A `vendorFolder` in the
+  `default` block doesn't apply to fonts.
 
 ### Default options
 

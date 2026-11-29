@@ -914,7 +914,11 @@ impl RawDependency {
                 .get_or_insert_with(Latest::default)
                 .fill_from(default);
         }
-        fill!(files, version, vendor_folder, locked, name);
+        // Fonts go to the user font folder unless the dependency itself names another.
+        if !self.installs_fonts() {
+            fill!(vendor_folder);
+        }
+        fill!(files, version, locked, name);
         self.files = self.files.take().map(|files| self.url_files(files));
     }
 
@@ -963,11 +967,13 @@ impl RawDependency {
             files,
             version,
             hash_version_file,
-            vendor_folder,
             release_regex,
             locked,
             name,
         );
+        if !self.installs_fonts() {
+            clear_if_default!(vendor_folder);
+        }
     }
 
     /// Validates the fields needed to sync a dependency.
@@ -2044,6 +2050,24 @@ mod tests {
         d.strip_defaults(&defaults);
         let find = &d.latest.as_ref().unwrap().find;
         assert_eq!(find.keys().collect::<Vec<_>>(), ["file"]);
+    }
+
+    #[test]
+    fn default_vendor_folder_skips_fonts() {
+        let defaults: super::DefaultOptions =
+            serde_json::from_str(r#"{"vendorFolder":"./third_party"}"#).unwrap();
+        let mut d =
+            dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font"}"#);
+        d.apply_defaults(&defaults);
+        assert_eq!(d.vendor_folder, None);
+        assert_eq!(d.folder_key(), Some(crate::fonts::FONT_FOLDER));
+        d.validate("Foo").unwrap();
+
+        let mut d = dep(
+            r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font","vendorFolder":"./third_party"}"#,
+        );
+        d.strip_defaults(&defaults);
+        assert_eq!(d.vendor_folder.as_deref(), Some("./third_party"));
     }
 
     #[test]
