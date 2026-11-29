@@ -1653,8 +1653,9 @@ you and keep the folder in `libexec/<name>/`.
 
 #### Menu shortcuts
 
-`shortcut` adds a program to your menu: a Start-menu entry on Windows, and a `.desktop` entry in
-`~/.local/share/applications` on Linux. macOS has no menu for a bare program, so it gets none.
+`shortcut` adds a program to your menu: a Start-menu entry in a `vendor` folder on Windows, and a
+`.desktop` entry in `~/.local/share/applications` on Linux. macOS has no menu for a bare program,
+so it gets none.
 
 | Value | Shortcuts |
 | --- | --- |

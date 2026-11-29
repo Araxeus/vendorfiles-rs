@@ -1,6 +1,7 @@
 //! Shortcuts: menu entries that start a dependency's programs.
 //!
-//! - Windows gets a `.lnk` in the current user's Start menu.
+//! - Windows gets a `.lnk` in a `vendor` folder of the current user's Start menu, which holds
+//!   only vendor's shortcuts.
 //! - Linux gets a `.desktop` entry in `~/.local/share/applications`.
 //! - macOS has no per-user menu for a bare program, so nothing is made there.
 //!
@@ -101,7 +102,7 @@ fn stem(target: &str) -> String {
     )
 }
 
-/// The folder this system keeps the current user's menu entries in, if it has one.
+/// The folder vendor writes the current user's menu entries to, if this system has one.
 #[must_use]
 pub fn menu_folder() -> Option<PathBuf> {
     if cfg!(windows) {
@@ -114,7 +115,8 @@ pub fn menu_folder() -> Option<PathBuf> {
                 .join("Microsoft")
                 .join("Windows")
                 .join("Start Menu")
-                .join("Programs"),
+                .join("Programs")
+                .join("vendor"),
         );
     }
     if cfg!(target_os = "macos") {
@@ -215,12 +217,18 @@ pub fn write(owner: &str, folder: &Path, shortcuts: &[Shortcut]) -> Result<Vec<S
 
 /// Removes the shortcuts a lockfile lists by `names`. One already gone is fine, and a name that
 /// is not a shortcut file in the menu folder is ignored.
+///
+/// On Windows the `vendor` folder goes too once it is empty, so the Start menu keeps no empty
+/// entry.
 pub fn remove(names: &[String]) {
     let Some(menu) = menu_folder() else {
         return;
     };
     for path in names.iter().filter_map(|name| listed_path(&menu, name)) {
         let _ = std::fs::remove_file(path);
+    }
+    if cfg!(windows) && !names.is_empty() {
+        let _ = std::fs::remove_dir(&menu);
     }
 }
 
@@ -344,6 +352,14 @@ mod tests {
             assert_eq!(name, "App One.lnk");
         } else {
             assert_eq!(name, "vendor-my_tool-App_One.desktop");
+        }
+    }
+
+    #[test]
+    fn windows_shortcuts_live_in_their_own_folder() {
+        let menu = super::menu_folder();
+        if cfg!(windows) {
+            assert!(menu.unwrap().ends_with("Start Menu/Programs/vendor"));
         }
     }
 
