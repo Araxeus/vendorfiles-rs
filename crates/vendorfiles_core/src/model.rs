@@ -943,8 +943,15 @@ impl RawDependency {
 
     /// Checks that an installer entry downloads exactly one file, the one that runs.
     fn validate_installer(&self, name: &str, files: &[FileEntry]) -> Result<()> {
-        if self.installer(name)?.is_none() {
+        let Some(options) = self.installer(name)? else {
             return Ok(());
+        };
+        if options.kind == Some(crate::installer::InstallerKind::Package)
+            && (!options.args.is_empty() || options.scope.is_some() || options.relaunch.is_some())
+        {
+            return Err(VendorError::PackageOptions {
+                name: name.to_owned(),
+            });
         }
         let files = config_files_to_lock_files(files, "");
         let count = flat_files(&files).len();

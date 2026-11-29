@@ -74,8 +74,15 @@ impl Manager {
     /// The arguments that remove the package named `package`.
     fn remove_args(self, package: &str) -> Vec<String> {
         match self {
-            Self::Apt | Self::Dnf => vec!["remove".into(), "-y".into(), package.into()],
-            Self::Zypper => vec!["--non-interactive".into(), "remove".into(), package.into()],
+            Self::Apt | Self::Dnf => {
+                vec!["remove".into(), "-y".into(), "--".into(), package.into()]
+            }
+            Self::Zypper => vec![
+                "--non-interactive".into(),
+                "remove".into(),
+                "--".into(),
+                package.into(),
+            ],
         }
     }
 }
@@ -99,11 +106,31 @@ fn is_root() -> bool {
         .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "0")
 }
 
-/// Whether `program` can be run, found on `PATH`.
+/// Whether `program` can be run, found on `PATH` as an executable file.
 fn on_path(program: &str) -> bool {
+    let runnable = |path: std::path::PathBuf| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(&path)
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        }
+        #[cfg(not(unix))]
+        path.is_file()
+    };
     std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|folder| folder.join(program).is_file())
+        std::env::split_paths(&paths).any(|folder| runnable(folder.join(program)))
     })
+}
+
+/// Whether `name` is a package name a manager can take as a plain argument: no leading `-`,
+/// which would read as an option, and nothing but letters, digits and `+ . - _ ~`.
+fn is_package_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-' | '_' | '~'))
 }
 
 /// The manager that installs `format` on this system.
@@ -160,19 +187,38 @@ fn run_as_root(program: &str, args: &[String]) -> Result<()> {
 fn installed_version(manager: Manager, package: &str) -> Option<String> {
     let output = match manager {
         Manager::Apt => Command::new("dpkg-query")
-            .args(["-W", "-f=${Status}|${Version}", package])
+            .args(["-W", "-f=${Status}|${Version}\n", "--", package])
             .output(),
         Manager::Dnf | Manager::Zypper => Command::new("rpm")
-            .args(["-q", "--qf", "installed|%{VERSION}", package])
+            .args([
+                "-q",
+                "--qf",
+                "install ok installed|%{VERSION}\n",
+                "--",
+                package,
+            ])
             .output(),
     }
     .ok()
     .filter(|output| output.status.success())?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned();
-    let (status, version) = text.split_once('|')?;
-    status
-        .contains("installed")
-        .then(|| version.trim().to_owned())
+    parse_installed(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// The installed version in a `status|version` line, as the queries above print it.
+///
+/// dpkg's status is three words, and only `installed` as the last means installed: a purged
+/// package reads `not-installed`, and a broken one `half-installed`. Its version may lead with
+/// an epoch, `2:`, which is not part of the release's number. rpm may list several instances,
+/// one per line, and the first counts.
+fn parse_installed(text: &str) -> Option<String> {
+    let line = text.lines().next()?;
+    let (status, version) = line.split_once('|')?;
+    if status.split_whitespace().nth(2) != Some("installed") {
+        return None;
+    }
+    let version = version.trim();
+    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
+    (!version.is_empty()).then(|| version.to_owned())
 }
 
 /// Installs the package at `path` through the system's manager, unless the release is already
@@ -189,6 +235,11 @@ pub fn install(path: &Path, version: &str, reinstall: bool) -> Result<Outcome> {
         Format::Deb => crate::archive::deb_package_name(path)?,
         Format::Rpm => crate::archive::rpm_package_name(path)?,
     };
+    if !is_package_name(&package) {
+        return Err(VendorError::NotAPackage {
+            file: super::file_name(path),
+        });
+    }
     let manager = manager_for(format)?;
     let installed = Installed {
         kind: InstallerKind::Package,
@@ -266,7 +317,7 @@ mod tests {
                 "/t/a.rpm"
             ]
         );
-        assert_eq!(Manager::Dnf.remove_args("gh"), ["remove", "-y", "gh"]);
+        assert_eq!(Manager::Dnf.remove_args("gh"), ["remove", "-y", "--", "gh"]);
     }
 
     #[test]
@@ -283,6 +334,34 @@ mod tests {
                 vec!["--".to_owned(), "dnf".to_owned(), "install".to_owned()]
             )
         );
+    }
+
+    #[test]
+    fn only_an_installed_package_has_a_version() {
+        use super::parse_installed;
+        assert_eq!(
+            parse_installed("install ok installed|2:1.5.0-1\n").as_deref(),
+            Some("1.5.0-1")
+        );
+        assert_eq!(parse_installed("unknown ok not-installed|\n"), None);
+        assert_eq!(parse_installed("install ok half-installed|1.0\n"), None);
+        assert_eq!(parse_installed("deinstall ok config-files|1.0\n"), None);
+        // rpm lists one line per instance.
+        assert_eq!(
+            parse_installed("install ok installed|1.0\ninstall ok installed|1.0\n").as_deref(),
+            Some("1.0")
+        );
+    }
+
+    #[test]
+    fn a_name_that_reads_as_an_option_is_not_a_package() {
+        use super::is_package_name;
+        assert!(is_package_name("gh"));
+        assert!(is_package_name("libstdc++6"));
+        assert!(!is_package_name("--eval=%(sh)"));
+        assert!(!is_package_name("-oDPkg::Pre-Invoke::=x"));
+        assert!(!is_package_name("foo bar"));
+        assert!(!is_package_name(""));
     }
 
     #[test]

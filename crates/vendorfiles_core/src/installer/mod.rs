@@ -181,7 +181,7 @@ pub struct Installed {
         skip_serializing_if = "Option::is_none"
     )]
     pub uninstall_key: Option<String>,
-    /// The name Apps & Features shows.
+    /// The name Apps & Features shows. For a Linux package, the manager that installed it.
     #[serde(
         rename = "displayName",
         default,

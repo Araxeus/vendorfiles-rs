@@ -398,14 +398,12 @@ mod tests {
         out
     }
 
-    /// An RPM around `payload`. The signature header holds one entry and 5 bytes of data, so it
-    /// needs padding, and the main header is empty.
     /// An RPM whose main header holds one tag, `NAME`, set to `name`.
     fn named_rpm(name: &str) -> Vec<u8> {
         let mut out = vec![0xed, 0xab, 0xee, 0xdb, 3, 0];
         out.resize(96, 0);
         out.extend_from_slice(&[0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let store = format!("{name} ");
+        let store = format!("{name}\0");
         out.extend_from_slice(&[0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0]);
         out.extend_from_slice(&1u32.to_be_bytes());
         out.extend_from_slice(&u32::try_from(store.len()).unwrap().to_be_bytes());
@@ -428,6 +426,8 @@ mod tests {
         assert!(error.contains("names no package"), "{error}");
     }
 
+    /// An RPM around `payload`. The signature header holds one entry and 5 bytes of data, so it
+    /// needs padding, and the main header is empty.
     fn rpm(payload: &[u8]) -> Vec<u8> {
         let mut out = vec![0xed, 0xab, 0xee, 0xdb, 3, 0];
         out.resize(96, 0);

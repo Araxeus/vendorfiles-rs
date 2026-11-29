@@ -320,7 +320,12 @@ pub enum VendorError {
     #[error("Installing packages with the system's package manager works on Linux only")]
     PackagesUnsupported,
 
-    #[error("{file} is not a .deb or .rpm package")]
+    #[error(
+        "vendorDependencies.{name} installs a package, which takes no args, scope or relaunch. Those drive a Windows installer"
+    )]
+    PackageOptions { name: String },
+
+    #[error("{file} is not a .deb or .rpm package vendor can install")]
     NotAPackage { file: String },
 
     #[error(
