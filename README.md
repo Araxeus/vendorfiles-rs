@@ -1732,6 +1732,11 @@ vendor detects the installer's type from the file:
 | `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
 | `exe` | anything else | none, so give the switches in `args` |
 
+An `exe` setup often wraps an Inno or NSIS one. To uninstall, vendor checks the Apps & Features
+entry and the uninstaller itself, and uses the Inno or NSIS switches when either matches.
+Otherwise it uses the entry's own quiet command, or warns you that the uninstaller may ask
+something.
+
 `install` also takes an installer type, like `install: inno`, or an object:
 
 | Key | What it holds |

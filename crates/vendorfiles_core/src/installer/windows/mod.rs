@@ -498,7 +498,13 @@ pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
     let Some(entry) = arp::read(key) else {
         return Ok(());
     };
-    let launch = uninstaller_launch(name, installed.kind, &entry)?;
+    let kind = uninstaller_kind(installed.kind, &entry);
+    let launch = uninstaller_launch(name, kind, &entry)?;
+    if kind == InstallerKind::Exe && entry.quiet_uninstall.is_none() {
+        crate::ui::warning(format!(
+            "vendor doesn't know how to run the uninstaller for {name} quietly, so it may ask you something"
+        ));
+    }
     let code = run_through(name, &launch)?;
     if !matches!(code, 0 | 3010 | 1641) {
         return Err(VendorError::UninstallFailed {
@@ -520,6 +526,26 @@ pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
         std::thread::sleep(Duration::from_millis(500));
     }
     Ok(())
+}
+
+/// The technology of the uninstaller `entry` runs.
+///
+/// The recorded kind describes the installer that ran, which may have wrapped another one. So
+/// for a plain `exe`, an Inno key name (`<AppId>_is1`) or the uninstaller's own bytes decide.
+fn uninstaller_kind(recorded: InstallerKind, entry: &arp::Entry) -> InstallerKind {
+    if recorded != InstallerKind::Exe {
+        return recorded;
+    }
+    if entry.id().ends_with("_is1") {
+        return InstallerKind::Inno;
+    }
+    entry
+        .uninstall
+        .as_deref()
+        .map(|command| PathBuf::from(split_command(command).0))
+        .and_then(|program| super::detect(&program).ok().flatten())
+        .filter(|kind| matches!(kind, InstallerKind::Inno | InstallerKind::Nsis))
+        .unwrap_or(recorded)
 }
 
 /// The command that removes an Apps & Features entry without asking anything.
@@ -885,6 +911,63 @@ mod tests {
             started.elapsed() >= std::time::Duration::from_secs(2),
             "returned after {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn an_exe_uninstaller_is_sniffed_for_inno_or_nsis() {
+        use super::{InstallerKind as Kind, arp::Entry, uninstaller_kind, uninstaller_launch};
+        let dir = tempfile::tempdir().unwrap();
+        let program = |file: &str, bytes: &[u8]| {
+            let path = dir.path().join(file);
+            std::fs::write(&path, bytes).unwrap();
+            format!("\"{}\"", path.display())
+        };
+        let entry = |key: &str, uninstall: String| Entry {
+            key: key.to_owned(),
+            name: Some("App".to_owned()),
+            version: None,
+            uninstall: Some(uninstall),
+            quiet_uninstall: Some("unins000.exe /SILENT".to_owned()),
+            install_location: None,
+            display_icon: None,
+            system: false,
+        };
+        let inno = program(
+            "unins000.exe",
+            b"MZ\x90\0 loader Inno Setup Setup Data (6.7.0)",
+        );
+        let nsis = program(
+            "Uninstall.exe",
+            b"MZ\x90\0 stub \xEF\xBE\xAD\xDENullsoftInst",
+        );
+        let plain = program("remove.exe", b"MZ\x90\0 just a program");
+
+        let by_key = entry(r"HKLM\x\{AAC1}_is1", plain.clone());
+        assert_eq!(uninstaller_kind(Kind::Exe, &by_key), Kind::Inno);
+        assert_eq!(
+            uninstaller_kind(Kind::Exe, &entry(r"HKLM\x\App", inno)),
+            Kind::Inno
+        );
+        assert_eq!(
+            uninstaller_kind(Kind::Exe, &entry(r"HKLM\x\App", nsis)),
+            Kind::Nsis
+        );
+        assert_eq!(
+            uninstaller_kind(Kind::Exe, &entry(r"HKLM\x\App", plain)),
+            Kind::Exe
+        );
+        assert_eq!(uninstaller_kind(Kind::Msi, &by_key), Kind::Msi);
+
+        // The quietest Inno switches win over the entry's own `/SILENT`.
+        let kind = uninstaller_kind(Kind::Exe, &by_key);
+        let launch = uninstaller_launch("app", kind, &by_key).unwrap();
+        assert!(
+            launch
+                .params
+                .ends_with("/VERYSILENT /SUPPRESSMSGBOXES /NORESTART"),
+            "{}",
+            launch.params
         );
     }
 
