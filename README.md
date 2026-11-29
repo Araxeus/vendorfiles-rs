@@ -1887,6 +1887,8 @@ install = 'font'
 </details>
 <!-- /formats -->
 
+- `vendor add nerd-font:JetBrainsMono` writes that entry for you. See
+  [Programs with variants](#programs-with-variants).
 - `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
 - `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
   font's file open.
