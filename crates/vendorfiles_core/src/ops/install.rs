@@ -236,10 +236,9 @@ impl Session {
             progress,
             folder,
             previous,
-            refused_installer: _,
             staging,
             plan,
-            blocked: _,
+            ..
         } = prepared;
 
         if options.show_outdated_only {
@@ -301,12 +300,7 @@ impl Session {
         let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
             save_path(
                 lockfile_path.parent().unwrap_or_else(|| Path::new(".")),
-                self.workspace
-                    .file
-                    .settings
-                    .path
-                    .parent()
-                    .unwrap_or_else(|| Path::new(".")),
+                config_path.parent().unwrap_or_else(|| Path::new(".")),
                 &folder,
             )
         });
