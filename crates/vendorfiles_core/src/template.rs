@@ -110,17 +110,28 @@ pub fn joined_version(version: &str, joiner: &str) -> String {
         .join(joiner)
 }
 
-/// The value substituted for `{version.<count>}`: the first `count` dot-separated parts of
-/// [`version_token`], or all of them when it has fewer.
+/// The value substituted for `{version.<count>}`: [`version_token`] up to the end of its
+/// `count`th part, or all of it when it has fewer.
 ///
-/// `5.3.0` with a count of 2 gives `5.3`, the form a `Blender5.3/` folder takes.
+/// Parts are runs of letters or digits, as for [`joined_version`], and the separators between
+/// them stay as written. `5.3.0` with a count of 2 gives `5.3`, the form a `Blender5.3/` folder
+/// takes, and `10-1-0-26` gives `10-1`.
 #[must_use]
 pub fn leading_version(version: &str, count: usize) -> String {
-    version_token(version)
-        .split('.')
-        .take(count.max(1))
-        .collect::<Vec<_>>()
-        .join(".")
+    let token = version_token(version);
+    let mut parts = 0;
+    let mut in_part = false;
+    for (at, c) in token.char_indices() {
+        let alphanumeric = c.is_alphanumeric();
+        if in_part && !alphanumeric {
+            parts += 1;
+            if parts == count.max(1) {
+                return token[..at].to_owned();
+            }
+        }
+        in_part = alphanumeric;
+    }
+    token.to_owned()
 }
 
 /// Replaces every version placeholder in `path`.
@@ -166,7 +177,8 @@ pub fn browsable_url(url: &str) -> Cow<'_, str> {
     })
 }
 
-/// Whether `s` holds a `{version}`, `{version:<joiner>}` or `{tag}` placeholder.
+/// Whether `s` holds a `{version}`, `{version.<count>}`, `{version:<joiner>}` or `{tag}`
+/// placeholder.
 #[must_use]
 pub fn uses_version(s: &str) -> bool {
     VERSION_PLACEHOLDER.is_match(s) || s.contains("{tag}")
@@ -285,6 +297,8 @@ mod tests {
         assert!(uses_version("v{version.2}/"));
         // A joiner may hold a dot, which keeps `{version:.}` a joiner.
         assert_eq!(replace_version("{version:.}", "10-1"), "10.1");
+        // Parts are counted as `{version:<joiner>}` counts them, and keep their separators.
+        assert_eq!(replace_version("{version.2}", "10-1-0-26"), "10-1");
     }
 
     #[test]

@@ -611,9 +611,9 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub locked: Option<bool>,
-    /// Where the downloaded files go instead of the vendor folder, like an installer that runs.
-    /// Kept as written and checked by [`RawDependency::installer`], so a mistyped key fails
-    /// rather than vanishing.
+    /// Where the downloaded files go instead of the vendor folder. `installer` runs the download
+    /// as an installer. Kept as written and checked by [`RawDependency::installer`], so a mistyped
+    /// key fails rather than vanishing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
@@ -1544,11 +1544,11 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
-            "config key 'vendorDependencies.Foo.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
-            "config key 'vendorDependencies.Foo.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
     }
 

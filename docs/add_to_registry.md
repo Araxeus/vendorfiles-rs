@@ -120,7 +120,7 @@ and each command gets a link at the top of your vendor folder:
 
 `vendor update` replaces the folder's files, and deletes the ones the new release no longer has.
 
-An entry with `installer` runs it on Windows hosts only. Other hosts keep their files, so one entry
+An entry with `install: installer` runs it on Windows hosts only. Other hosts keep their files, so one entry
 can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
 
 CI downloads each entry's archive to check its members. For an archive too large to fetch on every

@@ -97,6 +97,10 @@ pub enum VendorError {
     #[error("config key '{key}' must be a URL or {{ url, regex, selector, json }}")]
     InvalidLatestKey { key: String },
 
+    /// A key inside `latest` that it does not take.
+    #[error("config key '{key}' is unknown. 'latest' takes {{ url, regex, selector, json }}")]
+    UnknownLatestKey { key: String },
+
     #[error("config key 'vendorDependencies.{name}.alias' must be a name or a list of names")]
     InvalidAliasKey { name: String },
 
@@ -209,7 +213,7 @@ pub enum VendorError {
 
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 

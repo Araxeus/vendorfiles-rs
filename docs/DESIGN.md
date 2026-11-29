@@ -660,7 +660,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    An installer cannot replace a running program's files and often exits 0 regardless, leaving
    the old program under an updated Apps & Features entry. So before it runs, vendor looks for
    processes started from the existing install's folder. It refuses while one runs, unless
-   `vendorConfig.relaunchPrograms` or the entry's `installer.relaunch` says to relaunch. Then it
+   `vendorConfig.relaunchPrograms` or the entry's `install.relaunch` says to relaunch. Then it
    closes them through the Restart Manager and starts them again afterwards, even when the
    install fails. After it runs, a program whose file version is unchanged and is not the release
    fails the install. That file version only counts when it agreed with the entry's

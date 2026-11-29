@@ -82,8 +82,8 @@
                 "url": { "$ref": "#/definitions/latestUrl" },
                 "regex": {
                   "type": "string",
-                  "minLength": 1,
-                  "description": "Picks the version out of what the page returns: capture group 1, or the whole match. For a .git URL or a json list, only the versions it matches count."
+                  "description": "Picks the version out of what the page returns: capture group 1, or the whole match. For a .git URL or a json list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
+                  "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
                 },
                 "selector": {
                   "type": "string",

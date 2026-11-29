@@ -344,15 +344,21 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
             Some(serde_json::Value::Object(latest)) => {
                 for (key, value) in latest {
                     if !Latest::KEYS.contains(&key.as_str()) {
-                        return Err(VendorError::InvalidLatestKey {
-                            key: format!("{prefix}.latest"),
+                        return Err(VendorError::UnknownLatestKey {
+                            key: format!("{prefix}.latest.{key}"),
                         });
                     }
-                    if not_string(value) {
+                    // YAML reads an unquoted `latest: {url}` as a map whose `url` is null.
+                    if !value.is_string() {
                         return Err(VendorError::KeyNotString {
                             key: format!("{prefix}.latest.{key}"),
                         });
                     }
+                }
+                if latest.is_empty() {
+                    return Err(VendorError::InvalidLatestKey {
+                        key: format!("{prefix}.latest"),
+                    });
                 }
             }
             Some(_) => {
@@ -507,7 +513,24 @@ mod tests {
         );
         assert_eq!(
             message(r#"{"default":{"latest":{"versionRegex":"v1"}}}"#).as_deref(),
-            Some("config key 'default.latest' must be a URL or { url, regex, selector, json }")
+            Some(
+                "config key 'default.latest.versionRegex' is unknown. 'latest' takes { url, regex, selector, json }"
+            )
+        );
+        // YAML's unquoted `latest: {url}` is a map holding a null.
+        assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":null}}}}"#)
+                .as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.latest.url' must be a string. In YAML, quote a value that starts with '{'"
+            )
+        );
+        assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{}}}}"#)
+                .as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.latest' must be a URL or { url, regex, selector, json }"
+            )
         );
         for fine in [
             r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":null,"locked":1}}}"#,
