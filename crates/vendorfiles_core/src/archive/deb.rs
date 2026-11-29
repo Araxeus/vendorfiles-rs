@@ -1,10 +1,13 @@
 //! Debian packages: an `ar` archive whose `data.tar` member holds the installed files.
+//!
+//! Only regular files and folders come out. Symlinks and hard links are left out, as for an RPM,
+//! since a package is full of them and Windows refuses a symlink without privileges.
 
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
 use std::path::Path;
 
-use super::{ArchiveKind, read_head, read_up_to, sniff};
+use super::{ArchiveKind, package_path, read_head, read_up_to, sniff};
 use crate::error::{Result, VendorError};
 
 const AR_MAGIC: &[u8] = b"!<arch>\n";
@@ -17,6 +20,33 @@ pub(super) fn is_deb(header: &[u8]) -> bool {
         && header
             .get(AR_MAGIC.len()..)
             .is_some_and(|rest| rest.starts_with(b"debian-binary"))
+}
+
+/// The regular files the package installs.
+pub(super) fn names(archive: &Path) -> Result<Vec<String>> {
+    let mut tarball = tar::Archive::new(data_tar(archive)?);
+    let mut names = Vec::new();
+    for entry in tarball.entries()? {
+        let entry = entry?;
+        if entry.header().entry_type().is_file() {
+            names.push(package_path(&entry.path()?.to_string_lossy()).to_owned());
+        }
+    }
+    Ok(names)
+}
+
+/// Writes out the package's regular files and folders.
+pub(super) fn extract(archive: &Path, dest: &Path) -> Result<()> {
+    let mut tarball = tar::Archive::new(data_tar(archive)?);
+    for entry in tarball.entries()? {
+        let mut entry = entry?;
+        let kind = entry.header().entry_type();
+        // `unpack_in` drops a leading `/` and refuses `..`.
+        if kind.is_file() || kind.is_dir() {
+            entry.unpack_in(dest)?;
+        }
+    }
+    Ok(())
 }
 
 /// The package's `data.tar`, decompressed.
@@ -85,8 +115,8 @@ mod tests {
         }
     }
 
-    /// A tar of `./usr/bin/tool` ("hi") and `./usr/share/doc/tool/copyright` ("odd"), with
-    /// their folders, as `dpkg-deb` lays a package out.
+    /// A tar of `./usr/bin/tool` ("hi") and `/usr/share/doc/tool/copyright` ("odd"), with
+    /// folders, a symlink and a hard link, as packages lay them out.
     fn data_tar() -> Vec<u8> {
         let mut tarred = Vec::new();
         {
@@ -101,13 +131,28 @@ mod tests {
             }
             for (name, content, mode) in [
                 ("./usr/bin/tool", &b"hi"[..], 0o755),
-                ("./usr/share/doc/tool/copyright", &b"odd"[..], 0o644),
+                // nfpm writes names from the root.
+                ("/usr/share/doc/tool/copyright", &b"odd"[..], 0o644),
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_size(content.len() as u64);
                 header.set_mode(mode);
+                // Written by hand, since the builder refuses a name from the root.
+                header.as_old_mut().name[..name.len()].copy_from_slice(name.as_bytes());
                 header.set_cksum();
-                builder.append_data(&mut header, name, content).unwrap();
+                builder.append(&header, content).unwrap();
+            }
+            for (name, kind) in [
+                ("./usr/bin/tool-link", tar::EntryType::Symlink),
+                ("./usr/bin/tool-hard", tar::EntryType::Link),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(kind);
+                header.set_size(0);
+                header.set_mode(0o777);
+                header.set_link_name("tool").unwrap();
+                header.set_cksum();
+                builder.append_data(&mut header, name, &[][..]).unwrap();
             }
             builder.finish().unwrap();
         }
@@ -204,6 +249,8 @@ mod tests {
             extract_members(&path, &picked, &["usr/bin/tool".to_owned()]).unwrap();
             assert_eq!(std::fs::read(picked.join("usr/bin/tool")).unwrap(), b"hi");
             assert!(!picked.join("usr/share").exists(), "{data_name}");
+            assert!(!all.join("usr/bin/tool-link").exists(), "{data_name}");
+            assert!(!all.join("usr/bin/tool-hard").exists(), "{data_name}");
 
             #[cfg(unix)]
             {

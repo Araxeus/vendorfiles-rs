@@ -136,10 +136,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
         Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
-        Some(ArchiveKind::Deb) => {
-            tar::Archive::new(deb::data_tar(archive)?).unpack(dest)?;
-            Ok(())
-        }
+        Some(ArchiveKind::Deb) => deb::extract(archive, dest),
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, None),
     }
 }
@@ -491,10 +488,7 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
         Some(ArchiveKind::Rar) => rar::names(archive),
-        Some(ArchiveKind::Deb) => Ok(tar_names(deb::data_tar(archive)?)?
-            .iter()
-            .map(|name| package_path(name).to_owned())
-            .collect()),
+        Some(ArchiveKind::Deb) => deb::names(archive),
         Some(ArchiveKind::Rpm) => rpm::names(archive),
     }
 }

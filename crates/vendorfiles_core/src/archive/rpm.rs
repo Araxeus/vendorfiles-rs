@@ -15,6 +15,8 @@ const HEADER_MAGIC: &[u8] = &[0x8e, 0xad, 0xe8];
 
 /// The cpio "new ASCII" format, without and with a checksum. RPM writes the first.
 const CPIO_MAGICS: [&[u8]; 2] = [b"070701", b"070702"];
+/// The longest name a cpio entry may carry. Linux's `PATH_MAX` is 4096.
+const CPIO_NAME_MAX: usize = 4096;
 /// The stripped cpio format RPM uses when a file is 4 GiB or larger.
 const CPIO_STRIPPED_MAGIC: &[u8] = b"07070X";
 const CPIO_HEADER_LEN: usize = 110;
@@ -52,8 +54,8 @@ pub(super) fn extract(
     let mut cpio = payload(archive)?;
 
     // A hard-linked file carries its data in the last of its links. The earlier ones have no
-    // data, so their paths wait here for it, keyed by inode.
-    let mut waiting: HashMap<u32, Vec<PathBuf>> = HashMap::new();
+    // data, so their paths wait here for it, keyed by inode, with their mode.
+    let mut waiting: HashMap<u32, (u32, Vec<PathBuf>)> = HashMap::new();
 
     while let Some(entry) = next_entry(&mut cpio)? {
         let out = selection.as_deref().map_or_else(
@@ -78,12 +80,19 @@ pub(super) fn extract(
         }
         if entry.links > 1 && entry.size == 0 {
             if let Some(out) = out {
-                waiting.entry(entry.ino).or_default().push(out);
+                waiting
+                    .entry(entry.ino)
+                    .or_insert_with(|| (entry.mode, Vec::new()))
+                    .1
+                    .push(out);
             }
             continue;
         }
 
-        let mut targets = waiting.remove(&entry.ino).unwrap_or_default();
+        let mut targets = waiting
+            .remove(&entry.ino)
+            .map(|(_, paths)| paths)
+            .unwrap_or_default();
         targets.extend(out);
         if targets.is_empty() {
             skip_data(&mut cpio, entry.size)?;
@@ -96,6 +105,16 @@ pub(super) fn extract(
             }
             if wanted.satisfied() {
                 break;
+            }
+        }
+    }
+
+    // An empty hard-linked file has no link with data, so its links are still waiting.
+    for (mode, targets) in waiting.into_values() {
+        write_file(&mut std::io::empty(), 0, mode, &targets)?;
+        if let Some(wanted) = selection.as_deref_mut() {
+            for target in &targets {
+                wanted.claim(target);
             }
         }
     }
@@ -120,7 +139,11 @@ fn payload(archive: &Path) -> Result<Box<dyn Read>> {
     let stream = Cursor::new(head).chain(file);
     match kind {
         Some(ArchiveKind::Compressed(compression)) => Ok(Box::new(compression.decoder(stream)?)),
-        _ => Ok(Box::new(stream)),
+        _ if stream.get_ref().0.get_ref().starts_with(b"0707") => Ok(Box::new(stream)),
+        // Old packages compress with raw lzma, which has no magic bytes to sniff.
+        _ => Err(error(
+            "its payload is compressed in a format vendor cannot read",
+        )),
     }
 }
 
@@ -188,7 +211,10 @@ fn next_entry(cpio: &mut impl Read) -> Result<Option<Entry>> {
     let mode = field(1)?;
     let links = field(4)?;
     let size = u64::from(field(6)?);
-    let name_len = field(11)? as usize;
+    let name_len = usize::try_from(field(11)?)
+        .ok()
+        .filter(|len| *len <= CPIO_NAME_MAX)
+        .ok_or_else(|| error("a payload header is malformed"))?;
 
     // The name ends in a NUL, and the header and name together pad to 4 bytes.
     let padded = (CPIO_HEADER_LEN + name_len).next_multiple_of(4) - CPIO_HEADER_LEN;
@@ -250,7 +276,8 @@ fn write_file(cpio: &mut impl Read, size: u64, mode: u32, targets: &[PathBuf]) -
     #[cfg(unix)]
     for path in targets {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o7777))?;
+        // Permission bits only. Setuid, setgid and sticky stay off, as the tar extraction does.
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))?;
     }
     #[cfg(not(unix))]
     let _ = mode;
@@ -458,6 +485,59 @@ mod tests {
             std::fs::read(all.join("usr/bin/second")).unwrap(),
             b"shared"
         );
+    }
+
+    #[test]
+    fn an_empty_hard_linked_file_is_still_written() {
+        // Every link of an empty file has size 0, the last one included.
+        let empty = |name| Entry {
+            name,
+            mode: 0o100_644,
+            ino: 9,
+            links: 2,
+            data: b"",
+        };
+        let payload = cpio(&[empty("./etc/a"), empty("./etc/b")], "070701");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty.rpm");
+        std::fs::write(&path, rpm(&gzip(&payload))).unwrap();
+
+        assert_eq!(members(&path).unwrap(), ["etc/a", "etc/b"]);
+        let picked = dir.path().join("picked");
+        extract_members(&path, &picked, &["etc/b".to_owned()]).unwrap();
+        assert_eq!(std::fs::read(picked.join("etc/b")).unwrap(), b"");
+
+        let all = dir.path().join("all");
+        extract(&path, &all).unwrap();
+        assert!(all.join("etc/a").is_file());
+    }
+
+    #[test]
+    fn a_huge_name_length_is_malformed_rather_than_allocated() {
+        let mut payload = cpio(&[file("./a", 1, b"hi")], "070701");
+        // `namesize` is the twelfth field after the magic.
+        let at = 6 + 11 * 8;
+        payload[at..at + 8].copy_from_slice(b"FFFFFFFF");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.rpm");
+        std::fs::write(&path, rpm(&payload)).unwrap();
+
+        let error = members(&path).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "cannot read the RPM package: a payload header is malformed"
+        );
+    }
+
+    #[test]
+    fn an_unknown_payload_compression_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lzma.rpm");
+        // Raw lzma opens with its properties byte, often 0x5d.
+        std::fs::write(&path, rpm(&[0x5d, 0, 0, 0x80, 0, 1, 2, 3])).unwrap();
+
+        let error = members(&path).unwrap_err().to_string();
+        assert!(error.contains("compressed in a format"), "{error}");
     }
 
     #[test]
