@@ -3220,3 +3220,23 @@ programs:
     path: .agents/skills/vendor/SKILL.md
     hashVersionFile: true
     vendorFolder: ~/.claude/skills/vendor
+
+  # One archive per font, so one entry with a variant per font: `nerd-font:JetBrainsMono` takes the
+  # `NerdFont` family, and `/Mono` or `/Propo` the others. Fonts install for the current user.
+  nerd-font:
+    description: "Nerd Fonts: programming fonts patched with icons, one family per variant"
+    aliases: [nerd-fonts, nerdfont]
+    repository: https://github.com/ryanoasis/nerd-fonts
+    variants:
+      example: JetBrainsMono
+      flavors: { "": NerdFont, Mono: NerdFontMono, Propo: NerdFontPropo }
+    asset: "{release}/{variant}.tar.xz"
+    member: ["{variant}{flavor}-*.ttf"]
+    install: font
+    targets:
+      windows-x86_64: any
+      windows-aarch64: any
+      linux-x86_64: any
+      linux-aarch64: any
+      macos-x86_64: any
+      macos-aarch64: any

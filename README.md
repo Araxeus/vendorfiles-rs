@@ -2357,7 +2357,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (200)</summary>
+<summary>Programs you can add by name (201)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2476,6 +2476,7 @@ list is out of date.
 | [mpc-hc](https://github.com/clsid2/mpc-hc) |  | Lightweight media player for video and audio, Media Player Classic | Windows x64 (installer) |
 | [mpv-net](https://github.com/mpvnet-player/mpv.net) | `mpv.net` | Media player built on mpv, with a context menu and settings GUI | Windows x64 (installer) |
 | [neovim](https://github.com/neovim/neovim) | `nvim` | Vim-based text editor with Lua plugins, LSP and tree-sitter | All (installer on Windows) |
+| [nerd-font](https://github.com/ryanoasis/nerd-fonts) | `nerd-fonts`, `nerdfont` | Nerd Fonts: programming fonts patched with icons, one family per variant | All |
 | [ninja](https://github.com/ninja-build/ninja) |  | Small, fast build system focused on speed, used by CMake and Meson | All |
 | [node](https://nodejs.org/) | `nodejs`, `npm` | Node.js JavaScript runtime with npm and npx, the LTS release | All (installer on Windows) |
 | [nushell](https://github.com/nushell/nushell) | `nu` | Cross-platform shell that treats command output as structured data | All |
