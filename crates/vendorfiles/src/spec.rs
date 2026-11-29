@@ -235,6 +235,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
+            },
+            OptionSpec {
+                short: None,
                 long: "--list",
                 arity: Arity::None,
                 display: "--list",

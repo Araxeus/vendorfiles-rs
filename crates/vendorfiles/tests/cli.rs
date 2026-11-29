@@ -275,11 +275,14 @@ or name of repo to search for, and may pin a version as source@version.",
 {:<24}{}
 {:<24}{}
 {:<24}{}
+{:<24}{}
   -h, --help              display help for command",
                 "  --refresh",
                 "Re-check the program registry",
                 "  --dry-run",
-                "Print the entry, change nothing",
+                "Print the entry and what installing does, change nothing",
+                "  --offline",
+                "With --dry-run, skip the GitHub lookups",
                 "  --list",
                 "List programs installable by name",
                 "  --allow-installers",
@@ -1078,7 +1081,14 @@ fn add_refuses_a_name_held_by_a_url_dependency_on_github() {
     );
     let out = vendor(
         dir.path(),
-        &["add", "owner/tool", "-f", "LICENSE", "--dry-run"],
+        &[
+            "add",
+            "owner/tool",
+            "-f",
+            "LICENSE",
+            "--dry-run",
+            "--offline",
+        ],
     );
     assert!(
         stderr(&out).contains("'tool' already vendors"),
@@ -1508,7 +1518,7 @@ fn adding_a_second_name_for_one_repository_says_it_is_inheriting() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     let warning = stderr(&out);
 
@@ -1527,7 +1537,7 @@ fn a_second_name_borrows_only_the_files() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     let report = stdout(&out);
 
@@ -1541,6 +1551,7 @@ fn a_second_name_borrows_only_the_files() {
         "add",
         NEIGHBOURED,
         "--dry-run",
+        "--offline",
         "-n",
         "second",
         "-f",
@@ -1563,7 +1574,7 @@ fn re_adding_the_same_name_says_nothing() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "first"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "first"],
     );
     assert!(
         !stderr(&out).contains("already vendors"),
@@ -1580,7 +1591,7 @@ fn a_neighbour_with_nothing_to_give_is_not_mentioned_before_the_error() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     assert_ne!(code(&out), 0);
     assert!(
@@ -1600,7 +1611,7 @@ fn a_known_name_does_not_move_the_entry_already_under_it() {
         }}}"#,
     );
 
-    let out = vendor(dir.path(), &["add", "vendor", "--dry-run"]);
+    let out = vendor(dir.path(), &["add", "vendor", "--dry-run", "--offline"]);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(!stdout(&out).contains("vendorFolder"), "{}", stdout(&out));
@@ -1610,7 +1621,7 @@ fn a_known_name_does_not_move_the_entry_already_under_it() {
 #[test]
 fn add_vendor_writes_its_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor(dir.path(), &["add", "vendor", "--dry-run"]);
+    let out = vendor(dir.path(), &["add", "vendor", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
         printed.contains("vendorfiles-rs would be added as"),
@@ -1631,7 +1642,7 @@ fn adding_a_vendored_repository_without_a_name_stops_before_writing() {
         vec!["add", NEIGHBOURED],
         vec!["add", pinned.as_str()],
         vec!["add", NEIGHBOURED, "-f", "README.md"],
-        vec!["add", NEIGHBOURED, "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
         // Any spelling of the repository finds the entry.
         vec!["add", "VENDORFILES-RS-TESTS/Not-A-Real-Repository"],
         vec![
@@ -1660,7 +1671,7 @@ fn a_locked_entry_is_not_sent_to_update() {
         r#""repository":"{NEIGHBOURED}","version":"v1.0.0","files":["LICENSE"],"locked":true"#
     ));
 
-    let out = vendor(dir.path(), &["add", NEIGHBOURED, "--dry-run"]);
+    let out = vendor(dir.path(), &["add", NEIGHBOURED, "--dry-run", "--offline"]);
     let said = stderr(&out);
 
     assert!(said.contains("'first' is locked"), "{said}");
@@ -1670,8 +1681,15 @@ fn a_locked_entry_is_not_sent_to_update() {
 #[test]
 fn adding_to_a_locked_entry_stops_before_writing() {
     for args in [
-        vec!["add", NEIGHBOURED, "--dry-run"],
-        vec!["add", NEIGHBOURED, "-f", "README.md", "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
+        vec![
+            "add",
+            NEIGHBOURED,
+            "-f",
+            "README.md",
+            "--dry-run",
+            "--offline",
+        ],
         vec!["add", NEIGHBOURED, "-n", "not-a-real-repository"],
         vec![
             "add",
@@ -1702,7 +1720,7 @@ fn a_name_holding_another_repository_stops_before_writing() {
     for args in [
         vec!["add", NEIGHBOURED, "-f", "README.md"],
         vec!["add", NEIGHBOURED, "-n", "not-a-real-repository"],
-        vec!["add", NEIGHBOURED, "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
     ] {
         let dir = project(&format!(
             r#"{{"vendorDependencies":{{"not-a-real-repository":{{
@@ -1846,7 +1864,7 @@ fn uninstall_takes_an_alias() {
 #[test]
 fn a_registry_folder_outranks_the_default_block() {
     let dir = project(r#"{"default":{"vendorFolder":"./bin"},"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
     assert!(
@@ -1860,7 +1878,7 @@ fn add_by_alias_reuses_the_entry_it_names() {
     let dir = project(
         r#"{"vendorDependencies":{"ripgrep":{"repository":"https://github.com/BurntSushi/ripgrep","version":"14.0.0","files":["rg"],"alias":"rg"}}}"#,
     );
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
     assert!(printed.contains("ripgrep would be added as"), "{printed}");
@@ -1876,7 +1894,7 @@ fn add_by_alias_means_the_entry_the_alias_names() {
             "version":"v1.0.0","files":["LICENSE"],"alias":"vf"
         }}}"#,
     );
-    let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
         stdout(&out).contains("vendorfiles-rs would be added as"),
@@ -1900,6 +1918,7 @@ fn add_refuses_a_name_that_is_another_entrys_alias() {
             "-f",
             "LICENSE",
             "--dry-run",
+            "--offline",
         ],
     ));
     assert!(
@@ -1912,7 +1931,7 @@ fn add_refuses_a_name_that_is_another_entrys_alias() {
 #[test]
 fn add_writes_the_registry_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains(r#""alias": "rg""#),
         "{}{}",
@@ -1924,7 +1943,7 @@ fn add_writes_the_registry_aliases() {
 #[test]
 fn add_leaves_out_a_registry_alias_the_config_already_uses() {
     let dir = project(r#"{"vendorDependencies":{"fdfind":{"url":"https://x.io/t","files":"t"}}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!stdout(&out).contains("alias"), "{}", stdout(&out));
 }
@@ -1932,7 +1951,7 @@ fn add_leaves_out_a_registry_alias_the_config_already_uses() {
 #[test]
 fn add_writes_a_url_program_s_registry_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains(r#""alias": "ut""#),
         "{}{}",
@@ -1944,7 +1963,7 @@ fn add_writes_a_url_program_s_registry_aliases() {
 #[test]
 fn add_writes_a_url_entry_for_a_url_program() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
         printed.contains(r#""url": "https://x.io/dl/v{version}""#),
@@ -1961,7 +1980,7 @@ fn add_writes_a_url_entry_for_a_url_program() {
 #[test]
 fn add_writes_the_short_files_form_for_a_bare_url_asset() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "pagetool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "pagetool", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
         printed.contains(r#""files": "pagetool""#),
@@ -1978,7 +1997,7 @@ fn add_refuses_to_put_a_url_program_over_a_github_entry() {
     );
     let err = stderr(&vendor_with_registry(
         dir.path(),
-        &["add", "urltool", "--dry-run"],
+        &["add", "urltool", "--dry-run", "--offline"],
     ));
     assert!(
         err.contains("'urltool' already vendors https://github.com/a/urltool"),
@@ -2111,7 +2130,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let before = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
 
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2139,7 +2158,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
 #[test]
 fn a_dry_run_resolves_an_alias_to_its_canonical_name() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fdfind", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fdfind", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     // Keyed `fd`, the canonical name, not the alias that was typed.
     assert!(stdout(&out).contains("\"fd\": {"), "{}", stdout(&out));
@@ -2152,7 +2171,7 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "--dry-run"],
+        &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert_ne!(code(&out), 0);
     assert!(!dir.path().join("vendor").exists());
@@ -2161,7 +2180,7 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
 #[test]
 fn a_near_miss_suggests_the_registry_name() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "ripgreb", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "ripgreb", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains("'ripgreb' is not in the program registry - did you mean ripgrep?"),
         "{}",
@@ -2176,7 +2195,7 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "--dry-run"],
+        &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert!(!stdout(&out).contains("did you mean"), "{}", stdout(&out));
 }
@@ -2188,7 +2207,7 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
 #[test]
 fn a_dry_run_reports_every_source_it_was_given() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2208,7 +2227,13 @@ fn a_source_that_fails_stops_the_ones_after_it() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "fd", "--dry-run"],
+        &[
+            "add",
+            "definitely-not-a-program",
+            "fd",
+            "--dry-run",
+            "--offline",
+        ],
     );
     assert_ne!(code(&out), 0);
     assert!(
@@ -2221,7 +2246,7 @@ fn a_source_that_fails_stops_the_ones_after_it() {
 #[test]
 fn a_version_after_an_at_sign_pins_the_entry() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd@v10.0.0", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd@v10.0.0", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2262,7 +2287,10 @@ fn options_that_describe_one_entry_are_rejected_for_several_sources() {
 fn one_source_still_takes_those_options() {
     // The rejection above is about ambiguity, not about the options themselves.
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "-n", "Mine", "--dry-run"]);
+    let out = vendor_with_registry(
+        dir.path(),
+        &["add", "fd", "-n", "Mine", "--dry-run", "--offline"],
+    );
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stdout(&out).contains("\"Mine\": {"), "{}", stdout(&out));
 }
@@ -2287,7 +2315,7 @@ fn a_lone_version_shaped_source_is_left_to_the_search() {
     // Nothing in front of it to attach it to, so there is no `source@version` to suggest - and
     // a repository really could be named this.
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "v1.0.0", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "v1.0.0", "--dry-run", "--offline"]);
     assert_ne!(code(&out), 0);
     assert!(
         !stderr(&out).contains("looks like a version"),

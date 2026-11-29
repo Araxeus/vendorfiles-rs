@@ -251,14 +251,22 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             files,
             refresh,
             dry_run,
+            offline,
             ..
         } => {
+            if offline && !dry_run {
+                bail!("--offline only works with --dry-run, since installing has to download");
+            }
             install_all(
                 session,
                 &sources,
                 name.flatten(),
                 files,
-                Preview { refresh, dry_run },
+                Preview {
+                    refresh,
+                    dry_run,
+                    offline,
+                },
             )
             .await?;
         }

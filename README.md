@@ -2048,6 +2048,10 @@ of these:
 A registry program needs no file list. For any other source, list the files with `-f`. Pin any
 source to a version with `source@version`, like `vendor add fd@v10.2.0`.
 
+`--dry-run` resolves the version and lists each download with its size, the files it writes, and
+any files from an earlier install that it would delete. That costs the one GitHub lookup a real
+install starts with. `--offline` skips it and prints only the entry.
+
 When the folder has no config, `vendor install` offers to create one first, as
 [`vendor init`](#vendor-init) would.
 
@@ -2055,7 +2059,8 @@ When the folder has no config, `vendor install` offers to create one first, as
 | --- | --- |
 | `-f, --files <files...>` | The files to download. A registry program needs none. |
 | `-n, --name [name]` | The name to give the dependency in the config |
-| `--dry-run` | Print the entry it would add, and change nothing |
+| `--dry-run` | Print the entry and what installing it would do, and change nothing |
+| `--offline` | With `--dry-run`, skip the GitHub lookups |
 | `--list` | List the programs you can add by name, like `vendor search` |
 | `--refresh` | Check the program registry for changes now |
 

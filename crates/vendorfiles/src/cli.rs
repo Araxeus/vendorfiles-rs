@@ -114,6 +114,9 @@ pub enum Command {
         /// Print the entry that would be added, without downloading or writing anything.
         #[arg(long = "dry-run")]
         dry_run: bool,
+        /// With `--dry-run`, skip the GitHub lookups and report only what the config says.
+        #[arg(long = "offline")]
+        offline: bool,
         /// List the programs installable by name instead, as `vendor search` does. Any sources
         /// given become the search terms.
         #[arg(long = "list")]

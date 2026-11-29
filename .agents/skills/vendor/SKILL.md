@@ -31,7 +31,7 @@ The registry knows common programs by name, and picks the right asset for this p
 vendor search disk            # names, aliases and description words
 vendor add rg fd              # rg is an alias of ripgrep
 vendor add fd@v10.2.0         # pin a version
-vendor add rg --dry-run       # print the entry, change nothing
+vendor add rg --dry-run       # print the entry, version and downloads, change nothing
 vendor add nerd-font:FiraCode/Mono  # one variant of a program that ships several
 ```
 
