@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, VendorError};
 
 mod detect;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod package;
 #[cfg(windows)]
 mod windows;
 
@@ -34,6 +36,8 @@ pub enum InstallerKind {
     Msix,
     /// Any other executable. It runs with exactly the `args` the entry gives it.
     Exe,
+    /// A Linux `.deb` or `.rpm`, which the system's package manager installs.
+    Package,
 }
 
 impl InstallerKind {
@@ -46,6 +50,7 @@ impl InstallerKind {
             Self::Msi => "msi",
             Self::Msix => "msix",
             Self::Exe => "exe",
+            Self::Package => "package",
         }
     }
 }
@@ -227,6 +232,12 @@ pub fn install(
             file: file_name(path),
         })?,
     };
+    if kind == InstallerKind::Package {
+        #[cfg(target_os = "linux")]
+        return package::install(path, version, reinstall);
+        #[cfg(not(target_os = "linux"))]
+        return Err(VendorError::PackagesUnsupported);
+    }
     #[cfg(windows)]
     {
         windows::install(name, path, version, reinstall, kind, options, previous)
@@ -278,10 +289,13 @@ pub fn is_present(installed: &Installed) -> bool {
     windows::is_present(installed)
 }
 
-/// Off Windows there is nothing to look an install up in, so it counts as present.
+/// Off Windows only a Linux package can be looked up. Anything else counts as present.
 #[cfg(not(windows))]
 #[must_use]
-pub const fn is_present(_installed: &Installed) -> bool {
+pub fn is_present(installed: &Installed) -> bool {
+    if cfg!(target_os = "linux") && installed.kind == InstallerKind::Package {
+        return package::is_present(installed);
+    }
     true
 }
 
@@ -299,13 +313,17 @@ pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
     windows::uninstall(name, installed)
 }
 
-/// Off Windows no installer ran, so there is no uninstaller to run either.
+/// Off Windows only a Linux package was installed, and its manager removes it.
 ///
 /// # Errors
 ///
-/// Always returns [`VendorError::InstallersUnsupported`].
+/// [`VendorError::PackageManagerFailed`] when the manager fails, and
+/// [`VendorError::InstallersUnsupported`] for anything else.
 #[cfg(not(windows))]
-pub const fn uninstall(_name: &str, _installed: &Installed) -> Result<()> {
+pub fn uninstall(_name: &str, installed: &Installed) -> Result<()> {
+    if cfg!(target_os = "linux") && installed.kind == InstallerKind::Package {
+        return package::uninstall(installed);
+    }
     Err(VendorError::InstallersUnsupported)
 }
 

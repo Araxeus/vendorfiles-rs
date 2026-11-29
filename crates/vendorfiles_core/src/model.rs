@@ -1833,11 +1833,11 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
     }
 

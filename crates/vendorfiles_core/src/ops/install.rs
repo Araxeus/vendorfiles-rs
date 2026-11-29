@@ -718,13 +718,19 @@ async fn run_installer(
         progress.note(format!(
             "{} is already installed at this version, so its installer did not run",
             installed
-                .display_name
+                .package
                 .as_deref()
+                .filter(|_| installed.kind == installer::InstallerKind::Package)
+                .or(installed.display_name.as_deref())
                 .unwrap_or(&dependency.name)
         ));
         return Ok(outcome.installed);
     }
     progress.note(match (&installed.display_name, &installed.package) {
+        // A package names the manager that installed it.
+        (Some(manager), Some(package)) if installed.kind == installer::InstallerKind::Package => {
+            format!("Installed the {package} package with {manager}")
+        }
         (Some(display), _) => format!("Ran the {} installer for {display}", installed.kind),
         (None, Some(package)) => format!("Installed the {package} package"),
         (None, None) => format!("Ran the {} installer", installed.kind),

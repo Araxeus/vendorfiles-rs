@@ -51,6 +51,31 @@ pub(super) fn extract(archive: &Path, dest: &Path) -> Result<()> {
 
 /// The package's `data.tar`, decompressed.
 pub(super) fn data_tar(archive: &Path) -> Result<Box<dyn Read>> {
+    member_tar(archive, "data.tar")
+}
+
+/// The package's name, from the `Package:` field of its `control` file.
+pub(super) fn package_name(archive: &Path) -> Result<String> {
+    let mut tarball = tar::Archive::new(member_tar(archive, "control.tar")?);
+    for entry in tarball.entries()? {
+        let mut entry = entry?;
+        if package_path(&entry.path()?.to_string_lossy()) != "control" {
+            continue;
+        }
+        let mut control = String::new();
+        entry.read_to_string(&mut control)?;
+        return control
+            .lines()
+            .find_map(|line| line.strip_prefix("Package:"))
+            .map(|name| name.trim().to_owned())
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| error("its control file names no package"));
+    }
+    Err(error("it has no control file"))
+}
+
+/// The tar member whose name starts with `prefix`, like `data.tar.xz`, decompressed.
+fn member_tar(archive: &Path, prefix: &str) -> Result<Box<dyn Read>> {
     let mut file = BufReader::new(File::open(archive)?);
     let mut magic = [0u8; AR_MAGIC.len()];
     file.read_exact(&mut magic)?;
@@ -58,7 +83,7 @@ pub(super) fn data_tar(archive: &Path) -> Result<Box<dyn Read>> {
     loop {
         let mut header = [0u8; AR_HEADER_LEN];
         if read_up_to(&mut file, &mut header)? < AR_HEADER_LEN {
-            return Err(error("it has no data.tar member"));
+            return Err(error(&format!("it has no {prefix} member")));
         }
         if &header[58..] != b"`\n" {
             return Err(error("a member header is malformed"));
@@ -71,7 +96,7 @@ pub(super) fn data_tar(archive: &Path) -> Result<Box<dyn Read>> {
             .and_then(|digits| digits.trim().parse().ok())
             .ok_or_else(|| error("a member size is malformed"))?;
 
-        if name.starts_with("data.tar") {
+        if name.starts_with(prefix) {
             let mut body = file.take(size);
             let head = read_head(&mut body)?;
             let kind = sniff(&head);
@@ -170,7 +195,13 @@ mod tests {
             }
         };
         let mut control = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        control.write_all(&[0; 1024]).unwrap();
+        control
+            .write_all(&control_tar(
+                b"Package: tool
+Version: 1.0
+",
+            ))
+            .unwrap();
         let control = control.finish().unwrap();
 
         let mut out = b"!<arch>\n".to_vec();
@@ -178,6 +209,31 @@ mod tests {
         ar_member(&mut out, &name("control.tar.gz"), &control);
         ar_member(&mut out, &name(data_name), data);
         out
+    }
+
+    /// A tar of `./control` holding `fields`.
+    fn control_tar(fields: &[u8]) -> Vec<u8> {
+        let mut tarred = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tarred);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(fields.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "./control", fields)
+                .unwrap();
+            builder.finish().unwrap();
+        }
+        tarred
+    }
+
+    #[test]
+    fn a_package_names_itself_in_its_control_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tool.deb");
+        std::fs::write(&path, deb("data.tar", &data_tar(), true)).unwrap();
+        assert_eq!(super::package_name(&path).unwrap(), "tool");
     }
 
     fn compressed(suffix: &str, input: &[u8]) -> Vec<u8> {

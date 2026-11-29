@@ -285,7 +285,7 @@ pub enum VendorError {
 
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 
@@ -316,6 +316,20 @@ pub enum VendorError {
 
     #[error("Running installers is only supported on Windows for now")]
     InstallersUnsupported,
+
+    #[error("Installing packages with the system's package manager works on Linux only")]
+    PackagesUnsupported,
+
+    #[error("{file} is not a .deb or .rpm package")]
+    NotAPackage { file: String },
+
+    #[error(
+        "No package manager for a .{format} is installed. A .deb needs apt-get, and an .rpm dnf or zypper"
+    )]
+    NoPackageManager { format: &'static str },
+
+    #[error("'{command}' failed: {reason}")]
+    PackageManagerFailed { command: String, reason: String },
 
     #[error(
         "{file} is not an installer vendor recognises (NSIS, Inno Setup, MSI or MSIX). Set 'installer.type' to say what it is"

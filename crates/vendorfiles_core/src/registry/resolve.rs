@@ -180,12 +180,14 @@ pub fn for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
 
 /// The entry for one host's files: an installer on Windows, else the files, in a tree for `bin`.
 fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> Result<Entry> {
-    // Installers run on Windows only. Elsewhere the same entry keeps its files. Fonts install
-    // everywhere.
-    let installer = program
-        .install
-        .clone()
-        .filter(|key| key.is_font() || is_windows(host));
+    // Installers run on Windows only and packages on Linux only. Elsewhere the same entry keeps
+    // its files. Fonts install everywhere.
+    let installer = program.install.clone().filter(|key| {
+        let package = key
+            .options()
+            .is_some_and(|options| options.kind == Some(crate::installer::InstallerKind::Package));
+        key.is_font() || (package && host.starts_with("linux")) || (!package && is_windows(host))
+    });
     let runs_installer = installer.as_ref().and_then(InstallKey::options).is_some();
     let bin = program.bin_for(host);
     let tree = !(bin.is_empty() || runs_installer);

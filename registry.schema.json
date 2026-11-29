@@ -343,8 +343,8 @@
       ]
     },
     "installerType": {
-      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, or another executable that runs with exactly the given args.",
-      "enum": ["nsis", "inno", "msi", "msix", "exe"]
+      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, another executable that runs with exactly the given args, or a Linux .deb or .rpm that the system's package manager installs.",
+      "enum": ["nsis", "inno", "msi", "msix", "exe", "package"]
     },
     "hostKey": {
       "description": "`{os}-{arch}` as `std::env::consts` reports them.",

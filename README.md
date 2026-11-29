@@ -1770,6 +1770,27 @@ finds by searching, like one in a project you cloned, needs `--allow-installers`
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
 
+#### Linux packages
+
+On Linux, `install: package` hands a `.deb` or `.rpm` to the system's package manager instead of
+extracting it. The manager installs the package's dependencies and runs its setup scripts, which
+extracting the files can't do:
+
+| Package | Manager | Installs with | Removes with |
+| --- | --- | --- | --- |
+| `.deb` | apt | `apt-get install -y ./file.deb` | `apt-get remove -y <name>` |
+| `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
+
+- It needs root, so vendor runs the manager through `sudo`, which may ask for your password.
+- The lockfile records the package's name, read from the package itself, so `vendor uninstall`
+  removes it. A package removed by hand is installed again by the next `vendor sync`.
+- A package already installed at the release's version is recorded without running the manager.
+- Registry entries leave it out, since their targets name an OS and not a distribution. Set it in
+  your own config, where you know which manager your system has. On another system, vendor stops
+  and names the manager it needs.
+- Some packages add their own repository, like Chrome or VS Code. The system then updates them as
+  well as vendor.
+
 ### Fonts
 
 `install: font` installs a dependency's fonts for you alone, with no admin rights. Its files land

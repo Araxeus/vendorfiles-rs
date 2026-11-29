@@ -384,6 +384,24 @@ fn package_path(name: &str) -> &str {
     }
 }
 
+/// The name a Debian package installs as, from its control file.
+///
+/// # Errors
+///
+/// An error when the package can't be read or names no package.
+pub fn deb_package_name(archive: &Path) -> Result<String> {
+    deb::package_name(archive)
+}
+
+/// The name an RPM package installs as, from its header.
+///
+/// # Errors
+///
+/// An error when the package can't be read or names no package.
+pub fn rpm_package_name(archive: &Path) -> Result<String> {
+    rpm::package_name(archive)
+}
+
 /// Opens `archive` and identifies it, leaving the handle at the start.
 ///
 /// The content decides, except for brotli, which has no magic bytes. A file the content does

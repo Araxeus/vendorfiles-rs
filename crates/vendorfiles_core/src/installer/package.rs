@@ -1,0 +1,295 @@
+//! Linux packages installed through the system's package manager: a `.deb` through apt, an
+//! `.rpm` through dnf or zypper.
+//!
+//! The manager resolves the package's dependencies and runs its scripts, which extracting the
+//! files can't do. It needs root, so the command goes through `sudo` unless vendor already runs as
+//! root, and `sudo` may ask for a password on the terminal.
+
+use std::path::Path;
+use std::process::Command;
+
+use super::{Installed, InstallerKind, Outcome};
+use crate::error::{Result, VendorError};
+
+/// A package format and the managers that install it, in the order they are tried.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Deb,
+    Rpm,
+}
+
+/// A package manager vendor knows how to drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Manager {
+    Apt,
+    Dnf,
+    Zypper,
+}
+
+impl Manager {
+    /// The name the lockfile records.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Apt => "apt",
+            Self::Dnf => "dnf",
+            Self::Zypper => "zypper",
+        }
+    }
+
+    /// The manager the lockfile names `name`.
+    #[must_use]
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Apt, Self::Dnf, Self::Zypper]
+            .into_iter()
+            .find(|manager| manager.name() == name)
+    }
+
+    /// The program this manager runs as.
+    const fn program(self) -> &'static str {
+        match self {
+            Self::Apt => "apt-get",
+            Self::Dnf => "dnf",
+            Self::Zypper => "zypper",
+        }
+    }
+
+    /// The arguments that install the package file at `path`.
+    ///
+    /// apt needs a path with a `/` to read a file rather than look a name up. zypper refuses an
+    /// unsigned local package without its flag, as dnf already allows one.
+    fn install_args(self, path: &Path) -> Vec<String> {
+        let file = path.display().to_string();
+        match self {
+            Self::Apt | Self::Dnf => vec!["install".into(), "-y".into(), file],
+            Self::Zypper => vec![
+                "--non-interactive".into(),
+                "install".into(),
+                "--allow-unsigned-rpm".into(),
+                file,
+            ],
+        }
+    }
+
+    /// The arguments that remove the package named `package`.
+    fn remove_args(self, package: &str) -> Vec<String> {
+        match self {
+            Self::Apt | Self::Dnf => vec!["remove".into(), "-y".into(), package.into()],
+            Self::Zypper => vec!["--non-interactive".into(), "remove".into(), package.into()],
+        }
+    }
+}
+
+/// The command that runs `program` with `args` as root: directly when vendor is root, else
+/// through `sudo`.
+fn as_root(root: bool, program: &str, args: &[String]) -> (String, Vec<String>) {
+    if root {
+        return (program.to_owned(), args.to_vec());
+    }
+    let mut full = vec!["--".to_owned(), program.to_owned()];
+    full.extend_from_slice(args);
+    ("sudo".to_owned(), full)
+}
+
+/// Whether vendor runs as root.
+fn is_root() -> bool {
+    Command::new("id")
+        .arg("-u")
+        .output()
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "0")
+}
+
+/// Whether `program` can be run, found on `PATH`.
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|folder| folder.join(program).is_file())
+    })
+}
+
+/// The manager that installs `format` on this system.
+fn manager_for(format: Format) -> Result<Manager> {
+    let candidates: &[Manager] = match format {
+        Format::Deb => &[Manager::Apt],
+        Format::Rpm => &[Manager::Dnf, Manager::Zypper],
+    };
+    candidates
+        .iter()
+        .copied()
+        .find(|manager| on_path(manager.program()))
+        .ok_or(VendorError::NoPackageManager {
+            format: match format {
+                Format::Deb => "deb",
+                Format::Rpm => "rpm",
+            },
+        })
+}
+
+/// The format of the package at `path`, from its first bytes.
+fn format_of(path: &Path) -> Result<Format> {
+    let mut head = vec![0u8; 512];
+    let read = std::io::Read::read(&mut std::fs::File::open(path)?, &mut head)?;
+    match crate::archive::sniff(&head[..read]) {
+        Some(crate::archive::ArchiveKind::Deb) => Ok(Format::Deb),
+        Some(crate::archive::ArchiveKind::Rpm) => Ok(Format::Rpm),
+        _ => Err(VendorError::NotAPackage {
+            file: super::file_name(path),
+        }),
+    }
+}
+
+/// Runs `program` with `args` as root, with the terminal attached so `sudo` can ask.
+fn run_as_root(program: &str, args: &[String]) -> Result<()> {
+    let (program, args) = as_root(is_root(), program, args);
+    let status = Command::new(&program)
+        .args(&args)
+        .status()
+        .map_err(|error| VendorError::PackageManagerFailed {
+            command: format!("{program} {}", args.join(" ")),
+            reason: error.to_string(),
+        })?;
+    if status.success() {
+        return Ok(());
+    }
+    Err(VendorError::PackageManagerFailed {
+        command: format!("{program} {}", args.join(" ")),
+        reason: status.to_string(),
+    })
+}
+
+/// The version of `package` installed, or `None` when it is not installed.
+fn installed_version(manager: Manager, package: &str) -> Option<String> {
+    let output = match manager {
+        Manager::Apt => Command::new("dpkg-query")
+            .args(["-W", "-f=${Status}|${Version}", package])
+            .output(),
+        Manager::Dnf | Manager::Zypper => Command::new("rpm")
+            .args(["-q", "--qf", "installed|%{VERSION}", package])
+            .output(),
+    }
+    .ok()
+    .filter(|output| output.status.success())?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let (status, version) = text.split_once('|')?;
+    status
+        .contains("installed")
+        .then(|| version.trim().to_owned())
+}
+
+/// Installs the package at `path` through the system's manager, unless the release is already
+/// installed and `reinstall` is unset.
+///
+/// # Errors
+///
+/// [`VendorError::NotAPackage`] for a file that is neither, [`VendorError::NoPackageManager`]
+/// when no manager for its format is on `PATH`, and [`VendorError::PackageManagerFailed`] when
+/// the manager fails.
+pub fn install(path: &Path, version: &str, reinstall: bool) -> Result<Outcome> {
+    let format = format_of(path)?;
+    let package = match format {
+        Format::Deb => crate::archive::deb_package_name(path)?,
+        Format::Rpm => crate::archive::rpm_package_name(path)?,
+    };
+    let manager = manager_for(format)?;
+    let installed = Installed {
+        kind: InstallerKind::Package,
+        uninstall_key: None,
+        display_name: Some(manager.name().to_owned()),
+        package: Some(package.clone()),
+    };
+    let current = installed_version(manager, &package)
+        .is_some_and(|found| super::is_release_version(&found, version) == Some(true));
+    if current && !reinstall {
+        return Ok(Outcome {
+            installed,
+            reboot: false,
+            ran: false,
+        });
+    }
+    // An absolute path holds a `/`, which apt needs to read a file.
+    let path = std::path::absolute(path)?;
+    run_as_root(manager.program(), &manager.install_args(&path))?;
+    Ok(Outcome {
+        installed,
+        reboot: false,
+        ran: true,
+    })
+}
+
+/// Whether the package an install recorded is still installed.
+#[must_use]
+pub fn is_present(installed: &Installed) -> bool {
+    let (Some(manager), Some(package)) = (
+        installed.display_name.as_deref().and_then(Manager::named),
+        installed.package.as_deref(),
+    ) else {
+        return true;
+    };
+    installed_version(manager, package).is_some()
+}
+
+/// Removes the package an install recorded. One already removed counts as uninstalled.
+///
+/// # Errors
+///
+/// [`VendorError::PackageManagerFailed`] when the manager fails.
+pub fn uninstall(installed: &Installed) -> Result<()> {
+    let (Some(manager), Some(package)) = (
+        installed.display_name.as_deref().and_then(Manager::named),
+        installed.package.as_deref(),
+    ) else {
+        return Ok(());
+    };
+    if installed_version(manager, package).is_none() {
+        return Ok(());
+    }
+    run_as_root(manager.program(), &manager.remove_args(package))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Manager, as_root};
+    use std::path::Path;
+
+    #[test]
+    fn each_manager_installs_a_local_file_without_asking() {
+        let path = Path::new("/tmp/x/gh_2.0_amd64.deb");
+        assert_eq!(
+            Manager::Apt.install_args(path),
+            ["install", "-y", "/tmp/x/gh_2.0_amd64.deb"]
+        );
+        assert_eq!(
+            Manager::Zypper.install_args(Path::new("/t/a.rpm")),
+            [
+                "--non-interactive",
+                "install",
+                "--allow-unsigned-rpm",
+                "/t/a.rpm"
+            ]
+        );
+        assert_eq!(Manager::Dnf.remove_args("gh"), ["remove", "-y", "gh"]);
+    }
+
+    #[test]
+    fn root_runs_the_manager_itself_and_anyone_else_goes_through_sudo() {
+        let args = vec!["install".to_owned()];
+        assert_eq!(
+            as_root(true, "dnf", &args),
+            ("dnf".to_owned(), args.clone())
+        );
+        assert_eq!(
+            as_root(false, "dnf", &args),
+            (
+                "sudo".to_owned(),
+                vec!["--".to_owned(), "dnf".to_owned(), "install".to_owned()]
+            )
+        );
+    }
+
+    #[test]
+    fn the_lockfile_names_its_manager() {
+        for manager in [Manager::Apt, Manager::Dnf, Manager::Zypper] {
+            assert_eq!(Manager::named(manager.name()), Some(manager));
+        }
+        assert_eq!(Manager::named("pacman"), None);
+    }
+}
