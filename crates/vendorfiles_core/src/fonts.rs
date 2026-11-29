@@ -118,13 +118,17 @@ pub fn refresh(folder: &Path) {
 fn listed_name(owner: &str, font: &Path) -> String {
     use sha2::{Digest, Sha256};
 
-    let label = legacy_name(owner, font);
     let path = Sha256::digest(font.as_os_str().as_encoded_bytes());
-    format!("{label} [{path:x}]")
+    registry_name(owner, font, &format!(" [{path:x}]"))
+}
+
+#[cfg(windows)]
+fn legacy_name(owner: &str, font: &Path) -> String {
+    registry_name(owner, font, "")
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn legacy_name(owner: &str, font: &Path) -> String {
+fn registry_name(owner: &str, font: &Path, path_label: &str) -> String {
     let stem = font
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -133,7 +137,7 @@ fn legacy_name(owner: &str, font: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("otc"));
     format!(
-        "{owner}: {stem} ({})",
+        "{owner}: {stem}{path_label} ({})",
         if opentype { "OpenType" } else { "TrueType" }
     )
 }
@@ -232,14 +236,8 @@ mod tests {
 
     #[test]
     fn the_registry_name_says_the_font_kind() {
-        assert!(
-            listed_name("fonts", Path::new("C:/f/A/Regular.ttf"))
-                .starts_with("fonts: Regular (TrueType) [")
-        );
-        assert!(
-            listed_name("fonts", Path::new("C:/f/A/Regular.otf"))
-                .starts_with("fonts: Regular (OpenType) [")
-        );
+        assert!(listed_name("fonts", Path::new("C:/f/A/Regular.ttf")).ends_with(" (TrueType)"));
+        assert!(listed_name("fonts", Path::new("C:/f/A/Regular.otf")).ends_with(" (OpenType)"));
         assert_ne!(
             listed_name("fonts", Path::new("C:/f/A/Regular.ttf")),
             listed_name("fonts", Path::new("C:/f/B/Regular.ttf"))
