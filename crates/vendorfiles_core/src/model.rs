@@ -437,6 +437,36 @@ impl Latest {
         (latest != Self::default()).then_some(latest)
     }
 
+    /// Fills each unset key from `defaults`.
+    ///
+    /// `selector` and `json` are one choice, so a default fills them only when neither is set.
+    fn fill_from(&mut self, defaults: &Self) {
+        if self.url.is_none() {
+            self.url.clone_from(&defaults.url);
+        }
+        if self.regex.is_none() {
+            self.regex.clone_from(&defaults.regex);
+        }
+        if self.selector.is_none() && self.json.is_none() {
+            self.selector.clone_from(&defaults.selector);
+            self.json.clone_from(&defaults.json);
+        }
+    }
+
+    /// Clears each key whose value `defaults` already supplies.
+    fn strip(&mut self, defaults: &Self) {
+        if self.url == defaults.url {
+            self.url = None;
+        }
+        if self.regex == defaults.regex {
+            self.regex = None;
+        }
+        if self.selector == defaults.selector && self.json == defaults.json {
+            self.selector = None;
+            self.json = None;
+        }
+    }
+
     /// The source a `url` dependency downloads from, with this as where its version comes from.
     #[must_use]
     pub fn source(&self, url: String) -> UrlSource {
@@ -735,8 +765,12 @@ impl RawDependency {
         if self.url.is_none() {
             fill!(repository, hash_version_file, release_regex);
         }
-        if self.repository.is_none() {
-            fill!(latest);
+        if self.repository.is_none()
+            && let Some(default) = &defaults.latest
+        {
+            self.latest
+                .get_or_insert_with(Latest::default)
+                .fill_from(default);
         }
         fill!(files, version, vendor_folder, locked, name);
         self.files = self.files.take().map(|files| self.url_files(files));
@@ -775,10 +809,15 @@ impl RawDependency {
                 }
             )+};
         }
+        if let (Some(latest), Some(default)) = (&mut self.latest, &defaults.latest) {
+            latest.strip(default);
+            if *latest == Latest::default() {
+                self.latest = None;
+            }
+        }
         clear_if_default!(
             repository,
             url,
-            latest,
             files,
             version,
             hash_version_file,
@@ -1686,6 +1725,40 @@ mod tests {
         gh_dep.apply_defaults(&defaults);
         assert!(gh_dep.latest.is_none());
         assert_eq!(gh_dep.repository.as_deref(), Some("https://github.com/a/b"));
+    }
+
+    #[test]
+    fn default_latest_fills_key_by_key() {
+        let defaults: super::DefaultOptions =
+            serde_json::from_str(r#"{"latest":{"regex":"v(.+)","selector":"h2"}}"#).unwrap();
+
+        let mut d = dep(
+            r#"{"url":"https://x.io/{version}","latest":"https://x.io/changes","files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let latest = d.latest.clone().unwrap();
+        assert_eq!(latest.url.as_deref(), Some("https://x.io/changes"));
+        assert_eq!(latest.regex.as_deref(), Some("v(.+)"));
+        assert_eq!(latest.selector.as_deref(), Some("h2"));
+        d.validate("Foo").unwrap();
+
+        d.strip_defaults(&defaults);
+        assert_eq!(
+            d.latest,
+            Some(super::Latest {
+                url: Some("https://x.io/changes".into()),
+                ..super::Latest::default()
+            })
+        );
+
+        let mut d = dep(
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/v.json","json":"/v"},"files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let latest = d.latest.clone().unwrap();
+        assert_eq!(latest.selector, None);
+        assert_eq!(latest.json.as_deref(), Some("/v"));
+        d.validate("Foo").unwrap();
     }
 
     #[test]
