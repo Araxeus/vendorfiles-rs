@@ -76,7 +76,10 @@ impl Session {
                 .await
                 .inspect_err(|error| progress.failed(&error.brief()))?;
                 if !keep && !recorded {
-                    progress.note("Leaving the system package installed because this workspace has no local ownership record");
+                    progress.note(
+                        "Leaving the system package installed because this workspace has no local ownership record"
+                            .to_owned(),
+                    );
                 }
             } else if !keep {
                 progress.status("running uninstaller");

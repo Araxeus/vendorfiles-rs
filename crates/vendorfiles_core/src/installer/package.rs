@@ -251,8 +251,9 @@ fn staged_version(manager: Manager, path: &Path) -> Result<String> {
         }
     };
     command.arg(path);
+    let description = format!("{command:?}");
     let failed = |reason| VendorError::PackageManagerFailed {
-        command: format!("{command:?}"),
+        command: description.clone(),
         reason,
     };
     let output = command
