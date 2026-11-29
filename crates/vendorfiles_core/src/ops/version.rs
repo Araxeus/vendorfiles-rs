@@ -245,7 +245,9 @@ impl Session {
         // A shortcut is added, dropped or renamed. One the user deleted stays deleted until
         // `--force`.
         if dependency.installer.is_none()
-            && crate::shortcuts::names(&dependency.name, &dependency.shortcuts) != locked.shortcuts
+            && (crate::shortcuts::names(&dependency.name, &dependency.shortcuts)
+                != locked.shortcuts
+                || crate::shortcuts::targets(&dependency.shortcuts) != locked.shortcut_targets)
         {
             return true;
         }

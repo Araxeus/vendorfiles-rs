@@ -163,6 +163,28 @@ pub fn names(owner: &str, shortcuts: &[Shortcut]) -> Vec<String> {
         .collect()
 }
 
+/// The targets in lockfile order, for a system where shortcuts are written.
+#[must_use]
+pub fn targets(shortcuts: &[Shortcut]) -> Vec<String> {
+    if menu_folder().is_none() {
+        return Vec::new();
+    }
+    shortcuts
+        .iter()
+        .map(|shortcut| shortcut.target.clone())
+        .collect()
+}
+
+fn owner_marker(config: &Path, owner: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut digest = Sha256::new();
+    digest.update(config.as_os_str().as_encoded_bytes());
+    digest.update([0]);
+    digest.update(owner);
+    format!("X-Vendor-Owner={:x}", digest.finalize())
+}
+
 /// The path of a shortcut the lockfile lists by `name`, or `None` for a name that is not a
 /// shortcut file of this system. A lockfile can come from anywhere, so nothing else is touched.
 fn listed_path(menu: &Path, name: &str) -> Option<PathBuf> {
@@ -185,11 +207,17 @@ fn listed_path(menu: &Path, name: &str) -> Option<PathBuf> {
 /// [`VendorError::ShortcutTaken`] when a shortcut's path holds someone else's file, and an I/O
 /// error when one can't be written. Either way the shortcuts written before it are removed, so a
 /// failure leaves none behind.
-pub fn write(owner: &str, folder: &Path, shortcuts: &[Shortcut]) -> Result<Vec<String>> {
+pub fn write(
+    owner: &str,
+    config: &Path,
+    folder: &Path,
+    shortcuts: &[Shortcut],
+) -> Result<Vec<String>> {
     let Some(menu) = menu_folder().filter(|_| !shortcuts.is_empty()) else {
         return Ok(Vec::new());
     };
     std::fs::create_dir_all(&menu)?;
+    let marker = owner_marker(config, owner);
     let mut written: Vec<String> = Vec::new();
     for shortcut in shortcuts {
         let name = file_name(owner, shortcut);
@@ -204,10 +232,11 @@ pub fn write(owner: &str, folder: &Path, shortcuts: &[Shortcut]) -> Result<Vec<S
                 &path,
                 &crate::fsx::anchor(folder, &shortcut.target),
                 &shortcut.name,
+                &marker,
             )
         };
         if let Err(error) = made {
-            remove(&written);
+            remove_in(&menu, &marker, &written);
             return Err(error);
         }
         written.push(name);
@@ -220,20 +249,34 @@ pub fn write(owner: &str, folder: &Path, shortcuts: &[Shortcut]) -> Result<Vec<S
 ///
 /// On Windows the `vendor` folder goes too once it is empty, so the Start menu keeps no empty
 /// entry.
-pub fn remove(names: &[String]) {
+pub fn remove(owner: &str, config: &Path, names: &[String]) {
     let Some(menu) = menu_folder() else {
         return;
     };
-    for path in names.iter().filter_map(|name| listed_path(&menu, name)) {
-        let _ = std::fs::remove_file(path);
-    }
+    remove_in(&menu, &owner_marker(config, owner), names);
     if cfg!(windows) && !names.is_empty() {
         let _ = std::fs::remove_dir(&menu);
     }
 }
 
+fn remove_in(menu: &Path, marker: &str, names: &[String]) {
+    for path in names.iter().filter_map(|name| listed_path(menu, name)) {
+        if cfg!(windows) || owns_desktop_entry(&path, marker) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn owns_desktop_entry(path: &Path, marker: &str) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
+        && std::fs::read_to_string(path).is_ok_and(|text| {
+            let mut lines = text.lines();
+            lines.next() == Some("[Desktop Entry]") && lines.next() == Some(marker)
+        })
+}
+
 #[cfg(windows)]
-fn create(path: &Path, target: &Path, _name: &str) -> Result<()> {
+fn create(path: &Path, target: &Path, _name: &str, _marker: &str) -> Result<()> {
     let failed = |reason: String| VendorError::ShortcutFailed {
         path: path.display().to_string(),
         reason,
@@ -251,8 +294,20 @@ fn create(path: &Path, target: &Path, _name: &str) -> Result<()> {
 }
 
 #[cfg(not(windows))]
-fn create(path: &Path, target: &Path, name: &str) -> Result<()> {
-    std::fs::write(path, desktop_entry(name, target))?;
+fn create(path: &Path, target: &Path, name: &str, marker: &str) -> Result<()> {
+    use std::io::Write as _;
+
+    let entry = desktop_entry(name, target).replacen(
+        "[Desktop Entry]\n",
+        &format!("[Desktop Entry]\n{marker}\n"),
+        1,
+    );
+    let mut output = std::fs::File::create_new(path)?;
+    if let Err(error) = output.write_all(entry.as_bytes()) {
+        drop(output);
+        let _ = std::fs::remove_file(path);
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -391,5 +446,19 @@ mod tests {
             entry.contains(r#"Exec="/opt/100%% \\"x\\"/tool""#),
             "{entry}"
         );
+    }
+
+    #[test]
+    fn desktop_cleanup_recognizes_the_workspace_and_dependency() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("vendor-example-tool.desktop");
+        let config = directory.path().join("vendor.json");
+        let owner = super::owner_marker(&config, "example");
+        let other = super::owner_marker(&config, "different");
+        std::fs::write(&path, "[Desktop Entry]\nName=Other app\n").unwrap();
+        assert!(!super::owns_desktop_entry(&path, &owner));
+        std::fs::write(&path, format!("[Desktop Entry]\n{owner}\n")).unwrap();
+        assert!(!super::owns_desktop_entry(&path, &other));
+        assert!(super::owns_desktop_entry(&path, &owner));
     }
 }

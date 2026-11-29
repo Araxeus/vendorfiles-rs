@@ -58,6 +58,7 @@ pub struct Prepared {
     pub options: InstallOptions,
     pub folder: PathBuf,
     pub lockfile_path: PathBuf,
+    config_path: PathBuf,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -204,6 +205,7 @@ impl Session {
             options,
             folder,
             lockfile_path,
+            config_path: self.workspace.file.settings.path.clone(),
             version,
             needs_update,
             previous,
@@ -228,6 +230,7 @@ impl Session {
             dependency,
             options,
             lockfile_path,
+            config_path,
             version,
             needs_update,
             progress,
@@ -286,8 +289,14 @@ impl Session {
             .map_err(|error| blame(&progress, error))?;
 
         let files = lock_files(installed.is_some(), plan.as_ref(), &dependency, &version);
-        let shortcuts = settle(&dependency, &folder, &files, installed.is_some())
-            .map_err(|error| blame(&progress, error))?;
+        let shortcuts = settle(
+            &dependency,
+            &config_path,
+            &folder,
+            &files,
+            installed.is_some(),
+        )
+        .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
         let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
             save_path(
@@ -314,6 +323,7 @@ impl Session {
                 save_path,
                 pending: false,
                 values: found_values(&dependency),
+                shortcut_targets: crate::shortcuts::targets(&dependency.shortcuts),
                 shortcuts,
             },
             &lockfile_path,
@@ -612,7 +622,11 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .unwrap_or_default();
     // The old shortcuts go with the old files, and the install writes the new ones.
     if let Some(previous) = prepared.previous.as_ref() {
-        crate::shortcuts::remove(&previous.shortcuts);
+        crate::shortcuts::remove(
+            &prepared.dependency.name,
+            &prepared.config_path,
+            &previous.shortcuts,
+        );
     }
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
     // They are where the lock says, which a moved folder makes differ from the new one.
@@ -1161,6 +1175,7 @@ fn lock_files(
 /// shortcuts written. Returns the shortcuts' paths. An installer makes its own shortcuts.
 fn settle(
     dependency: &Dependency,
+    config_path: &Path,
     folder: &Path,
     files: &LockFiles,
     installer: bool,
@@ -1171,7 +1186,7 @@ fn settle(
     if installer {
         return Ok(Vec::new());
     }
-    crate::shortcuts::write(&dependency.name, folder, &dependency.shortcuts)
+    crate::shortcuts::write(&dependency.name, config_path, folder, &dependency.shortcuts)
 }
 
 /// The files of `files`, each anchored at `folder`.

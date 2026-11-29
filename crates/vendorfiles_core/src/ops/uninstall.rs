@@ -76,7 +76,11 @@ impl Session {
                     .inspect_err(|error| progress.failed(&error.brief()))?;
             }
             if let Some(locked) = lockfile.as_ref().and_then(|lockfile| lockfile.get(name)) {
-                crate::shortcuts::remove(&locked.shortcuts);
+                crate::shortcuts::remove(
+                    name,
+                    &self.workspace.file.settings.path,
+                    &locked.shortcuts,
+                );
             }
             let fonts = dependency.installs_fonts();
             if fonts {
