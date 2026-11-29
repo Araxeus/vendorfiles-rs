@@ -120,7 +120,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'archive',
     group: 'machine',
-    label: 'Release archives',
+    label: 'Archives',
     config: `vendorDependencies:
   fzf:
     repository: https://github.com/junegunn/fzf
@@ -155,9 +155,30 @@ export const RECIPES: Recipe[] = [
     link: `${base}/configuration/other-sites/`,
   },
   {
+    id: 'fonts',
+    group: 'machine',
+    label: 'Fonts',
+    config: `# vendor add writes this entry.
+vendorDependencies:
+  nerd-font:
+    version: v3.5.1
+    repository: https://github.com/ryanoasis/nerd-fonts
+    files:
+      - '{release}/JetBrainsMono.tar.xz':
+          JetBrainsMonoNerdFontMono-*.ttf: ./
+    install: font`,
+    run: [
+      '$ vendor add nerd-font:JetBrainsMono/Mono',
+      cyan('INFO: Saved 16 files to ~/.local/share/fonts/nerd-font'),
+      green('SUCCESS: Installed nerd-font v3.5.1'),
+    ].join('\n'),
+    why: 'One registry entry covers every Nerd Font. vendor installs the family for you alone, with no admin rights.',
+    link: `${base}/configuration/fonts/`,
+  },
+  {
     id: 'installer',
     group: 'machine',
-    label: 'Windows installers',
+    label: 'Installers',
     config: `vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
