@@ -614,8 +614,7 @@ fn listed_installer(listed: &registry::Entry) -> Option<serde_json::Value> {
     listed
         .install
         .as_ref()
-        .and_then(vendorfiles_core::installer::InstallKey::options)
-        .map(|options| options.as_key())
+        .map(vendorfiles_core::installer::InstallKey::as_value)
 }
 
 /// An entry under a different name that already vendors the same repository.
@@ -680,7 +679,7 @@ fn report_entry(
 
     let folder = session
         .workspace
-        .dependency_folder(entry.vendor_folder.as_deref(), name);
+        .dependency_folder(entry.folder_key(), name);
     let mut wrapper = serde_json::Map::new();
     wrapper.insert(
         name.to_owned(),

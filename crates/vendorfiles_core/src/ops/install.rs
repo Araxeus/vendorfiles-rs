@@ -182,7 +182,7 @@ impl Session {
     ) -> Prepared {
         let folder = self
             .workspace
-            .dependency_folder(dependency.vendor_folder.as_deref(), &dependency.name);
+            .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
         let needs_update = options.force
             || (!options.show_outdated_only && self.entry_change(&dependency, &version).any())
@@ -285,6 +285,8 @@ impl Session {
             .await
             .map_err(|error| blame(&progress, error))?;
 
+        let files = lock_files(installed.is_some(), plan.as_ref(), &dependency, &version);
+        register_fonts(&dependency, &folder, &files).map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
         let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
             save_path(
@@ -304,11 +306,7 @@ impl Session {
                 repository: (!dependency.is_url()).then(|| dependency.repository.clone()),
                 url: dependency.is_url().then(|| dependency.repository.clone()),
                 version: version.clone(),
-                files: match (&installed, &plan) {
-                    (Some(_), _) => LockFiles::new(),
-                    (None, Some(plan)) => plan.files.clone(),
-                    (None, None) => config_files_to_lock_files(&dependency.files, &version),
-                },
+                files,
                 blobs: plan.map(Planned::into_blobs).unwrap_or_default(),
                 bin: link_files(&dependency, installed.is_some()),
                 installed,
@@ -452,10 +450,14 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         vendor_folder: dependency.vendor_folder.clone(),
         release_regex: dependency.release_regex.clone(),
         locked: dependency.locked.then_some(true),
-        install: dependency
-            .installer
-            .as_ref()
-            .map(installer::InstallerOptions::as_key),
+        install: if dependency.fonts {
+            Some(serde_json::Value::String("font".to_owned()))
+        } else {
+            dependency
+                .installer
+                .as_ref()
+                .map(installer::InstallerOptions::as_key)
+        },
         alias: (!dependency.aliases.is_empty())
             .then(|| crate::model::Aliases(dependency.aliases.clone())),
         ..RawDependency::default()
@@ -605,6 +607,12 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .as_ref()
         .map(Planned::kept_outputs)
         .unwrap_or_default();
+    // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
+    if prepared.dependency.fonts
+        && let Some(previous) = prepared.previous.as_ref()
+    {
+        crate::fonts::unregister(&anchored(&prepared.folder, &previous.files));
+    }
     let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
     let cleared = match marked {
         Ok(()) => {
@@ -1117,6 +1125,36 @@ async fn download_urls(
     .await?;
     record(progress, saved.iter().flatten());
     Ok(())
+}
+
+/// The files an install records: none for an installer, else what it planned or declared.
+fn lock_files(
+    installed: bool,
+    plan: Option<&Planned>,
+    dependency: &Dependency,
+    version: &str,
+) -> LockFiles {
+    match plan {
+        _ if installed => LockFiles::new(),
+        Some(plan) => plan.files.clone(),
+        None => config_files_to_lock_files(&dependency.files, version),
+    }
+}
+
+/// Makes a font dependency's fonts usable once its files are in place.
+fn register_fonts(dependency: &Dependency, folder: &Path, files: &LockFiles) -> Result<()> {
+    if dependency.fonts {
+        crate::fonts::register(&anchored(folder, files))?;
+    }
+    Ok(())
+}
+
+/// The files of `files`, each anchored at `folder`.
+fn anchored(folder: &Path, files: &LockFiles) -> Vec<PathBuf> {
+    flat_files(files)
+        .iter()
+        .map(|file| anchor(folder, file))
+        .collect()
 }
 
 /// The values a `url` dependency's lookup found, which its lock entry keeps.

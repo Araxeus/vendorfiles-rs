@@ -285,9 +285,10 @@
       ]
     },
     "install": {
-      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
+      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
       "oneOf": [
         { "const": "installer" },
+        { "const": "font" },
         { "$ref": "#/$defs/installerType" },
         {
           "type": "object",

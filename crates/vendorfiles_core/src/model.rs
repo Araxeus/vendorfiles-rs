@@ -817,11 +817,36 @@ impl RawDependency {
             })
     }
 
+    /// Whether `install: font` installs the files as fonts.
+    #[must_use]
+    pub fn installs_fonts(&self) -> bool {
+        self.install
+            .as_ref()
+            .and_then(|value| serde_json::from_value::<InstallKey>(value.clone()).ok())
+            .is_some_and(|key| key.is_font())
+    }
+
+    /// The `vendorFolder` that places this dependency: its own, else the user font folder for
+    /// fonts.
+    #[must_use]
+    pub fn folder_key(&self) -> Option<&str> {
+        self.vendor_folder
+            .as_deref()
+            .or_else(|| self.installs_fonts().then_some(crate::fonts::FONT_FOLDER))
+    }
+
     /// Checks that `bin` names files to link without replacing any the dependency writes.
     fn validate_bin(&self, name: &str) -> Result<()> {
         let Some(bin) = self.bin.as_deref().filter(|bin| !bin.is_empty()) else {
             return Ok(());
         };
+        if self.installs_fonts() {
+            return Err(VendorError::InvalidBin {
+                name: name.to_owned(),
+                entry: bin[0].clone(),
+                reason: "has nothing to link, because fonts are not commands".to_owned(),
+            });
+        }
         if self.installer(name)?.is_some() {
             return Err(VendorError::InvalidBin {
                 name: name.to_owned(),
@@ -1215,6 +1240,7 @@ impl RawDependency {
             release_regex: self.release_regex.clone().filter(|r| !r.is_empty()),
             locked: self.locked.unwrap_or(false),
             installer,
+            fonts: self.installs_fonts(),
             aliases: self.alias.clone().unwrap_or_default().0,
             bin: self.bin.clone().unwrap_or_default(),
         })
@@ -1245,6 +1271,8 @@ pub struct Dependency {
     pub locked: bool,
     /// Run the downloaded file as an installer, with these options.
     pub installer: Option<InstallerOptions>,
+    /// Install the files as fonts, in the user font folder.
+    pub fonts: bool,
     /// Other names a command accepts for this dependency.
     pub aliases: Vec<String>,
     /// Installed files to expose as commands at the top of the dependency folder.
@@ -1252,6 +1280,15 @@ pub struct Dependency {
 }
 
 impl Dependency {
+    /// The `vendorFolder` that places this dependency: its own, else the user font folder for
+    /// fonts.
+    #[must_use]
+    pub fn folder_key(&self) -> Option<&str> {
+        self.vendor_folder
+            .as_deref()
+            .or_else(|| self.fonts.then_some(crate::fonts::FONT_FOLDER))
+    }
+
     /// The links `bin` writes into the dependency folder on this platform.
     #[must_use]
     pub fn links(&self) -> Vec<crate::bin_links::Link> {
@@ -1697,11 +1734,11 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
     }
 

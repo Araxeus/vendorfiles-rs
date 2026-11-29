@@ -429,6 +429,9 @@ pub fn dependency_folder(
     vendor_folder: Option<&str>,
     name: &str,
 ) -> PathBuf {
+    if vendor_folder == Some(crate::fonts::FONT_FOLDER) {
+        return join_normalized(&crate::fonts::user_folder(), &[name]);
+    }
     let base = config_path.parent().unwrap_or_else(|| Path::new("."));
     vendor_folder.map_or_else(
         || join_normalized(&anchor(base, &config.vendor_folder), &[name]),

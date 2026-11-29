@@ -27,9 +27,7 @@ impl Session {
             .dependencies
             .iter()
             .map(|(name, raw)| {
-                let folder = self
-                    .workspace
-                    .dependency_folder(raw.vendor_folder.as_deref(), name);
+                let folder = self.workspace.dependency_folder(raw.folder_key(), name);
                 self.workspace.lockfile_path(&folder)
             })
             .collect();

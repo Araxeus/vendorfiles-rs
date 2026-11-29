@@ -14,8 +14,8 @@
 //! # }
 //! ```
 
-// `deny` rather than `forbid`: `installer::windows::shell` is the one module allowed `unsafe`, to
-// call `ShellExecuteExW`. Every other module stays free of it.
+// `deny` rather than `forbid`: `installer::windows::shell` is allowed `unsafe` to call
+// `ShellExecuteExW`, and `fonts::windows` to load fonts. Every other module stays free of it.
 #![deny(unsafe_code)]
 // `octocrab` and `reqwest` legitimately pull in overlapping minor versions of shared crates;
 // nothing in this workspace can resolve that. Kept as `allow`, not `expect`: a dependency bump
@@ -26,6 +26,7 @@ pub mod archive;
 pub mod bin_links;
 pub mod config;
 pub mod error;
+pub mod fonts;
 pub mod fsx;
 pub mod github;
 pub mod installer;

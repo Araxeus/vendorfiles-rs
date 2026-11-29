@@ -59,7 +59,7 @@ impl Session {
 
         let folder = self
             .workspace
-            .dependency_folder(dependency.vendor_folder.as_deref(), name);
+            .dependency_folder(dependency.folder_key(), name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
 
         let single = self.workspace.config.single_lockfile.is_some();
@@ -75,10 +75,17 @@ impl Session {
                     .and_then(|outcome| outcome)
                     .inspect_err(|error| progress.failed(&error.brief()))?;
             }
+            let fonts = dependency.installs_fonts();
+            if fonts {
+                crate::fonts::unregister(&owned.paths());
+            }
             owned
                 .delete()
                 .await
                 .inspect_err(|error| progress.failed(&error.brief()))?;
+            if fonts {
+                crate::fonts::refresh(&crate::fonts::user_folder());
+            }
         }
 
         if single {
@@ -160,6 +167,19 @@ impl Owned {
             declared_files: declared,
             installed: locked.and_then(|entry| entry.installed),
         }
+    }
+
+    /// Every owned file, anchored at its folder.
+    fn paths(&self) -> Vec<std::path::PathBuf> {
+        let locked = self
+            .locked_files
+            .iter()
+            .map(|file| crate::fsx::anchor(&self.locked_folder, file));
+        let declared = self
+            .declared_files
+            .iter()
+            .map(|file| crate::fsx::anchor(&self.folder, file));
+        locked.chain(declared).collect()
     }
 
     /// Deletes every owned file, stopping at the first one that refuses to go.

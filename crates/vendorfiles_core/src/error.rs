@@ -223,9 +223,13 @@ pub enum VendorError {
     #[error("'{version}' looks like a version, not a source. Did you mean '{suggestion}'?")]
     VersionAsSource { version: String, suggestion: String },
 
+    /// A font that Windows would not list or load.
+    #[error("could not install the font {font}: {reason}")]
+    FontRegistration { font: String, reason: String },
+
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 

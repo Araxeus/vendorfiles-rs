@@ -70,27 +70,46 @@ pub enum Scope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum InstallKey {
-    /// `install: installer` runs the file as whatever installer it turns out to be.
-    Detect(Detect),
+    /// `install: installer` runs the file as whatever installer it turns out to be, and
+    /// `install: font` installs the files as fonts.
+    Word(Word),
     /// `install: inno` names the installer's type outright.
     Kind(InstallerKind),
     /// `install: { type, args, scope, relaunch }`.
     Options(InstallerOptions),
 }
 
-/// The word `installer`, which leaves the installer's type to detection.
+/// The words `install` takes: `installer`, which leaves the installer's type to detection, and
+/// `font`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub enum Detect {
+pub enum Word {
     Installer,
+    Font,
 }
 
 impl InstallKey {
+    /// Whether this key installs the files as fonts.
+    #[must_use]
+    pub const fn is_font(&self) -> bool {
+        matches!(self, Self::Word(Word::Font))
+    }
+
+    /// The shortest value that writes this key back to a config.
+    #[must_use]
+    pub fn as_value(&self) -> serde_json::Value {
+        self.options().map_or_else(
+            || serde_json::Value::String("font".to_owned()),
+            |options| options.as_key(),
+        )
+    }
+
     /// The installer this key runs, if it runs one.
     #[must_use]
     pub fn options(&self) -> Option<InstallerOptions> {
         match self {
-            Self::Detect(Detect::Installer) => Some(InstallerOptions::default()),
+            Self::Word(Word::Installer) => Some(InstallerOptions::default()),
+            Self::Word(Word::Font) => None,
             Self::Kind(kind) => Some(InstallerOptions {
                 kind: Some(*kind),
                 ..InstallerOptions::default()
@@ -349,5 +368,8 @@ mod tests {
         assert!(serde_json::from_str::<InstallKey>(r#""wix""#).is_err());
         assert!(serde_json::from_str::<InstallKey>(r#"{"silent":true}"#).is_err());
         assert!(serde_json::from_str::<InstallKey>("true").is_err());
+        let font: InstallKey = serde_json::from_str(r#""font""#).unwrap();
+        assert!(font.is_font() && font.options().is_none());
+        assert_eq!(font.as_value(), serde_json::json!("font"));
     }
 }

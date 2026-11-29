@@ -111,7 +111,7 @@ impl Session {
         let name = dependency.name.clone();
         let folder = self
             .workspace
-            .dependency_folder(dependency.vendor_folder.as_deref(), &name);
+            .dependency_folder(dependency.folder_key(), &name);
         let Source::Url(source) = &mut dependency.source else {
             return Ok(());
         };

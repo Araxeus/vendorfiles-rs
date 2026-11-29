@@ -358,7 +358,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)) |
+| `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)), and `font` installs fonts ([details](#fonts)) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
 | `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
@@ -1751,6 +1751,72 @@ finds by searching, like one in a project you cloned, needs `--allow-installers`
 
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
+
+### Fonts
+
+`install: font` installs a dependency's fonts for you alone, with no admin rights. Its files land
+in a folder named after it inside your font folder, instead of the vendor folder:
+
+| OS | Folder | Then |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\<name>\` | Each font is listed under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` and loaded, so running programs see it |
+| Linux | `~/.local/share/fonts/<name>/` | `fc-cache` refreshes the font cache |
+| macOS | `~/Library/Fonts/<name>/` | Nothing else |
+
+A Nerd Font release holds each font as one archive, so a pattern picks the family you want:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "nerd-font": {
+            "repository": "https://github.com/ryanoasis/nerd-fonts",
+            "files": { "{release}/JetBrainsMono.tar.xz": ["JetBrainsMonoNerdFont-*.ttf"] },
+            "install": "font"
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  nerd-font:
+    repository: https://github.com/ryanoasis/nerd-fonts
+    files:
+      '{release}/JetBrainsMono.tar.xz':
+        - JetBrainsMonoNerdFont-*.ttf
+    install: font
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.nerd-font]
+repository = 'https://github.com/ryanoasis/nerd-fonts'
+install = 'font'
+
+[vendorDependencies.nerd-font.files]
+'{release}/JetBrainsMono.tar.xz' = ['JetBrainsMonoNerdFont-*.ttf']
+```
+
+</details>
+<!-- /formats -->
+
+- `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
+- `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
+  font's file open.
+- A `vendorFolder` of the dependency's own still decides where the files go.
 
 ### Default options
 
