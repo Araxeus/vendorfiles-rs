@@ -781,7 +781,7 @@ mod rar {
                         return Ok(());
                     }
                     return Err(error(
-                        "it stores a file as a reference to another (`rar -oi`), whose source                          cannot be found",
+                        "it stores a file as a reference to another (`rar -oi`), whose source cannot be found",
                     ));
                 }
                 Err(other) => return Err(error(other)),
@@ -1966,7 +1966,7 @@ mod tests {
     #[cfg(feature = "rar")]
     mod rar_fixtures {
         pub const TOOL: &[u8] = include_bytes!("../tests/fixtures/rar/tool.rar");
-        pub const TOOL_SOLID: &[u8] = include_bytes!("../tests/fixtures/rar/tool-solid.rar");
+        pub const TOOL_SOLID: &[u8] = include_bytes!("../tests/fixtures/rar/tool_solid.rar");
         pub const RAR4: &[u8] = include_bytes!("../tests/fixtures/rar/rar4.rar");
         /// 4 KiB of random bytes, stored uncompressed as `blob.bin`.
         pub const BLOB: &[u8] = include_bytes!("../tests/fixtures/rar/blob.rar");
@@ -1988,7 +1988,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         for (name, bytes) in [
             ("tool.rar", rar_fixtures::TOOL),
-            ("tool-solid.rar", rar_fixtures::TOOL_SOLID),
+            ("tool_solid.rar", rar_fixtures::TOOL_SOLID),
         ] {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();
