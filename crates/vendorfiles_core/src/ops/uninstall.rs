@@ -4,8 +4,8 @@ use crate::error::{Result, VendorError};
 use crate::fsx::delete_file_and_empty_folders;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    Lockfile, VendorLock, config_files_to_lock_files, flat_files, previous_entry, read_lockfile,
-    retire_folder_entry, saved_folder, to_json, write_string,
+    Lockfile, VendorLock, literal_outputs, previous_entry, read_lockfile, retire_folder_entry,
+    saved_folder, to_json, write_string,
 };
 use crate::model::RawDependency;
 use crate::ops::Session;
@@ -258,10 +258,10 @@ impl Owned {
         let declared = if matches!(dependency.installer(name), Ok(Some(_))) {
             Vec::new()
         } else {
-            let mut declared = flat_files(&config_files_to_lock_files(
+            let mut declared = literal_outputs(
                 dependency.files.as_deref().unwrap_or_default(),
                 dependency.version.as_deref().unwrap_or_default(),
-            ));
+            );
             // Only a link that is exactly what `bin` writes: the name may hold someone else's
             // file, if the link was refused.
             declared.extend(

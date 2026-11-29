@@ -2568,6 +2568,26 @@ fn uninstall_dry_run_lists_the_files_and_changes_nothing() {
 }
 
 #[test]
+fn uninstall_leaves_the_destination_of_a_pattern_alone() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"url":"https://x.io","version":"1","files":[{"{url}/t.zip":{"t/*.txt":"./","t/doc/":"doc/","t/a":"a"}}]}}}"#,
+    );
+    let folder = dir.path().join("vendor/tool");
+    std::fs::create_dir_all(folder.join("doc")).unwrap();
+    std::fs::write(folder.join("a"), "").unwrap();
+
+    let out = vendor(dir.path(), &["uninstall", "tool", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("deletes    \u{1b}[0ma\n"), "{printed}");
+    assert!(!printed.contains("doc"), "{printed}");
+
+    let out = vendor(dir.path(), &["uninstall", "tool"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(!folder.join("a").exists());
+}
+
+#[test]
 fn uninstall_rewrites_a_shared_lockfile_without_a_trailing_newline() {
     let dir = project(
         r#"{
