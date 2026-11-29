@@ -244,7 +244,8 @@ impl Session {
         if options.show_outdated_only {
             // An unversioned `url` dependency has nothing newer to offer.
             if needs_update && !(version.is_empty() && dependency.is_url()) {
-                progress.finish_with_line(outdated_line(&dependency, &version));
+                let release = self.release_of(&dependency, &version).await;
+                progress.finish_with_line(outdated_line(&dependency, &version, release.as_ref()));
             } else {
                 progress.finish_quietly();
             }
@@ -336,8 +337,31 @@ impl Session {
         Ok(None)
     }
 
+    /// The GitHub release `version` came from, for `outdated` to link and date. `None` for a
+    /// `url` dependency or one tracking a file's commits.
+    ///
+    /// The lookup that found `version` cached the release, so this asks GitHub nothing.
+    async fn release_of(&self, dependency: &Dependency, version: &str) -> Option<ReleaseLink> {
+        let Source::GitHub(repo) = &dependency.source else {
+            return None;
+        };
+        if !matches!(dependency.hash_version_target(), Ok(None)) {
+            return None;
+        }
+        let release = self
+            .github
+            .latest_release(repo, dependency.release_regex.as_deref())
+            .await
+            .ok()
+            .filter(|release| release.tag_name == version)?;
+        Some(ReleaseLink {
+            url: release.html_url.to_string(),
+            published: release.published_at.map(|at| at.timestamp()),
+        })
+    }
+
     /// What installing `dependency` at `version` would change about its config entry.
-    fn entry_change(&self, dependency: &Dependency, version: &str) -> EntryChange {
+    pub(crate) fn entry_change(&self, dependency: &Dependency, version: &str) -> EntryChange {
         let Some(configured) = self.workspace.dependencies.get(&dependency.name) else {
             return EntryChange::New;
         };
@@ -417,7 +441,7 @@ impl Session {
 
 /// What an install changes about a dependency's config entry.
 #[derive(Debug)]
-enum EntryChange {
+pub(crate) enum EntryChange {
     /// The config does not list the dependency yet.
     New,
     /// Which keys of the existing entry differ from the install.
@@ -429,7 +453,7 @@ enum EntryChange {
 }
 
 impl EntryChange {
-    const fn any(&self) -> bool {
+    pub(crate) const fn any(&self) -> bool {
         match *self {
             Self::New => true,
             Self::Existing {
@@ -479,14 +503,34 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
 }
 
 /// One line of `vendor outdated` output.
-fn outdated_line(dependency: &Dependency, new_version: &str) -> String {
+fn outdated_line(
+    dependency: &Dependency,
+    new_version: &str,
+    release: Option<&ReleaseLink>,
+) -> String {
     let name = ui::link(&dependency.name, &dependency.link());
+    let linked = |text: &str| {
+        release.map_or_else(|| text.to_owned(), |release| ui::link(text, &release.url))
+    };
+    let age = release
+        .and_then(|release| release.published)
+        .map(|published| format!(" {}", ui::dim(&format!("({})", ui::ago(published)))))
+        .unwrap_or_default();
     match dependency.version.as_deref() {
-        Some(old) if old != new_version => {
-            format!("{name} {} -> {}", ui::red(old), ui::green(new_version))
-        }
-        _ => format!("{name} {new_version}"),
+        Some(old) if old != new_version => format!(
+            "{name} {} -> {}{age}",
+            ui::red(old),
+            linked(&ui::green(new_version))
+        ),
+        _ => format!("{name} {}{age}", linked(new_version)),
     }
+}
+
+/// Where `outdated` points for a newer GitHub release, and when it was published.
+struct ReleaseLink {
+    url: String,
+    /// Unix seconds.
+    published: Option<i64>,
 }
 
 /// The link files `bin` writes for `dependency`, relative to its folder. An installer keeps none.

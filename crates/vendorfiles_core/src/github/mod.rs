@@ -494,6 +494,25 @@ impl GitHubClient {
         Ok(name)
     }
 
+    /// The name and size of the release asset `asset_name` refers to, from the release JSON the
+    /// download reuses.
+    ///
+    /// # Errors
+    ///
+    /// As [`release_asset_name`](Self::release_asset_name), for a plain name too.
+    pub async fn release_asset(
+        &self,
+        repo: &Repository,
+        asset_name: &str,
+        version: &str,
+        release_regex: Option<&str>,
+    ) -> Result<(String, u64)> {
+        let (_, _, size, name) = self
+            .release_asset_url(repo, asset_name, version, release_regex)
+            .await?;
+        Ok((name, size))
+    }
+
     /// The API endpoint for a named release asset, the release it belongs to, its size and its
     /// name.
     ///

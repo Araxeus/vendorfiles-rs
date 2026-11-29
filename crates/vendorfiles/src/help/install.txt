@@ -13,7 +13,8 @@ Options:
   -n, --name [name]       Name to write in dependencies
   -f, --files <files...>  Files to install
   --refresh             Re-check the program registry
-  --dry-run             Print the entry, change nothing
+  --dry-run             Print the entry and what installing does, change nothing
+  --offline             With --dry-run, skip the network
   --list                List programs installable by name
   --allow-installers    Run installers from a config that is not your own
   -h, --help              display help for command

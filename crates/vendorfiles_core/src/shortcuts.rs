@@ -163,6 +163,12 @@ pub fn names(owner: &str, shortcuts: &[Shortcut]) -> Vec<String> {
         .collect()
 }
 
+/// Where the shortcut file `name`, as the lockfile lists it, sits in the menu.
+#[must_use]
+pub fn location(name: &str) -> Option<PathBuf> {
+    listed_path(&menu_folder()?, name)
+}
+
 /// The targets in lockfile order, for a system where shortcuts are written.
 #[must_use]
 pub fn targets(shortcuts: &[Shortcut]) -> Vec<String> {

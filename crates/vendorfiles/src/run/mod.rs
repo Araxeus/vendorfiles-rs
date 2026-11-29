@@ -4,6 +4,7 @@ mod completions;
 mod config;
 mod init;
 mod install;
+mod report;
 mod search;
 
 use anyhow::{Result, bail};
@@ -89,6 +90,10 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
 pub async fn dispatch(cli: Cli) -> Result<()> {
     if let Some(result) = dispatch_without_workspace(&cli).await {
         return result;
+    }
+
+    if let Some(complaint) = cli.command.dry_run_misuse() {
+        bail!(complaint);
     }
 
     // Set before the session builds its display: `--pr` means stdout is a machine-readable
@@ -208,25 +213,41 @@ async fn explain(error: VendorError, config: Option<&str>) -> anyhow::Error {
 
 async fn run_command(session: &mut Session, command: Command) -> Result<()> {
     match command {
-        Command::Sync { force, .. } => {
-            session
-                .sync(SyncOptions {
-                    should_update: false,
-                    force,
-                    show_outdated_only: false,
-                })
-                .await?;
+        Command::Sync {
+            force,
+            dry_run,
+            offline,
+            ..
+        } => {
+            let options = SyncOptions {
+                should_update: false,
+                force,
+                show_outdated_only: false,
+            };
+            if dry_run {
+                report_all(session, &options, offline).await?;
+            } else {
+                session.sync(options).await?;
+            }
         }
 
-        Command::Update { names, .. } => {
-            if names.is_empty() {
-                session
-                    .sync(SyncOptions {
-                        should_update: true,
-                        force: false,
-                        show_outdated_only: false,
-                    })
-                    .await?;
+        Command::Update {
+            names,
+            dry_run,
+            offline,
+            ..
+        } => {
+            let options = SyncOptions {
+                should_update: true,
+                force: false,
+                show_outdated_only: false,
+            };
+            if dry_run && names.is_empty() {
+                report_all(session, &options, offline).await?;
+            } else if dry_run {
+                report_named(session, names, offline).await?;
+            } else if names.is_empty() {
+                session.sync(options).await?;
             } else {
                 for name in names {
                     let name = config_name(session, name);
@@ -251,6 +272,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             files,
             refresh,
             dry_run,
+            offline,
             ..
         } => {
             install_all(
@@ -258,25 +280,20 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 &sources,
                 name.flatten(),
                 files,
-                Preview { refresh, dry_run },
+                Preview {
+                    refresh,
+                    dry_run,
+                    offline,
+                },
             )
             .await?;
         }
 
-        Command::Uninstall { names, keep } => {
-            if names.is_empty() {
-                bail!(VendorError::NoPackageNames);
-            }
-            for name in names {
-                // `name:variant` removes one variant of a registry program.
-                if name.contains(':') {
-                    remove_variant(session, &name, keep).await?;
-                    continue;
-                }
-                let name = config_name(session, name);
-                session.uninstall(&name, keep).await?;
-            }
-        }
+        Command::Uninstall {
+            names,
+            keep,
+            dry_run,
+        } => uninstall_all(session, names, keep, dry_run).await?,
 
         // Handled above, either before or straight after the config is read.
         Command::List | Command::Config { .. } => {
@@ -301,9 +318,73 @@ fn config_name(session: &Session, typed: String) -> String {
         .map_or(typed, str::to_owned)
 }
 
-/// Removes the variant `typed` names from the entry that holds it, and reinstalls what is left.
-/// The last variant goes with the whole entry.
-async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Result<()> {
+/// `uninstall`, or with `dry_run` what it would do.
+async fn uninstall_all(
+    session: &mut Session,
+    names: Vec<String>,
+    keep: bool,
+    dry_run: bool,
+) -> Result<()> {
+    if names.is_empty() {
+        bail!(VendorError::NoPackageNames);
+    }
+    for name in names {
+        // `name:variant` removes one variant of a registry program.
+        let removal = if name.contains(':') {
+            variant_removal(session, &name, keep).await?
+        } else {
+            Removal::Whole(config_name(session, name))
+        };
+        match removal {
+            Removal::Whole(name) if dry_run => {
+                report::print_uninstall(&session.plan_uninstall(&name, keep).await?);
+            }
+            Removal::Whole(name) => session.uninstall(&name, keep).await?,
+            Removal::Variant { name, entry, .. } if dry_run => {
+                let plan = session
+                    .plan_install(entry.resolve(&name)?, &InstallOptions::default(), true)
+                    .await?;
+                report::print_variant_removal(&plan);
+                report::print_config_note(
+                    std::slice::from_ref(&plan),
+                    &session.workspace.file.display_path(),
+                );
+            }
+            Removal::Variant { name, entry, value } => {
+                // The files changed, so the install clears the old ones, unloading any fonts,
+                // and puts the rest back at the recorded version. The config changes once that
+                // has worked.
+                Box::pin(session.install(entry.resolve(&name)?, InstallOptions::default())).await?;
+                session
+                    .workspace
+                    .file
+                    .document
+                    .set_dependency_value(&name, "files", &value)?;
+                session.workspace.file.write().await?;
+            }
+        }
+    }
+    if dry_run {
+        report::print_nothing_changed();
+    }
+    Ok(())
+}
+
+/// What `uninstall` takes out for one name.
+enum Removal {
+    /// The whole entry.
+    Whole(String),
+    /// One variant of the entry `name`, which keeps `entry`'s files. `value` is the config
+    /// value for them.
+    Variant {
+        name: String,
+        entry: Box<vendorfiles_core::model::RawDependency>,
+        value: serde_json::Value,
+    },
+}
+
+/// Finds the entry holding the variant `typed` names. The last variant takes the whole entry.
+async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Result<Removal> {
     let registry = vendorfiles_core::registry::load(false).await?;
     let program = typed.split(':').next().unwrap_or(typed);
     let Some(listed) = registry.entry(typed)? else {
@@ -335,7 +416,7 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
         bail!("'{name}' holds no '{typed}'");
     }
     if files.is_empty() {
-        return Ok(session.uninstall(&name, keep).await?);
+        return Ok(Removal::Whole(name));
     }
     if keep {
         bail!(
@@ -349,22 +430,63 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
         .workspace
         .dependencies
         .insert(name.clone(), entry.clone());
-    // The files changed, so the install clears the old ones, unloading any fonts, and puts the
-    // rest back at the recorded version. The config changes once that has worked.
-    session
-        .install(entry.resolve(&name)?, InstallOptions::default())
-        .await?;
-    session
-        .workspace
-        .file
-        .document
-        .set_dependency_value(&name, "files", &value)?;
-    session.workspace.file.write().await?;
+    Ok(Removal::Variant {
+        name,
+        entry: Box::new(entry),
+        value,
+    })
+}
+
+/// `sync --dry-run` and `update --dry-run` for the whole config.
+async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> Result<()> {
+    let plans = session.plan_all(options, offline).await?;
+    if plans.is_empty() {
+        vendorfiles_core::ui::info(session.workspace.no_dependencies_notice());
+        return Ok(());
+    }
+    report::print_all(&plans);
+    report::print_config_note(&plans, &session.workspace.file.display_path());
+    report::print_offline_update_note(offline && options.should_update);
+    report::print_nothing_written();
+    Ok(())
+}
+
+/// `update <names> --dry-run`.
+async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> Result<()> {
+    let options = InstallOptions {
+        should_update: true,
+        ..InstallOptions::default()
+    };
+    let mut plans = Vec::with_capacity(names.len());
+    for name in names {
+        let name = config_name(session, name);
+        let dependency = upgradable(session, &name)?;
+        plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
+    }
+    report::print_all(&plans);
+    report::print_config_note(&plans, &session.workspace.file.display_path());
+    report::print_offline_update_note(offline);
+    report::print_nothing_written();
     Ok(())
 }
 
 /// `vendor update <name>` - re-resolve one dependency to its latest version.
 async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
+    let dependency = upgradable(session, name)?;
+    session
+        .install(
+            dependency,
+            InstallOptions {
+                should_update: true,
+                ..InstallOptions::default()
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// The dependency `update <name>` would move, once it is known to be one that can move.
+fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Dependency> {
     let entry = session
         .workspace
         .dependencies
@@ -387,15 +509,5 @@ async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
     if entry.is_url() {
         entry.validate(name)?;
     }
-    let dependency = entry.resolve(name)?;
-    session
-        .install(
-            dependency,
-            InstallOptions {
-                should_update: true,
-                ..InstallOptions::default()
-            },
-        )
-        .await?;
-    Ok(())
+    Ok(entry.resolve(name)?)
 }

@@ -168,6 +168,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+            OptionSpec {
+                short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
+            },
+            OptionSpec {
+                short: None,
                 long: "--allow-installers",
                 arity: Arity::None,
                 display: "--allow-installers",
@@ -186,6 +198,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                 long: "--pr",
                 arity: Arity::None,
                 display: "--pr",
+            },
+            OptionSpec {
+                short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+            OptionSpec {
+                short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
             },
             OptionSpec {
                 short: None,
@@ -235,6 +259,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
+            },
+            OptionSpec {
+                short: None,
                 long: "--list",
                 arity: Arity::None,
                 display: "--list",
@@ -264,12 +294,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "uninstall",
         aliases: &["remove", "delete", "del", "rm"],
         max_operands: None,
-        options: &[OptionSpec {
-            short: None,
-            long: "--keep",
-            arity: Arity::None,
-            display: "--keep",
-        }],
+        options: &[
+            OptionSpec {
+                short: None,
+                long: "--keep",
+                arity: Arity::None,
+                display: "--keep",
+            },
+            OptionSpec {
+                short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+        ],
         help: include_str!("help/uninstall.txt"),
     },
     CommandSpec {

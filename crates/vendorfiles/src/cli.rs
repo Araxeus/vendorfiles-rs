@@ -68,6 +68,12 @@ pub enum Command {
     Sync {
         #[arg(short = 'f', long = "force")]
         force: bool,
+        /// Print what syncing would do, without downloading or writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// With `--dry-run`, ask the network nothing.
+        #[arg(long = "offline")]
+        offline: bool,
         /// Run installers even though the config is not your own.
         #[arg(long = "allow-installers")]
         allow_installers: bool,
@@ -82,6 +88,12 @@ pub enum Command {
         names: Vec<String>,
         #[arg(long = "pr")]
         pr: bool,
+        /// Print what updating would do, without downloading or writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// With `--dry-run`, ask the network nothing.
+        #[arg(long = "offline")]
+        offline: bool,
         /// Run installers even though the config is not your own.
         #[arg(long = "allow-installers")]
         allow_installers: bool,
@@ -114,6 +126,9 @@ pub enum Command {
         /// Print the entry that would be added, without downloading or writing anything.
         #[arg(long = "dry-run")]
         dry_run: bool,
+        /// With `--dry-run`, skip the GitHub lookups and report only what the config says.
+        #[arg(long = "offline")]
+        offline: bool,
         /// List the programs installable by name instead, as `vendor search` does. Any sources
         /// given become the search terms.
         #[arg(long = "list")]
@@ -144,6 +159,9 @@ pub enum Command {
         /// Only take them out of the config and lockfile, leaving files and programs in place.
         #[arg(long)]
         keep: bool,
+        /// Print what uninstalling would do, without deleting or writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
     },
 
     /// List the dependencies in the config file.
@@ -194,6 +212,35 @@ impl Command {
                 ..
             }
         )
+    }
+}
+
+impl Command {
+    /// Why the dry-run flags given cannot be honoured, if they cannot.
+    #[must_use]
+    pub const fn dry_run_misuse(&self) -> Option<&'static str> {
+        let (dry_run, offline, pr) = match *self {
+            Self::Sync {
+                dry_run, offline, ..
+            }
+            | Self::Install {
+                dry_run, offline, ..
+            } => (dry_run, offline, false),
+            Self::Update {
+                dry_run,
+                offline,
+                pr,
+                ..
+            } => (dry_run, offline, pr),
+            _ => return None,
+        };
+        if offline && !dry_run {
+            Some("--offline only works with --dry-run, since a real run has to download")
+        } else if pr && dry_run {
+            Some("--pr reports what an update changed, so it can't be combined with --dry-run")
+        } else {
+            None
+        }
     }
 }
 

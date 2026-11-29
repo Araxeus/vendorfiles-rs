@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor};
 use crate::model::{FileEntry, FileTarget, Placed};
-use crate::selection::{Matched, Member, Selections, is_selection};
+use crate::selection::{Matched, Member, Selections, is_member_selection, is_selection};
 use crate::template::replace_version;
 
 /// The `files` map of a single locked dependency: config input → what landed on disk.
@@ -146,6 +146,23 @@ pub fn config_files_to_lock_files(files: &[FileEntry], version: &str) -> LockFil
         .filter(|spec| !is_selection(&spec.input))
         .map(|spec| (spec.input, replace_version_in_target(&spec.output, version)))
         .collect()
+}
+
+/// Every file a config `files` array names outright, relative to the dependency folder.
+///
+/// Folders and patterns are left out, archive members included, since their files are known only
+/// once they are matched. Their destinations are folders, not files.
+#[must_use]
+pub fn literal_outputs(files: &[FileEntry], version: &str) -> Vec<String> {
+    let mut lock_files = config_files_to_lock_files(files, version);
+    for target in lock_files.values_mut() {
+        if let FileTarget::ExtractMap(map) = target {
+            map.retain(|member, _| !is_member_selection(member));
+        } else if let FileTarget::ExtractList(list) = target {
+            list.retain(|member| !is_member_selection(member));
+        }
+    }
+    flat_files(&lock_files)
 }
 
 /// A dependency's lock `files`, given what each selection matched.
@@ -791,6 +808,14 @@ mod tests {
             "",
         );
         assert_eq!(flat_files(&lock), ["one", "x", "y", "o"]);
+    }
+
+    #[test]
+    fn literal_outputs_leave_out_folders_and_patterns() {
+        let files = files(
+            r#"["docs/", "a/one", {"b.zip": ["x", "dir/", "*.txt"], "c.zip": {"i": "o", "f/*.ttf": "./", "d/": "doc/"}}]"#,
+        );
+        assert_eq!(super::literal_outputs(&files, ""), ["one", "x", "o"]);
     }
 
     fn selected(json: &str) -> LockFiles {

@@ -31,7 +31,7 @@ The registry knows common programs by name, and picks the right asset for this p
 vendor search disk            # names, aliases and description words
 vendor add rg fd              # rg is an alias of ripgrep
 vendor add fd@v10.2.0         # pin a version
-vendor add rg --dry-run       # print the entry, change nothing
+vendor add rg --dry-run       # print the entry, version and downloads, change nothing
 vendor add nerd-font:FiraCode/Mono  # one variant of a program that ships several
 ```
 
@@ -115,7 +115,7 @@ config vendor found by searching, rather than through `-c` or `DEFAULT_VENDOR_CO
 | `vendor sync` | Downloads whatever is missing or out of date. `-f` downloads everything again |
 | `vendor outdated` | Lists dependencies with a newer version |
 | `vendor update [names]` | Moves dependencies to their latest version, all of them without names |
-| `vendor uninstall <names>` | Deletes the files and the config entry. `--keep` leaves the files |
+| `vendor uninstall <names>` | Deletes the files and the config entry. `--keep` leaves the files. `--dry-run` lists them |
 | `vendor list` | Prints the dependencies |
 | `vendor config` | Prints the config's path. `vendor config edit` opens it |
 | `vendor login` | Saves a GitHub token, which raises the API rate limit |

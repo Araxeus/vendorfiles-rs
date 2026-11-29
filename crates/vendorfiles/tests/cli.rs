@@ -116,26 +116,50 @@ fn expected_help(name: &str) -> String {
     let reference = fixture(name);
     match name {
         "root" => expected_root_help(&reference),
-        "sync" => reference.replace(
-            "  -f, --force  Force sync
+        "sync" => reference
+            .replace(
+                "  -f, --force  Force sync
   -h, --help   display help for command",
-            &format!(
-                "{:<23}Force sync
+                &format!(
+                    "{:<23}Force sync
+{:<23}{DRY_RUN} syncing does, change nothing
+{:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
-                "  -f, --force", "  --allow-installers", "  -h, --help"
-            ),
-        ),
+                    "  -f, --force",
+                    "  --dry-run",
+                    "  --offline",
+                    "  --allow-installers",
+                    "  -h, --help"
+                ),
+            )
+            .replace("    vendor sync -f
+", "    vendor sync -f
+    vendor sync --dry-run
+"),
         "update" => reference
             .replace(
                 "  -p|--pr     Output pull request text for gh action (default: false)
   -h, --help  display help for command",
                 &format!(
                     "{:<23}Output pull request text for gh action (default: false)
+{:<23}{DRY_RUN} updating does, change nothing
+{:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
-                    "  --pr", "  --allow-installers", "  -h, --help"
+                    "  --pr",
+                    "  --dry-run",
+                    "  --offline",
+                    "  --allow-installers",
+                    "  -h, --help"
                 ),
+            )
+            .replace(
+                "    vendor update React Express
+",
+                "    vendor update React Express
+    vendor update --dry-run
+",
             )
             .replace(
                 "Usage: vendor update|upgrade ",
@@ -153,11 +177,11 @@ fn expected_help(name: &str) -> String {
             )
             .replace(
                 "Options:\n",
-                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n",
+                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
             )
             .replace(
                 "    vendor remove React youtube-music\n",
-                "    vendor remove React youtube-music\n    vendor rm qbittorrent --keep\n",
+                "    vendor remove React youtube-music\n    vendor rm qbittorrent --keep\n    vendor rm ripgrep --dry-run\n",
             ),
         "install" => expected_install_help(&reference),
         _ => reference,
@@ -166,6 +190,7 @@ fn expected_help(name: &str) -> String {
 
 /// What `--allow-installers` says in every help screen that lists it.
 const ALLOW_INSTALLERS: &str = "Run installers from a config that is not your own";
+const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
 ///
@@ -275,11 +300,14 @@ or name of repo to search for, and may pin a version as source@version.",
 {:<24}{}
 {:<24}{}
 {:<24}{}
+{:<24}{}
   -h, --help              display help for command",
                 "  --refresh",
                 "Re-check the program registry",
                 "  --dry-run",
-                "Print the entry, change nothing",
+                "Print the entry and what installing does, change nothing",
+                "  --offline",
+                "With --dry-run, skip the network",
                 "  --list",
                 "List programs installable by name",
                 "  --allow-installers",
@@ -406,7 +434,7 @@ fn the_script_covers_the_help_and_version_surface() {
         "vendor,help)",
         r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
-        r#"opts="-f -h -c -p --force --allow-installers --help --config --plain"#,
+        r#"opts="-f -h -c -p --force --dry-run --offline --allow-installers --help --config --plain"#,
     ] {
         assert!(
             script.contains(expected),
@@ -768,6 +796,72 @@ fn init_refuses_what_it_cannot_create() {
 }
 
 #[test]
+fn sync_dry_run_lists_what_it_would_fetch_and_writes_nothing() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"repository":"https://github.com/a/b","version":"v2","files":["LICENSE",{"{release}/tool-{version}.zip":["tool"]}]}}}"#,
+    );
+    let out = vendor(dir.path(), &["sync", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("\u{1b}]8;;\u{1b}\\ v2\n"), "{printed}");
+    assert!(printed.contains("LICENSE"), "{printed}");
+    assert!(printed.contains("tool-2.zip  → tool"), "{printed}");
+    assert!(printed.contains("2 files"), "{printed}");
+    assert!(
+        printed.contains("nothing was downloaded or written"),
+        "{printed}"
+    );
+    assert!(!printed.contains("INFO"), "{printed}");
+    assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn update_dry_run_offline_says_it_did_not_look_for_newer_versions() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"repository":"https://github.com/a/b","version":"v2","files":["LICENSE"]}}}"#,
+    );
+    for args in [
+        vec!["update", "--dry-run", "--offline"],
+        vec!["update", "tool", "--dry-run", "--offline"],
+    ] {
+        let out = vendor(dir.path(), &args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(
+            stdout(&out).contains("newer versions were not looked up"),
+            "{args:?}: {}",
+            stdout(&out)
+        );
+    }
+}
+
+#[test]
+fn dry_run_flags_refuse_what_they_cannot_do() {
+    let dir = project(r#"{"vendorDependencies":{}}"#);
+    for (args, message) in [
+        (
+            vec!["sync", "--offline"],
+            "--offline only works with --dry-run",
+        ),
+        (
+            vec!["update", "--offline"],
+            "--offline only works with --dry-run",
+        ),
+        (
+            vec!["add", "rg", "--offline"],
+            "--offline only works with --dry-run",
+        ),
+        (
+            vec!["update", "--pr", "--dry-run"],
+            "can't be combined with --dry-run",
+        ),
+    ] {
+        let out = vendor(dir.path(), &args);
+        assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
+        assert_eq!(code(&out), 1, "{args:?}");
+    }
+}
+
+#[test]
 fn login_does_not_need_a_config_file() {
     // A deliberate divergence: the reference loads the config for every command.
     let dir = tempfile::tempdir().unwrap();
@@ -1078,7 +1172,14 @@ fn add_refuses_a_name_held_by_a_url_dependency_on_github() {
     );
     let out = vendor(
         dir.path(),
-        &["add", "owner/tool", "-f", "LICENSE", "--dry-run"],
+        &[
+            "add",
+            "owner/tool",
+            "-f",
+            "LICENSE",
+            "--dry-run",
+            "--offline",
+        ],
     );
     assert!(
         stderr(&out).contains("'tool' already vendors"),
@@ -1508,7 +1609,7 @@ fn adding_a_second_name_for_one_repository_says_it_is_inheriting() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     let warning = stderr(&out);
 
@@ -1527,7 +1628,7 @@ fn a_second_name_borrows_only_the_files() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     let report = stdout(&out);
 
@@ -1541,6 +1642,7 @@ fn a_second_name_borrows_only_the_files() {
         "add",
         NEIGHBOURED,
         "--dry-run",
+        "--offline",
         "-n",
         "second",
         "-f",
@@ -1563,7 +1665,7 @@ fn re_adding_the_same_name_says_nothing() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "first"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "first"],
     );
     assert!(
         !stderr(&out).contains("already vendors"),
@@ -1580,7 +1682,7 @@ fn a_neighbour_with_nothing_to_give_is_not_mentioned_before_the_error() {
 
     let out = vendor(
         dir.path(),
-        &["add", NEIGHBOURED, "--dry-run", "-n", "second"],
+        &["add", NEIGHBOURED, "--dry-run", "--offline", "-n", "second"],
     );
     assert_ne!(code(&out), 0);
     assert!(
@@ -1600,7 +1702,7 @@ fn a_known_name_does_not_move_the_entry_already_under_it() {
         }}}"#,
     );
 
-    let out = vendor(dir.path(), &["add", "vendor", "--dry-run"]);
+    let out = vendor(dir.path(), &["add", "vendor", "--dry-run", "--offline"]);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(!stdout(&out).contains("vendorFolder"), "{}", stdout(&out));
@@ -1610,10 +1712,10 @@ fn a_known_name_does_not_move_the_entry_already_under_it() {
 #[test]
 fn add_vendor_writes_its_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor(dir.path(), &["add", "vendor", "--dry-run"]);
+    let out = vendor(dir.path(), &["add", "vendor", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
-        printed.contains("vendorfiles-rs would be added as"),
+        printed.contains("vendorfiles-rs would be added to "),
         "{printed}{}",
         stderr(&out)
     );
@@ -1631,7 +1733,7 @@ fn adding_a_vendored_repository_without_a_name_stops_before_writing() {
         vec!["add", NEIGHBOURED],
         vec!["add", pinned.as_str()],
         vec!["add", NEIGHBOURED, "-f", "README.md"],
-        vec!["add", NEIGHBOURED, "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
         // Any spelling of the repository finds the entry.
         vec!["add", "VENDORFILES-RS-TESTS/Not-A-Real-Repository"],
         vec![
@@ -1660,7 +1762,7 @@ fn a_locked_entry_is_not_sent_to_update() {
         r#""repository":"{NEIGHBOURED}","version":"v1.0.0","files":["LICENSE"],"locked":true"#
     ));
 
-    let out = vendor(dir.path(), &["add", NEIGHBOURED, "--dry-run"]);
+    let out = vendor(dir.path(), &["add", NEIGHBOURED, "--dry-run", "--offline"]);
     let said = stderr(&out);
 
     assert!(said.contains("'first' is locked"), "{said}");
@@ -1670,8 +1772,15 @@ fn a_locked_entry_is_not_sent_to_update() {
 #[test]
 fn adding_to_a_locked_entry_stops_before_writing() {
     for args in [
-        vec!["add", NEIGHBOURED, "--dry-run"],
-        vec!["add", NEIGHBOURED, "-f", "README.md", "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
+        vec![
+            "add",
+            NEIGHBOURED,
+            "-f",
+            "README.md",
+            "--dry-run",
+            "--offline",
+        ],
         vec!["add", NEIGHBOURED, "-n", "not-a-real-repository"],
         vec![
             "add",
@@ -1702,7 +1811,7 @@ fn a_name_holding_another_repository_stops_before_writing() {
     for args in [
         vec!["add", NEIGHBOURED, "-f", "README.md"],
         vec!["add", NEIGHBOURED, "-n", "not-a-real-repository"],
-        vec!["add", NEIGHBOURED, "--dry-run"],
+        vec!["add", NEIGHBOURED, "--dry-run", "--offline"],
     ] {
         let dir = project(&format!(
             r#"{{"vendorDependencies":{{"not-a-real-repository":{{
@@ -1846,7 +1955,7 @@ fn uninstall_takes_an_alias() {
 #[test]
 fn a_registry_folder_outranks_the_default_block() {
     let dir = project(r#"{"default":{"vendorFolder":"./bin"},"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
     assert!(
@@ -1860,10 +1969,13 @@ fn add_by_alias_reuses_the_entry_it_names() {
     let dir = project(
         r#"{"vendorDependencies":{"ripgrep":{"repository":"https://github.com/BurntSushi/ripgrep","version":"14.0.0","files":["rg"],"alias":"rg"}}}"#,
     );
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
-    assert!(printed.contains("ripgrep would be added as"), "{printed}");
+    assert!(
+        printed.contains("ripgrep 14.0.0 would be added to "),
+        "{printed}"
+    );
     assert!(!printed.contains("\"rg\": {"), "{printed}");
 }
 
@@ -1876,10 +1988,10 @@ fn add_by_alias_means_the_entry_the_alias_names() {
             "version":"v1.0.0","files":["LICENSE"],"alias":"vf"
         }}}"#,
     );
-    let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("vendorfiles-rs would be added as"),
+        stdout(&out).contains("vendorfiles-rs v1.0.0 would be added to "),
         "{}",
         stdout(&out)
     );
@@ -1900,6 +2012,7 @@ fn add_refuses_a_name_that_is_another_entrys_alias() {
             "-f",
             "LICENSE",
             "--dry-run",
+            "--offline",
         ],
     ));
     assert!(
@@ -1912,7 +2025,7 @@ fn add_refuses_a_name_that_is_another_entrys_alias() {
 #[test]
 fn add_writes_the_registry_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains(r#""alias": "rg""#),
         "{}{}",
@@ -1924,7 +2037,7 @@ fn add_writes_the_registry_aliases() {
 #[test]
 fn add_leaves_out_a_registry_alias_the_config_already_uses() {
     let dir = project(r#"{"vendorDependencies":{"fdfind":{"url":"https://x.io/t","files":"t"}}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(!stdout(&out).contains("alias"), "{}", stdout(&out));
 }
@@ -1932,7 +2045,7 @@ fn add_leaves_out_a_registry_alias_the_config_already_uses() {
 #[test]
 fn add_writes_a_url_program_s_registry_aliases() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains(r#""alias": "ut""#),
         "{}{}",
@@ -1944,7 +2057,7 @@ fn add_writes_a_url_program_s_registry_aliases() {
 #[test]
 fn add_writes_a_url_entry_for_a_url_program() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "urltool", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
         printed.contains(r#""url": "https://x.io/dl/v{version}""#),
@@ -1961,7 +2074,7 @@ fn add_writes_a_url_entry_for_a_url_program() {
 #[test]
 fn add_writes_the_short_files_form_for_a_bare_url_asset() {
     let dir = project(r#"{ "vendorDependencies": {} }"#);
-    let out = vendor_with_registry(dir.path(), &["add", "pagetool", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "pagetool", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
         printed.contains(r#""files": "pagetool""#),
@@ -1978,7 +2091,7 @@ fn add_refuses_to_put_a_url_program_over_a_github_entry() {
     );
     let err = stderr(&vendor_with_registry(
         dir.path(),
-        &["add", "urltool", "--dry-run"],
+        &["add", "urltool", "--dry-run", "--offline"],
     ));
     assert!(
         err.contains("'urltool' already vendors https://github.com/a/urltool"),
@@ -2111,7 +2224,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let before = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
 
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2122,7 +2235,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
     );
     assert!(printed.contains("{release}/fd-v{version}-"), "{printed}");
     assert!(printed.contains("{version}"), "{printed}");
-    assert!(printed.contains("would be added as"), "{printed}");
+    assert!(printed.contains("would be added to "), "{printed}");
     assert!(
         printed.contains("nothing was downloaded or written"),
         "{printed}"
@@ -2139,7 +2252,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
 #[test]
 fn a_dry_run_resolves_an_alias_to_its_canonical_name() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fdfind", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fdfind", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     // Keyed `fd`, the canonical name, not the alias that was typed.
     assert!(stdout(&out).contains("\"fd\": {"), "{}", stdout(&out));
@@ -2152,7 +2265,7 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "--dry-run"],
+        &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert_ne!(code(&out), 0);
     assert!(!dir.path().join("vendor").exists());
@@ -2161,7 +2274,7 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
 #[test]
 fn a_near_miss_suggests_the_registry_name() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "ripgreb", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "ripgreb", "--dry-run", "--offline"]);
     assert!(
         stdout(&out).contains("'ripgreb' is not in the program registry - did you mean ripgrep?"),
         "{}",
@@ -2176,7 +2289,7 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "--dry-run"],
+        &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert!(!stdout(&out).contains("did you mean"), "{}", stdout(&out));
 }
@@ -2188,7 +2301,7 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
 #[test]
 fn a_dry_run_reports_every_source_it_was_given() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2196,7 +2309,7 @@ fn a_dry_run_reports_every_source_it_was_given() {
     assert!(printed.contains("\"fd\": {"), "{printed}");
     // Reported in the order they were named, one entry at a time.
     assert!(
-        printed.find("ripgrep would be added as") < printed.find("fd would be added as"),
+        printed.find("ripgrep would be added to ") < printed.find("fd would be added to "),
         "{printed}"
     );
 }
@@ -2208,11 +2321,17 @@ fn a_source_that_fails_stops_the_ones_after_it() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(
         dir.path(),
-        &["add", "definitely-not-a-program", "fd", "--dry-run"],
+        &[
+            "add",
+            "definitely-not-a-program",
+            "fd",
+            "--dry-run",
+            "--offline",
+        ],
     );
     assert_ne!(code(&out), 0);
     assert!(
-        !stdout(&out).contains("fd would be added as"),
+        !stdout(&out).contains("fd would be added to "),
         "the second source ran anyway: {}",
         stdout(&out)
     );
@@ -2221,7 +2340,7 @@ fn a_source_that_fails_stops_the_ones_after_it() {
 #[test]
 fn a_version_after_an_at_sign_pins_the_entry() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd@v10.0.0", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "fd@v10.0.0", "--dry-run", "--offline"]);
     let printed = stdout(&out);
 
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
@@ -2262,7 +2381,10 @@ fn options_that_describe_one_entry_are_rejected_for_several_sources() {
 fn one_source_still_takes_those_options() {
     // The rejection above is about ambiguity, not about the options themselves.
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "fd", "-n", "Mine", "--dry-run"]);
+    let out = vendor_with_registry(
+        dir.path(),
+        &["add", "fd", "-n", "Mine", "--dry-run", "--offline"],
+    );
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(stdout(&out).contains("\"Mine\": {"), "{}", stdout(&out));
 }
@@ -2287,7 +2409,7 @@ fn a_lone_version_shaped_source_is_left_to_the_search() {
     // Nothing in front of it to attach it to, so there is no `source@version` to suggest - and
     // a repository really could be named this.
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = vendor_with_registry(dir.path(), &["add", "v1.0.0", "--dry-run"]);
+    let out = vendor_with_registry(dir.path(), &["add", "v1.0.0", "--dry-run", "--offline"]);
     assert_ne!(code(&out), 0);
     assert!(
         !stderr(&out).contains("looks like a version"),
@@ -2396,6 +2518,72 @@ fn uninstall_keep_drops_the_entries_and_leaves_the_files() {
         std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
         "{\n  \"vendorDependencies\": {}\n}\n"
     );
+}
+
+#[test]
+fn uninstall_dry_run_lists_the_files_and_changes_nothing() {
+    let dir = up_to_date_project();
+    let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+    let folder = dir.path().join("vendor/Coloris");
+    let files: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "vendor-lock.json")
+        .collect();
+
+    let out = vendor(dir.path(), &["uninstall", "Coloris", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.starts_with("Coloris"), "{printed}");
+    assert!(printed.contains("deletes"), "{printed}");
+    for name in &files {
+        assert!(printed.contains(name.as_str()), "{name}: {printed}");
+    }
+    assert!(printed.contains("vendor.json\n"), "{printed}");
+    assert!(printed.contains("vendor-lock.json\n"), "{printed}");
+    assert!(
+        printed.contains(&format!("vendor{}Coloris\n", std::path::MAIN_SEPARATOR)),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("nothing was deleted or written"),
+        "{printed}"
+    );
+
+    let out = vendor(dir.path(), &["rm", "Coloris", "--keep", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(!printed.contains("deletes"), "{printed}");
+    assert!(printed.contains("its files, and any program"), "{printed}");
+
+    for name in &files {
+        assert!(folder.join(name).exists(), "{name}");
+    }
+    assert!(folder.join("vendor-lock.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn uninstall_leaves_the_destination_of_a_pattern_alone() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"url":"https://x.io","version":"1","files":[{"{url}/t.zip":{"t/*.txt":"./","t/doc/":"doc/","t/a":"a"}}]}}}"#,
+    );
+    let folder = dir.path().join("vendor/tool");
+    std::fs::create_dir_all(folder.join("doc")).unwrap();
+    std::fs::write(folder.join("a"), "").unwrap();
+
+    let out = vendor(dir.path(), &["uninstall", "tool", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("deletes    \u{1b}[0ma\n"), "{printed}");
+    assert!(!printed.contains("doc"), "{printed}");
+
+    let out = vendor(dir.path(), &["uninstall", "tool"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(!folder.join("a").exists());
 }
 
 #[test]

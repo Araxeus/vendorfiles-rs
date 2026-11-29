@@ -173,9 +173,18 @@ pub fn check_for(name: &str, bin: &[String], outputs: &[String], os: Os) -> Resu
             a.eq_ignore_ascii_case(b)
         }
     };
+    // A folder destination keeps its trailing `/`, so it reads as a folder below.
     let outputs: Vec<String> = outputs
         .iter()
-        .filter_map(|output| normalized(output).ok())
+        .filter_map(|output| {
+            let folder = output.trim_end_matches(['/', '\\']);
+            let path = normalized(folder).ok()?;
+            Some(if folder.len() < output.len() {
+                format!("{path}/")
+            } else {
+                path
+            })
+        })
         .collect();
     let mut taken: Vec<String> = Vec::new();
     for entry in bin {
@@ -489,6 +498,10 @@ mod tests {
         )
         .expect_err("a folder holds that name");
         assert!(error.to_string().contains("a folder"), "{error}");
+        // A pattern's destination is a folder, not a file.
+        let error = check_for("x", &bin(&["t/tool"]), &["tool/".to_owned()], Os::Other)
+            .expect_err("a folder destination holds that name");
+        assert!(error.to_string().contains("a folder's name"), "{error}");
 
         let error = check_for("x", &bin(&["a/tool", "b/tool"]), &[], Os::Other).expect_err("twice");
         assert!(error.to_string().contains("twice"), "{error}");

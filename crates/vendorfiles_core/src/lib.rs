@@ -50,7 +50,7 @@ pub use github::{GitHubClient, auth};
 pub use model::{
     Dependency, FileEntry, FileTarget, RawDependency, Repository, Source, VendorConfig,
 };
-pub use ops::{InstallOptions, Session, SyncOptions};
+pub use ops::{InstallOptions, InstallPlan, PlannedDownload, Session, SyncOptions, UninstallPlan};
 
 /// The version reported by `vendor --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -295,6 +295,11 @@ pub enum VendorError {
     InstallerNeedsOneFile { name: String, count: usize },
 
     #[error(
+        "vendorDependencies.{name} runs an installer, so its files must name the one file to run, not the folder or pattern '{key}'"
+    )]
+    InstallerSelects { name: String, key: String },
+
+    #[error(
         "{name} runs an installer, and {path} is not your global config, so vendor will not run it. Pass --allow-installers to run it anyway"
     )]
     InstallersNotAllowed { name: String, path: String },
