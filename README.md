@@ -1441,8 +1441,11 @@ json = 'STABLE/0/windows/0/sha256'
 - `regex` takes the group named `value`, its first group, or the whole match. When it matches
   more than once, the match with the highest numbers wins, so `gimp-3.2.8-setup-2.exe` beats
   `gimp-3.2.8-setup-1.exe`.
-- A value is one line with no spaces and no `..` folder, so a page can't steer a file outside its
-  folder.
+- Values fill URLs only, never the names files are saved under. A value nothing uses is dropped,
+  and one that a URL uses but the page lacks fails the lookup by name.
+- A value is one line with no spaces and no `..` folder.
+- Ranking compares every run of digits in order, so pin everything but the part that changes,
+  like `gimp-3\.2\.8-setup(-\d+)?\.exe`, rather than matching any `.exe`.
 - A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
   match is deleted and the install fails.
 - The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value

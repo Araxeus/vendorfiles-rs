@@ -425,7 +425,7 @@ struct LatestFields {
 }
 
 /// Placeholders vendor fills itself, which a found value may not take the name of.
-const RESERVED_VALUE_NAMES: [&str; 13] = [
+const RESERVED_VALUE_NAMES: [&str; 9] = [
     "version",
     "value",
     "tag",
@@ -435,10 +435,6 @@ const RESERVED_VALUE_NAMES: [&str; 13] = [
     "target",
     "ext",
     "exe",
-    "path",
-    "filename",
-    "stem",
-    "parent",
 ];
 
 impl Latest {
@@ -568,6 +564,26 @@ impl<'de> Deserialize<'de> for Latest {
     reason = "`{url}` is a config placeholder"
 )]
 fn validate_find(name: &str, latest: &Latest, version_url: Option<&str>) -> Result<()> {
+    // A named group fills a placeholder too, so it may not take one vendor fills.
+    if let Some(group) = latest
+        .regex
+        .as_deref()
+        .and_then(|regex| fancy_regex::Regex::new(regex).ok())
+        .and_then(|regex| {
+            regex
+                .capture_names()
+                .flatten()
+                .find(|group| {
+                    !matches!(*group, "version" | "value") && RESERVED_VALUE_NAMES.contains(group)
+                })
+                .map(str::to_owned)
+        })
+    {
+        return Err(VendorError::InvalidVersionRegexGroup {
+            name: name.to_owned(),
+            group,
+        });
+    }
     for (key, lookup) in &latest.find {
         let refuse = |reason: &str| {
             Err(VendorError::InvalidFindKey {
@@ -1153,7 +1169,13 @@ impl RawDependency {
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| url.clone());
-            let source = self.latest.clone().unwrap_or_default().source(url.clone());
+            let mut source = self.latest.clone().unwrap_or_default().source(url.clone());
+            let inputs = self
+                .url_files(self.files.clone().unwrap_or_default())
+                .iter()
+                .flat_map(|entry| entry_inputs(entry).map(str::to_owned).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            source.wanted = Some(source.wanted_values(&inputs));
             (Source::Url(Box::new(source)), url.clone(), host)
         } else {
             let repository = self
@@ -1672,6 +1694,27 @@ mod tests {
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
             "config key 'vendorDependencies.Foo.install' must be 'installer', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+        );
+    }
+
+    #[test]
+    fn a_named_group_no_url_uses_needs_no_values() {
+        // A config written before values existed may name its version group.
+        let entry = dep(
+            r#"{"url":"https://x.io/v{version}","latest":{"url":"https://x.io/v","regex":"v(?<ver>[0-9.]+)"},"files":[{"{url}":"a"}]}"#,
+        );
+        entry.validate("Foo").unwrap();
+        let super::Source::Url(source) = entry.resolve("Foo").unwrap().source else {
+            panic!("a url dependency");
+        };
+        assert_eq!(source.wanted.as_deref(), Some(&[][..]));
+        assert!(!source.finds_values());
+
+        assert_eq!(
+            err(
+                r#"{"url":"https://x.io/{tag}","latest":{"url":"https://x.io/v","regex":"(?<tag>v1)"},"files":[{"{url}":"a"}]}"#
+            ),
+            "config key 'vendorDependencies.Foo.latest.regex' names a group 'tag', which is a placeholder vendor fills itself"
         );
     }
 

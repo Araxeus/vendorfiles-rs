@@ -58,7 +58,12 @@ pub struct UrlSource {
     /// The values found for the version being installed. They fill placeholders of the same
     /// names in the URLs this source downloads.
     pub values: IndexMap<String, String>,
+    /// The values the dependency uses, or `None` to keep every one found.
+    pub wanted: Option<Vec<String>>,
 }
+
+/// The digest names a found value can take, strongest first.
+const CHECKSUM_NAMES: [&str; 3] = ["sha512", "sha256", "sha3_256"];
 
 /// One `latest.find` entry: where a value comes from, and how to read it.
 ///
@@ -140,33 +145,77 @@ pub struct Found {
 }
 
 impl UrlSource {
-    /// Whether installing needs found values, because the lookup produces some.
+    /// The names a lookup can give: the named groups of the regex, then the `find` keys.
+    fn value_names(&self) -> Vec<String> {
+        let groups = self
+            .version_regex
+            .as_deref()
+            .and_then(|re| fancy_regex::Regex::new(re).ok())
+            .map(|re| {
+                re.capture_names()
+                    .flatten()
+                    .filter(|name| !matches!(*name, "version" | "value"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        groups
+            .into_iter()
+            .chain(self.find.keys().cloned())
+            .collect()
+    }
+
+    /// The value names a dependency uses: each one a placeholder in `url`, in one of `inputs`
+    /// or in a `find` URL names, and each checksum.
+    #[must_use]
+    pub fn wanted_values(&self, inputs: &[String]) -> Vec<String> {
+        let texts: Vec<&str> = std::iter::once(self.url.as_str())
+            .chain(inputs.iter().map(String::as_str))
+            .chain(
+                self.find
+                    .values()
+                    .filter_map(|lookup| lookup.url.as_deref()),
+            )
+            .collect();
+        self.value_names()
+            .into_iter()
+            .filter(|name| {
+                let placeholder = format!("{{{name}}}");
+                CHECKSUM_NAMES.contains(&name.as_str())
+                    || texts.iter().any(|text| text.contains(&placeholder))
+            })
+            .collect()
+    }
+
+    /// The value names this source keeps: the wanted ones, or every one when that is unset.
+    fn kept_values(&self) -> Vec<String> {
+        self.wanted.clone().unwrap_or_else(|| self.value_names())
+    }
+
+    /// Whether installing needs found values, because the dependency uses some.
     #[must_use]
     pub fn finds_values(&self) -> bool {
-        !self.find.is_empty()
-            || self
-                .version_regex
-                .as_deref()
-                .and_then(|re| fancy_regex::Regex::new(re).ok())
-                .is_some_and(|re| {
-                    re.capture_names()
-                        .flatten()
-                        .any(|name| !matches!(name, "version" | "value"))
-                })
+        !self.kept_values().is_empty()
+    }
+
+    /// Whether `values` holds every value this source keeps.
+    #[must_use]
+    pub fn has_values(&self, values: &IndexMap<String, String>) -> bool {
+        self.kept_values()
+            .iter()
+            .all(|name| values.contains_key(name))
     }
 
     /// The digest a found value says the `url` download must have: `sha512`, `sha256` or
     /// `sha3_256`, in that order.
     #[must_use]
     pub fn checksum(&self) -> Option<Checksum> {
-        ["sha512", "sha256", "sha3_256"]
-            .into_iter()
-            .find_map(|algorithm| {
-                self.values.get(algorithm).map(|hex| Checksum {
-                    algorithm,
-                    hex: hex.to_ascii_lowercase(),
-                })
+        CHECKSUM_NAMES.into_iter().find_map(|algorithm| {
+            self.values.get(algorithm).map(|hex| Checksum {
+                algorithm,
+                hex: hex.to_ascii_lowercase(),
             })
+        })
     }
 
     /// Whether `input` downloads the `url` itself, the file a published checksum is for.
@@ -349,7 +398,8 @@ async fn look_up(
     Ok(Some(Found { version, values }))
 }
 
-/// Runs every `find` lookup in order, adding each value to `values`.
+/// Runs the `find` lookups this source keeps, in order, adding each value to `values`. Then
+/// drops what it doesn't keep, and refuses a kept value that nothing found.
 async fn find_all(
     http: &reqwest::Client,
     source: &UrlSource,
@@ -358,17 +408,33 @@ async fn find_all(
     values: &mut IndexMap<String, String>,
     page: Option<&str>,
 ) -> Result<()> {
-    for (name, lookup) in &source.find {
+    let kept = source.kept_values();
+    for (name, lookup) in source.find.iter().filter(|(name, _)| kept.contains(name)) {
+        let at = || lookup.url.clone().unwrap_or_else(|| version_url.to_owned());
         let value = find(http, source, (name, lookup), version, values, page)
             .await
             .map_err(|error| match error {
                 VendorError::RequestFailed { status: 404, .. } => VendorError::NoValueAt {
                     name: name.clone(),
-                    url: lookup.url.clone().unwrap_or_else(|| version_url.to_owned()),
+                    url: at(),
+                },
+                error @ VendorError::RequestFailed { .. } => VendorError::LookupFailed {
+                    name: name.clone(),
+                    url: at(),
+                    source: Box::new(error),
                 },
                 other => other,
             })?;
         values.insert(name.clone(), value);
+    }
+    // A value nothing uses is dropped, and one that is used but was not found is an error, so a
+    // URL never keeps a bare `{name}`.
+    values.retain(|name, _| kept.contains(name));
+    if let Some(name) = kept.iter().find(|name| !values.contains_key(*name)) {
+        return Err(VendorError::NoValueAt {
+            name: name.clone(),
+            url: version_url.to_owned(),
+        });
     }
     Ok(())
 }
@@ -1044,6 +1110,51 @@ mod tests {
             found.values["path"],
             "2026/sqlite-tools-win-x64-3540100.zip"
         );
+    }
+
+    #[tokio::test]
+    async fn a_used_value_that_was_not_found_is_an_error() {
+        // The optional group takes no part in the match, so `file` has no value.
+        let base = serve(vec![route("/v", 200, "", b"v1.2.3")]);
+        let source = UrlSource {
+            url: "https://x.io/{file}".into(),
+            version_url: Some(format!("{base}/v")),
+            version_regex: Some(r"v(?<version>[\d.]+)(?<file>-x)?".into()),
+            wanted: Some(vec!["file".to_owned()]),
+            ..UrlSource::default()
+        };
+        let error = latest(&client().unwrap(), &source).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("found no value for 'file' at {base}/v")
+        );
+    }
+
+    #[test]
+    fn only_values_a_url_uses_are_wanted() {
+        let source = UrlSource {
+            url: "https://x.io/{path}".into(),
+            version_regex: Some(r"(?<version>[\d.]+)-(?<path>\w+)-(?<ver>\d+)".into()),
+            find: [
+                ("sha256".to_owned(), Lookup::default()),
+                ("unused".to_owned(), Lookup::default()),
+                ("dir".to_owned(), Lookup::default()),
+            ]
+            .into_iter()
+            .collect(),
+            ..UrlSource::default()
+        };
+        assert_eq!(
+            source.wanted_values(&["{url}/{dir}/a.zip".to_owned()]),
+            ["path", "sha256", "dir"]
+        );
+        let unused = UrlSource {
+            url: "https://x.io/a".into(),
+            version_regex: Some(r"v(?<ver>[\d.]+)".into()),
+            wanted: Some(Vec::new()),
+            ..UrlSource::default()
+        };
+        assert!(!unused.finds_values());
     }
 
     #[tokio::test]

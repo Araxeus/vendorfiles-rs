@@ -317,7 +317,7 @@ pub enum VendorError {
 
     /// The values a `url` dependency's URLs need are known for another version only.
     #[error(
-        "{name} needs the values 'latest' finds with {version}, but the page now shows '{latest}'. Run 'vendor update {name}'"
+        "{name} {version} needs values its 'latest' page shows only for the version it lists now, '{latest}'. Run 'vendor update {name}' to move to it"
     )]
     ValuesNotFound {
         name: String,
@@ -332,6 +332,20 @@ pub enum VendorError {
         algorithm: &'static str,
         expected: String,
         actual: String,
+    },
+
+    /// A `latest.regex` group named after a placeholder vendor fills itself.
+    #[error(
+        "config key 'vendorDependencies.{name}.latest.regex' names a group '{group}', which is a placeholder vendor fills itself"
+    )]
+    InvalidVersionRegexGroup { name: String, group: String },
+
+    /// A `latest.find` lookup whose request failed with something other than a 404.
+    #[error("looking up '{name}' at {url} failed: {source}")]
+    LookupFailed {
+        name: String,
+        url: String,
+        source: Box<Self>,
     },
 
     /// A `latest.find` lookup answered, but nothing in the answer reads as its value.
