@@ -32,6 +32,17 @@ pub struct PlannedDownload {
     pub selection: bool,
 }
 
+/// Whether an install runs an installer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlannedInstaller {
+    /// It keeps files in its folder instead.
+    None,
+    /// It runs one.
+    Runs,
+    /// It would, but the config is not the user's own.
+    Refused,
+}
+
 /// What installing a dependency would do.
 #[derive(Debug, Clone)]
 pub struct InstallPlan {
@@ -47,16 +58,16 @@ pub struct InstallPlan {
     pub folder: PathBuf,
     /// Whether it is already installed at this version, so nothing would change.
     pub up_to_date: bool,
-    /// Whether it runs an installer instead of keeping files.
-    pub installer: bool,
-    /// Whether that installer would be refused, because the config is not the user's own.
-    pub installer_refused: bool,
+    /// Whether its config entry would change, like a new version written into it.
+    pub config_change: bool,
+    /// Whether it runs an installer instead of keeping files, and whether it may.
+    pub installer: PlannedInstaller,
     /// Empty when it is up to date, since nothing would be fetched.
     pub downloads: Vec<PlannedDownload>,
     /// Commands it would expose at the top of the folder.
     pub links: Vec<String>,
-    /// Start menu shortcuts it would write.
-    pub shortcuts: Vec<String>,
+    /// Where it would write menu shortcuts.
+    pub shortcuts: Vec<PathBuf>,
     /// Files the last install left that this one would delete without writing again.
     pub removed: Vec<PathBuf>,
 }
@@ -102,8 +113,9 @@ impl Session {
             .workspace
             .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
+        let config_change = self.entry_change(&dependency, &version).any();
         let up_to_date = !options.force
-            && !self.entry_change(&dependency, &version).any()
+            && !config_change
             && !self
                 .needs_update(&dependency, &lockfile_path, &folder, &version)
                 .await;
@@ -172,14 +184,17 @@ impl Session {
             version,
             folder,
             up_to_date,
-            installer,
-            installer_refused: installer && !self.allow_installers,
+            config_change,
+            installer: match (installer, self.allow_installers) {
+                (false, _) => PlannedInstaller::None,
+                (true, true) => PlannedInstaller::Runs,
+                (true, false) => PlannedInstaller::Refused,
+            },
             downloads,
             links,
-            shortcuts: dependency
-                .shortcuts
+            shortcuts: crate::shortcuts::names(&dependency.name, &dependency.shortcuts)
                 .iter()
-                .map(|shortcut| shortcut.name.clone())
+                .filter_map(|name| crate::shortcuts::location(name))
                 .collect(),
             removed,
         })

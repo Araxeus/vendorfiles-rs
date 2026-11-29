@@ -1715,7 +1715,7 @@ fn add_vendor_writes_its_aliases() {
     let out = vendor(dir.path(), &["add", "vendor", "--dry-run", "--offline"]);
     let printed = stdout(&out);
     assert!(
-        printed.contains("vendorfiles-rs would be added as"),
+        printed.contains("vendorfiles-rs would be added to "),
         "{printed}{}",
         stderr(&out)
     );
@@ -1973,7 +1973,7 @@ fn add_by_alias_reuses_the_entry_it_names() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
     assert!(
-        printed.contains("ripgrep 14.0.0 would be added as"),
+        printed.contains("ripgrep 14.0.0 would be added to "),
         "{printed}"
     );
     assert!(!printed.contains("\"rg\": {"), "{printed}");
@@ -1991,7 +1991,7 @@ fn add_by_alias_means_the_entry_the_alias_names() {
     let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("vendorfiles-rs v1.0.0 would be added as"),
+        stdout(&out).contains("vendorfiles-rs v1.0.0 would be added to "),
         "{}",
         stdout(&out)
     );
@@ -2235,7 +2235,7 @@ fn a_dry_run_reports_the_registry_entry_and_writes_nothing() {
     );
     assert!(printed.contains("{release}/fd-v{version}-"), "{printed}");
     assert!(printed.contains("{version}"), "{printed}");
-    assert!(printed.contains("would be added as"), "{printed}");
+    assert!(printed.contains("would be added to "), "{printed}");
     assert!(
         printed.contains("nothing was downloaded or written"),
         "{printed}"
@@ -2309,7 +2309,7 @@ fn a_dry_run_reports_every_source_it_was_given() {
     assert!(printed.contains("\"fd\": {"), "{printed}");
     // Reported in the order they were named, one entry at a time.
     assert!(
-        printed.find("ripgrep would be added as") < printed.find("fd would be added as"),
+        printed.find("ripgrep would be added to ") < printed.find("fd would be added to "),
         "{printed}"
     );
 }
@@ -2331,7 +2331,7 @@ fn a_source_that_fails_stops_the_ones_after_it() {
     );
     assert_ne!(code(&out), 0);
     assert!(
-        !stdout(&out).contains("fd would be added as"),
+        !stdout(&out).contains("fd would be added to "),
         "the second source ran anyway: {}",
         stdout(&out)
     );
@@ -2539,8 +2539,10 @@ fn uninstall_dry_run_lists_the_files_and_changes_nothing() {
     for name in &files {
         assert!(printed.contains(name.as_str()), "{name}: {printed}");
     }
+    assert!(printed.contains("vendor.json\n"), "{printed}");
+    assert!(printed.contains("vendor-lock.json\n"), "{printed}");
     assert!(
-        printed.contains("drops the entry and its lock\n"),
+        printed.contains(&format!("vendor{}Coloris\n", std::path::MAIN_SEPARATOR)),
         "{printed}"
     );
     assert!(
@@ -2552,10 +2554,7 @@ fn uninstall_dry_run_lists_the_files_and_changes_nothing() {
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
     assert!(!printed.contains("deletes"), "{printed}");
-    assert!(
-        printed.contains("keeps every file and program"),
-        "{printed}"
-    );
+    assert!(printed.contains("its files, and any program"), "{printed}");
 
     for name in &files {
         assert!(folder.join(name).exists(), "{name}");

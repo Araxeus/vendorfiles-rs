@@ -345,6 +345,10 @@ async fn uninstall_all(
                     .plan_install(entry.resolve(&name)?, &InstallOptions::default(), true)
                     .await?;
                 report::print_variant_removal(&plan);
+                report::print_config_note(
+                    std::slice::from_ref(&plan),
+                    &session.workspace.file.display_path(),
+                );
             }
             Removal::Variant { name, entry, value } => {
                 // The files changed, so the install clears the old ones, unloading any fonts,
@@ -441,6 +445,7 @@ async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> 
         return Ok(());
     }
     report::print_all(&plans);
+    report::print_config_note(&plans, &session.workspace.file.display_path());
     report::print_offline_update_note(offline && options.should_update);
     report::print_nothing_written();
     Ok(())
@@ -459,6 +464,7 @@ async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> R
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
     }
     report::print_all(&plans);
+    report::print_config_note(&plans, &session.workspace.file.display_path());
     report::print_offline_update_note(offline);
     report::print_nothing_written();
     Ok(())

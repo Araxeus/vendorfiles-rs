@@ -146,10 +146,16 @@ pub struct UninstallPlan {
     pub deletes: Vec<PathBuf>,
     /// The program an uninstaller would remove, by the name it was installed under.
     pub program: Option<String>,
+    /// Where the system records that program: its Apps & Features key, or its package name.
+    pub registered: Option<String>,
     /// A Linux package this workspace has no ownership record for, which stays installed.
     pub unowned_package: Option<String>,
-    /// Start menu shortcuts that would go.
-    pub shortcuts: Vec<String>,
+    /// Menu shortcuts that would go.
+    pub shortcuts: Vec<PathBuf>,
+    /// The config file the entry leaves.
+    pub config: PathBuf,
+    /// The lockfile the entry leaves, when it has one.
+    pub lockfile: Option<PathBuf>,
     /// Whether fonts would be unregistered.
     pub fonts: bool,
 }
@@ -180,10 +186,20 @@ impl Session {
             keep,
             deletes: Vec::new(),
             program: None,
+            registered: None,
             unowned_package: None,
             shortcuts: Vec::new(),
+            config: self.workspace.file.settings.path.clone(),
+            lockfile: None,
             fonts: false,
         };
+        let locked = read_lockfile(&lockfile_path)
+            .await
+            .ok()
+            .and_then(|mut lockfile| lockfile.shift_remove(name));
+        if locked.is_some() {
+            plan.lockfile = Some(lockfile_path);
+        }
         if keep {
             return Ok(plan);
         }
@@ -203,12 +219,16 @@ impl Session {
                 plan.unowned_package = Some(shown);
             } else {
                 plan.program = Some(shown);
+                plan.registered = installed.uninstall_key.or(installed.package);
             }
         }
-        if let Ok(lockfile) = read_lockfile(&lockfile_path).await
-            && let Some(locked) = lockfile.get(name)
-        {
-            plan.shortcuts.clone_from(&locked.shortcuts);
+        if let Some(locked) = locked {
+            plan.shortcuts = locked
+                .shortcuts
+                .iter()
+                .filter_map(|name| crate::shortcuts::location(name))
+                .filter(|path| path.exists())
+                .collect();
         }
         plan.fonts = dependency.installs_fonts();
         // Only files are deleted. A folder goes once it is empty.

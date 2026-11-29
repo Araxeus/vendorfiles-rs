@@ -767,9 +767,10 @@ async fn report_plan(
     );
     let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(wrapper))?;
 
+    let config = session.workspace.file.display_path();
     match &version {
-        Some(version) => ui::info(format!("{name} {version} would be added as:")),
-        None => ui::info(format!("{name} would be added as:")),
+        Some(version) => ui::info(format!("{name} {version} would be added to {config} as:")),
+        None => ui::info(format!("{name} would be added to {config} as:")),
     }
     vendorfiles_core::progress::print_out(&rendered);
     super::report::print_details(&plan);

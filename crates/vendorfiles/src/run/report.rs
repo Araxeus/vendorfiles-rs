@@ -1,7 +1,9 @@
 //! How `--dry-run` shows an install plan: a labelled block per dependency, under one heading.
 
 use std::fmt::Write;
+use std::path::{Path, PathBuf};
 
+use vendorfiles_core::ops::PlannedInstaller;
 use vendorfiles_core::progress::print_out;
 use vendorfiles_core::progress::view::human;
 use vendorfiles_core::ui;
@@ -40,6 +42,15 @@ pub(super) fn print_offline_update_note(offline: bool) {
     }
 }
 
+/// Names the config file when a plan would change an entry in it.
+pub(super) fn print_config_note(plans: &[InstallPlan], config: &str) {
+    if plans.iter().any(|plan| plan.config_change) {
+        print_out(&ui::dim(&format!(
+            "the changed entries would be saved in {config}"
+        )));
+    }
+}
+
 /// Ends every dry run.
 pub(super) fn print_nothing_written() {
     print_out(&ui::dim("nothing was downloaded or written"));
@@ -57,12 +68,23 @@ pub(super) fn print_uninstall(plan: &UninstallPlan) {
         Some(version) => print_out(&format!("{} {version}", plan.name)),
         None => print_out(&plan.name),
     }
+    if plan.keep {
+        line(&mut out, "keeps", "its files, and any program it installed");
+    }
+    if !plan.deletes.is_empty() {
+        line(&mut out, "folder", &plan.folder.display().to_string());
+        paths(&mut out, "deletes", &plan.deletes, &plan.folder);
+    }
+    paths(&mut out, "shortcuts", &plan.shortcuts, &plan.folder);
     if let Some(program) = &plan.program {
         line(
             &mut out,
             "program",
             &format!("{program}, removed by its uninstaller"),
         );
+        if let Some(registered) = &plan.registered {
+            line(&mut out, "", registered);
+        }
     }
     if let Some(package) = &plan.unowned_package {
         line(
@@ -73,29 +95,14 @@ pub(super) fn print_uninstall(plan: &UninstallPlan) {
             ),
         );
     }
-    for (index, path) in plan.deletes.iter().enumerate() {
-        let shown = path.strip_prefix(&plan.folder).unwrap_or(path);
-        line(
-            &mut out,
-            if index == 0 { "deletes" } else { "" },
-            &shown.display().to_string(),
-        );
-    }
-    if !plan.shortcuts.is_empty() {
-        line(&mut out, "shortcuts", &plan.shortcuts.join(", "));
-    }
     if plan.fonts {
         line(&mut out, "fonts", "unregistered");
     }
-    line(
-        &mut out,
-        "config",
-        if plan.keep {
-            "drops the entry and its lock, and keeps every file and program"
-        } else {
-            "drops the entry and its lock"
-        },
-    );
+    let from = |path: &Path| format!("drops the entry from {}", path.display());
+    line(&mut out, "config", &from(&plan.config));
+    if let Some(lockfile) = &plan.lockfile {
+        line(&mut out, "lockfile", &from(lockfile));
+    }
     print_out(out.trim_end());
 }
 
@@ -158,13 +165,13 @@ fn details(plan: &InstallPlan) -> String {
         line(&mut out, "total", &total);
     }
 
-    if plan.installer_refused {
+    if plan.installer == PlannedInstaller::Refused {
         line(
             &mut out,
             "installer",
             "would not run, since this config is not your own. --allow-installers runs it",
         );
-    } else if plan.installer {
+    } else if plan.installer == PlannedInstaller::Runs {
         line(
             &mut out,
             "installer",
@@ -176,18 +183,21 @@ fn details(plan: &InstallPlan) -> String {
     if !plan.links.is_empty() {
         line(&mut out, "commands", &plan.links.join(", "));
     }
-    if !plan.shortcuts.is_empty() {
-        line(&mut out, "shortcuts", &plan.shortcuts.join(", "));
-    }
-    for (index, path) in plan.removed.iter().enumerate() {
-        let shown = path.strip_prefix(&plan.folder).unwrap_or(path);
+    paths(&mut out, "shortcuts", &plan.shortcuts, &plan.folder);
+    paths(&mut out, "deletes", &plan.removed, &plan.folder);
+    out.trim_end().to_owned()
+}
+
+/// One path a line under `label`, relative to `folder` when inside it.
+fn paths(out: &mut String, label: &str, paths: &[PathBuf], folder: &Path) {
+    for (index, path) in paths.iter().enumerate() {
+        let shown = path.strip_prefix(folder).unwrap_or(path);
         line(
-            &mut out,
-            if index == 0 { "deletes" } else { "" },
+            out,
+            if index == 0 { label } else { "" },
             &shown.display().to_string(),
         );
     }
-    out.trim_end().to_owned()
 }
 
 /// One labelled line. An empty label continues the line above.
