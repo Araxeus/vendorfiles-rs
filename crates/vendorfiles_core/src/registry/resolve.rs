@@ -61,6 +61,8 @@ pub struct Entry {
     pub hash_version_file: Option<bool>,
     /// How to run the download as an installer, for a program that ships one.
     pub install: Option<InstallKey>,
+    /// Menu shortcuts, as the config's `shortcut` takes them.
+    pub shortcut: Option<serde_json::Value>,
     /// The installed files to expose as commands, relative to the dependency folder.
     pub bin: Vec<String>,
     /// Where the files land, for a program that works in one place only.
@@ -279,6 +281,7 @@ fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
         release_regex: program.release_regex.clone(),
         hash_version_file: program.hash_version_file,
         install: program.install.clone(),
+        shortcut: program.shortcut.clone(),
         bin: Vec::new(),
         vendor_folder: program.vendor_folder.clone(),
     }

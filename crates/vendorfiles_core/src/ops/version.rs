@@ -242,6 +242,17 @@ impl Session {
             return true;
         };
         let links = dependency.links();
+        // A shortcut is added, dropped or renamed, or one was deleted.
+        if dependency.installer.is_none()
+            && (crate::shortcuts::paths(&dependency.name, &dependency.shortcuts)
+                != locked.shortcuts
+                || locked
+                    .shortcuts
+                    .iter()
+                    .any(|path| !Path::new(path).exists()))
+        {
+            return true;
+        }
         files != locked.files
             || flat_files(&files)
                 .iter()

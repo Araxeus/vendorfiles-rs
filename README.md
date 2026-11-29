@@ -360,6 +360,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
 | `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)), and `font` installs fonts ([details](#fonts)) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
+| `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
 | `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
 
@@ -1649,6 +1650,20 @@ regex = '^go(\d+\.\d+\.\d+)'
 
 [Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
 you and keep the folder in `libexec/<name>/`.
+
+#### Menu shortcuts
+
+`shortcut` adds a program to your menu: a Start-menu entry on Windows, and a `.desktop` entry in
+`~/.local/share/applications` on Linux. macOS has no menu for a bare program, so it gets none.
+
+| Value | Shortcuts |
+| --- | --- |
+| `true` | One per `bin` command |
+| `"app/App.exe"` or a list of paths | One per file, named after it |
+| `{ "My App": "app/App.exe" }` | One per name |
+
+Paths are inside the dependency folder. The lockfile records each shortcut, so `vendor update` and
+`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write.
 
 ### Installers
 

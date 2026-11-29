@@ -60,6 +60,9 @@ pub struct VendorLock {
     /// The values `latest` found with this version. A `url` dependency's URLs use them.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub values: IndexMap<String, String>,
+    /// The menu shortcuts written, as paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts: Vec<String>,
 }
 
 /// The `savePath` to record for `folder`, given the folder holding the lockfile.
@@ -535,6 +538,7 @@ mod tests {
             save_path: None,
             pending: false,
             values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
         };
 
         let error = write_lockfile("a", entry, &path).await.unwrap_err();
@@ -561,6 +565,7 @@ mod tests {
             save_path: None,
             pending: false,
             values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
         };
 
         mark_pending("a", &path, LockFiles::new()).await.unwrap();
@@ -589,6 +594,7 @@ mod tests {
                 save_path: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
             },
         );
         std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
@@ -618,6 +624,7 @@ mod tests {
             save_path: None,
             pending: false,
             values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
         };
         let mut folder_lock = Lockfile::new();
         folder_lock.insert("a".to_owned(), entry("1"));
@@ -660,6 +667,7 @@ mod tests {
                 save_path: Some(".".to_owned()),
                 pending: false,
                 values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
             },
         );
         std::fs::write(&shared, to_json(&lockfile).unwrap()).unwrap();
@@ -714,6 +722,7 @@ mod tests {
                 save_path: Some(".".to_owned()),
                 pending: false,
                 values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
             },
         );
         std::fs::write(folder.join("vendor-lock.json"), to_json(&earlier).unwrap()).unwrap();
@@ -841,6 +850,7 @@ mod tests {
                 save_path: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
             },
         );
         assert_eq!(

@@ -96,6 +96,7 @@ picks the version out of a page, HTML element or JSON answer. Named groups in `r
 | `bin` | Files inside a tree to run as commands, linked at the top of the folder |
 | `install: installer` | On Windows, runs the download as a silent installer instead of keeping it |
 | `install: font` | Installs the files as fonts for the current user, with no admin |
+| `shortcut` | Start-menu or `.desktop` shortcuts: `true` for each `bin` command, or paths |
 | `default` | Values for every dependency that doesn't set them |
 | `vendorConfig.vendorFolder` | The base folder for every dependency |
 

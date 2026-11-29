@@ -125,6 +125,7 @@
           "minProperties": 1
         },
         "install": { "$ref": "#/$defs/install" },
+        "shortcut": { "$ref": "#/$defs/shortcut" },
         "bin": {
           "description": "For a program that needs its whole tree, like go or neovim: the files inside it to expose as commands, relative to the tree, like `bin/go{exe}`. The tree then lands in `libexec/<name>/`, and each command gets a link at the top of the dependency folder. Ignored on a Windows host that runs the installer.",
           "type": "array",
@@ -331,6 +332,15 @@
       "description": "Where the latest version comes from. A URL ending in `.git` gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. `{url}` expands to the `url` value, for a download that holds its own version.",
       "pattern": "^(https?://|[{]url[}])",
       "examples": ["https://filepilot.tech/download/latest", "https://codeberg.org/forgejo/forgejo.git"]
+    },
+    "shortcut": {
+      "description": "Menu shortcuts to the dependency's programs: a Start-menu entry on Windows, and a .desktop entry on Linux. `true` makes one per `bin` command, a path or a list makes one per file, named after it, and an object maps names to files. Paths are inside the dependency folder.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
+      ]
     },
     "installerType": {
       "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, or another executable that runs with exactly the given args.",

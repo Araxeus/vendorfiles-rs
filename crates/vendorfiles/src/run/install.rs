@@ -608,6 +608,9 @@ fn fill_from_source(
         if entry.install.is_none() {
             entry.install = listed_installer(listed);
         }
+        if entry.shortcut.is_none() {
+            entry.shortcut.clone_from(&listed.shortcut);
+        }
         // A program that works in one place only, like an agent skill, names its folder. It
         // outranks `default`, which can't know that, and the entry is new, so nothing else set it.
         if listed.vendor_folder.is_some() {

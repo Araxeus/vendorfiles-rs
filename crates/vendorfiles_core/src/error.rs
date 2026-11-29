@@ -229,6 +229,22 @@ pub enum VendorError {
     )]
     FontFolderMoved { name: String },
 
+    /// A `shortcut` key of the wrong shape, or a target outside the dependency folder.
+    #[error(
+        "config key 'vendorDependencies.{name}.shortcut' must be true, a path, a list of paths, or a map of names to paths, each inside the dependency folder"
+    )]
+    InvalidShortcutKey { name: String },
+
+    /// A shortcut's path that holds a file vendor didn't write.
+    #[error(
+        "vendorDependencies.{name} would write the shortcut {path}, which holds a file vendor didn't write"
+    )]
+    ShortcutTaken { name: String, path: String },
+
+    /// A shortcut the system would not take.
+    #[error("could not write the shortcut {path}: {reason}")]
+    ShortcutFailed { path: String, reason: String },
+
     /// A font that Windows would not list or load.
     #[error("could not install the font {font}: {reason}")]
     FontRegistration { font: String, reason: String },

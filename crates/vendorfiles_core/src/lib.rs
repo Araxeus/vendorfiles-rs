@@ -37,6 +37,7 @@ pub mod progress;
 pub mod registry;
 pub mod remote_zip;
 pub mod selection;
+pub mod shortcuts;
 pub mod template;
 #[cfg(test)]
 mod test_server;

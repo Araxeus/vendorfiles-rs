@@ -286,7 +286,8 @@ impl Session {
             .map_err(|error| blame(&progress, error))?;
 
         let files = lock_files(installed.is_some(), plan.as_ref(), &dependency, &version);
-        register_fonts(&dependency, &folder, &files).map_err(|error| blame(&progress, error))?;
+        let shortcuts = settle(&dependency, &folder, &files, installed.is_some())
+            .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
         let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
             save_path(
@@ -313,6 +314,7 @@ impl Session {
                 save_path,
                 pending: false,
                 values: found_values(&dependency),
+                shortcuts,
             },
             &lockfile_path,
         )
@@ -450,6 +452,7 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         vendor_folder: dependency.vendor_folder.clone(),
         release_regex: dependency.release_regex.clone(),
         locked: dependency.locked.then_some(true),
+        shortcut: dependency.shortcut.clone(),
         install: if dependency.fonts {
             Some(serde_json::Value::String("font".to_owned()))
         } else {
@@ -607,6 +610,10 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .as_ref()
         .map(Planned::kept_outputs)
         .unwrap_or_default();
+    // The old shortcuts go with the old files, and the install writes the new ones.
+    if let Some(previous) = prepared.previous.as_ref() {
+        crate::shortcuts::remove(&previous.shortcuts);
+    }
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
     // They are where the lock says, which a moved folder makes differ from the new one.
     if prepared.dependency.fonts
@@ -1150,12 +1157,21 @@ fn lock_files(
     }
 }
 
-/// Makes a font dependency's fonts usable once its files are in place.
-fn register_fonts(dependency: &Dependency, folder: &Path, files: &LockFiles) -> Result<()> {
+/// Makes a dependency's files usable once they are in place: fonts are registered, and menu
+/// shortcuts written. Returns the shortcuts' paths. An installer makes its own shortcuts.
+fn settle(
+    dependency: &Dependency,
+    folder: &Path,
+    files: &LockFiles,
+    installer: bool,
+) -> Result<Vec<String>> {
     if dependency.fonts {
         crate::fonts::register(&dependency.name, folder, &anchored(folder, files))?;
     }
-    Ok(())
+    if installer {
+        return Ok(Vec::new());
+    }
+    crate::shortcuts::write(&dependency.name, folder, &dependency.shortcuts)
 }
 
 /// The files of `files`, each anchored at `folder`.

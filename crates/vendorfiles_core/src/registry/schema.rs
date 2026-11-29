@@ -104,6 +104,9 @@ pub struct Program {
     /// Run the one downloaded file as an installer rather than keep it, on Windows hosts.
     #[serde(default)]
     pub install: Option<crate::installer::InstallKey>,
+    /// Menu shortcuts to the program, as the config's `shortcut` takes them.
+    #[serde(default)]
+    pub shortcut: Option<serde_json::Value>,
     /// For a program that needs its whole tree: the files inside it to expose as commands. The
     /// tree then lands in `libexec/<name>/` instead of the top of the dependency folder.
     #[serde(default)]
@@ -163,6 +166,8 @@ impl Program {
             Some("downloads from a url")
         } else if self.variants.is_some() {
             Some("installs variants")
+        } else if self.shortcut.is_some() {
+            Some("makes shortcuts")
         } else if self
             .install
             .as_ref()

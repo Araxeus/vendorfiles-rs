@@ -812,6 +812,10 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub alias: Option<Aliases>,
+    /// Menu shortcuts to the dependency's programs. Kept as written and checked by
+    /// [`RawDependency::shortcuts`], so a mistyped value fails rather than vanishing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<serde_json::Value>,
 }
 
 /// One string or a list of them, as a list.
@@ -868,6 +872,18 @@ impl RawDependency {
             .map_err(|_| VendorError::InvalidInstallerKey {
                 name: name.to_owned(),
             })
+    }
+
+    /// The menu shortcuts `shortcut` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`VendorError::InvalidShortcutKey`] for a value of another shape.
+    pub fn shortcuts(&self, name: &str) -> Result<Vec<crate::shortcuts::Shortcut>> {
+        self.shortcut.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |value| crate::shortcuts::parse(name, value, self.bin.as_deref().unwrap_or_default()),
+        )
     }
 
     /// Whether `install: font` installs the files as fonts.
@@ -1036,6 +1052,7 @@ impl RawDependency {
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
         self.validate_bin(name)?;
+        self.shortcuts(name)?;
         self.validate_fonts(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
@@ -1300,6 +1317,7 @@ impl RawDependency {
         };
 
         let installer = self.installer(&name)?;
+        let shortcuts = self.shortcuts(&name)?;
         Ok(Dependency {
             name,
             source,
@@ -1312,6 +1330,8 @@ impl RawDependency {
             locked: self.locked.unwrap_or(false),
             installer,
             fonts: self.installs_fonts(),
+            shortcuts,
+            shortcut: self.shortcut.clone(),
             aliases: self.alias.clone().unwrap_or_default().0,
             bin: self.bin.clone().unwrap_or_default(),
         })
@@ -1344,6 +1364,10 @@ pub struct Dependency {
     pub installer: Option<InstallerOptions>,
     /// Install the files as fonts, in the user font folder.
     pub fonts: bool,
+    /// Menu shortcuts to write once the files are in place.
+    pub shortcuts: Vec<crate::shortcuts::Shortcut>,
+    /// The `shortcut` key as written, for writing the entry back.
+    pub shortcut: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
     pub aliases: Vec<String>,
     /// Installed files to expose as commands at the top of the dependency folder.
