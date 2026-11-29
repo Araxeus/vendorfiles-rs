@@ -720,13 +720,16 @@ fn seven_zip_error(error: &sevenz_rust2::Error) -> VendorError {
 mod rar {
     use std::path::Path;
 
-    use super::{S_IFLNK, S_IFMT, Selection, enclosed};
+    use unrar::error::{Code, UnrarError};
+
+    use super::{Selection, enclosed};
     use crate::error::{Result, VendorError};
 
     /// Extracts the regular files and folders of a RAR into `dest`, or only the members
     /// `selection` asks for.
     ///
-    /// Like 7z, symlinks and names that would escape `dest` are left out.
+    /// Like 7z, symlinks and names that would escape `dest` are left out. A selective pass that
+    /// cannot finish stops early, so the full extraction runs instead.
     pub(super) fn extract(
         archive: &Path,
         dest: &Path,
@@ -737,6 +740,9 @@ mod rar {
             .map_err(error)?;
         while let Some(entry) = cursor.read_header().map_err(error)? {
             let header = entry.entry();
+            if header.is_split() {
+                return Err(split());
+            }
             let name = entry_name(&header.filename);
             let out = selection.as_deref().map_or_else(
                 || enclosed(&name).map(|relative| dest.join(relative)),
@@ -757,15 +763,39 @@ mod rar {
                 cursor = entry.skip().map_err(error)?;
                 continue;
             }
-            if is_symlink(header.file_attr) {
-                cursor = entry.skip().map_err(error)?;
-                continue;
-            }
             if let Some(parent) = out.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            // `UnRAR` writes the file, checks its CRC and carries a Unix mode across.
-            cursor = entry.extract_to(&out).map_err(error)?;
+            // `UnRAR` writes the file at `dest` and its name, which is `out`. It checks the CRC,
+            // carries a Unix mode across, and finds a file reference's source the same way.
+            cursor = match entry.extract_with_base(dest) {
+                Ok(next) => next,
+                // A RAR 5 file reference (`rar -oi`) copies an earlier entry, which a selective
+                // pass may have skipped. On Linux the `unrar` crate names the output file
+                // instead of a base folder, so `UnRAR` cannot find the source at all.
+                Err(UnrarError {
+                    code: Code::EReference,
+                    ..
+                }) => {
+                    if selection.is_some() {
+                        return Ok(());
+                    }
+                    return Err(error(
+                        "it stores a file as a reference to another (`rar -oi`), whose source                          cannot be found",
+                    ));
+                }
+                Err(other) => return Err(error(other)),
+            };
+            // A symlink entry becomes a link, or nothing where links need privileges. Neither
+            // is a file, and the attributes cannot tell in advance on every platform.
+            match std::fs::symlink_metadata(&out) {
+                Ok(written) if written.is_file() => {}
+                Ok(_) => {
+                    std::fs::remove_file(&out)?;
+                    continue;
+                }
+                Err(_) => continue,
+            }
             if let Some(wanted) = selection.as_deref_mut() {
                 wanted.claim(&out);
                 if wanted.satisfied() {
@@ -777,6 +807,9 @@ mod rar {
     }
 
     /// The file paths a RAR holds, read from its headers alone.
+    ///
+    /// On Unix a Unix-made symlink is left out. Elsewhere the headers do not say, so extraction
+    /// is what leaves it out.
     pub(super) fn names(archive: &Path) -> Result<Vec<String>> {
         let listing = unrar::Archive::new(archive)
             .open_for_listing()
@@ -784,6 +817,9 @@ mod rar {
         let mut names = Vec::new();
         for header in listing {
             let header = header.map_err(error)?;
+            if header.is_split() {
+                return Err(split());
+            }
             if header.is_file() && !is_symlink(header.file_attr) {
                 names.push(entry_name(&header.filename));
             }
@@ -793,12 +829,22 @@ mod rar {
 
     /// An entry's path with `/` separators. `UnRAR` on Windows reports `\`.
     fn entry_name(path: &Path) -> String {
-        path.to_string_lossy().replace('\\', "/")
+        let name = path.to_string_lossy();
+        if cfg!(windows) {
+            name.replace('\\', "/")
+        } else {
+            name.into_owned()
+        }
     }
 
-    /// Whether an entry's attributes are a Unix mode that marks a symlink.
+    /// Whether an entry's attributes mark a symlink. `UnRAR` reports a Unix mode only on Unix,
+    /// for an archive made on Unix.
     const fn is_symlink(attributes: u32) -> bool {
-        attributes & S_IFMT == S_IFLNK
+        cfg!(unix) && attributes & super::S_IFMT == super::S_IFLNK
+    }
+
+    fn split() -> VendorError {
+        error("multi-volume archives are not supported")
     }
 
     fn error(error: impl std::fmt::Display) -> VendorError {
@@ -1924,6 +1970,9 @@ mod tests {
         pub const RAR4: &[u8] = include_bytes!("../tests/fixtures/rar/rar4.rar");
         /// 4 KiB of random bytes, stored uncompressed as `blob.bin`.
         pub const BLOB: &[u8] = include_bytes!("../tests/fixtures/rar/blob.rar");
+        /// `pkg/a.bin`, and `pkg/b.bin` stored as a reference to it (`rar -oi`). Both hold the
+        /// same 2 KiB.
+        pub const REFERENCE: &[u8] = include_bytes!("../tests/fixtures/rar/reference.rar");
     }
 
     #[cfg(feature = "rar")]
@@ -1959,6 +2008,30 @@ mod tests {
             assert_eq!(std::fs::read(picked.join("tool/bin/tool")).unwrap(), b"hi");
             assert!(!picked.join("tool/README").exists(), "{name}");
         }
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn a_rar_file_reference_extracts_where_unrar_can_find_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ref.rar");
+        std::fs::write(&path, rar_fixtures::REFERENCE).unwrap();
+
+        let mut listed = super::members(&path).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["pkg/a.bin", "pkg/b.bin"]);
+
+        let out = dir.path().join("out");
+        let extracted = super::extract_members(&path, &out, &["pkg/b.bin".to_owned()]);
+        if cfg!(any(target_os = "linux", target_os = "netbsd")) {
+            let error = extracted.unwrap_err().to_string();
+            assert!(error.contains("`rar -oi`"), "{error}");
+            return;
+        }
+        extracted.unwrap();
+        let copy = std::fs::read(out.join("pkg/b.bin")).unwrap();
+        assert_eq!(copy.len(), 2048);
+        assert_eq!(copy, std::fs::read(out.join("pkg/a.bin")).unwrap());
     }
 
     #[cfg(feature = "rar")]
