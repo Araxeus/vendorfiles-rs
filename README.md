@@ -2039,6 +2039,11 @@ vendor update React Express
 `--pr` prints a Markdown summary of the changes, ready to use as a pull request description from a
 GitHub Action. [Locked](#locking-a-dependency) dependencies are skipped.
 
+`--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
+installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
+lockfile and installs the new versions. A program that updated itself is already at the new
+version, so that sync records it and runs no installer.
+
 `--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
 With `--offline` it can't look for newer versions, so it shows the configured ones.
 

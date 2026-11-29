@@ -201,6 +201,12 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--no-install",
+                arity: Arity::None,
+                display: "--no-install",
+            },
+            OptionSpec {
+                short: None,
                 long: "--dry-run",
                 arity: Arity::None,
                 display: "--dry-run",

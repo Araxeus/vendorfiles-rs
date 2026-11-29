@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 use crate::error::{Result, VendorError};
 use crate::model::Dependency;
 use crate::ops::install::{Prepared, clear_previous, download};
-use crate::ops::{InstallOptions, Session};
+use crate::ops::{InstallOptions, Mode, Session};
 use crate::progress;
 use crate::ui;
 
@@ -26,8 +26,8 @@ pub struct SyncOptions {
     pub should_update: bool,
     /// Reinstall everything regardless of the lockfile.
     pub force: bool,
-    /// Only report what is outdated.
-    pub show_outdated_only: bool,
+    /// What to do with each stale dependency.
+    pub mode: Mode,
 }
 
 /// A dependency queued for installation, with the decision about whether to look for a
@@ -100,7 +100,7 @@ impl Session {
         self.progress.end();
         let (bumps, stale) = outcome?;
 
-        if !options.show_outdated_only {
+        if options.mode == Mode::Install {
             self.prune_lockfiles().await?;
         }
 
@@ -126,10 +126,10 @@ impl Session {
                 .map(|plan| self.decide_version(&plan.dependency, &plan.options)),
         )
         .await;
-        self.progress.summary(if options.show_outdated_only {
-            "checking for updates"
-        } else {
+        self.progress.summary(if options.mode == Mode::Install {
             "installing"
+        } else {
+            "checking for updates"
         });
 
         let mut prepared = Vec::with_capacity(plans.len());
@@ -204,7 +204,7 @@ impl Session {
                     should_update: !dependency.locked && options.should_update,
                     force: options.force,
                     new_version: None,
-                    show_outdated_only: options.show_outdated_only,
+                    mode: options.mode,
                 },
                 dependency,
                 progress,
@@ -237,7 +237,7 @@ impl BumpCandidate {
             name: prepared.dependency.name.clone(),
             url: prepared.dependency.link().into_owned(),
             old_version: prepared.dependency.version.clone(),
-            tracked: prepared.options.should_update && !prepared.options.show_outdated_only,
+            tracked: prepared.options.should_update && prepared.options.mode != Mode::Outdated,
         }
     }
 

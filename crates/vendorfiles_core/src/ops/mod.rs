@@ -15,7 +15,7 @@ use crate::error::Result;
 use crate::github::GitHubClient;
 use crate::progress::Reporter;
 
-pub use install::InstallOptions;
+pub use install::{InstallOptions, Mode};
 pub use plan::{InstallPlan, PlannedDownload, PlannedInstaller};
 pub use sync::SyncOptions;
 pub use uninstall::UninstallPlan;

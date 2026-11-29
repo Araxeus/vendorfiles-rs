@@ -143,11 +143,13 @@ fn expected_help(name: &str) -> String {
   -h, --help  display help for command",
                 &format!(
                     "{:<23}Output pull request text for gh action (default: false)
+{:<23}Write the new versions to the config, download nothing
 {:<23}{DRY_RUN} updating does, change nothing
 {:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
                     "  --pr",
+                    "  --no-install",
                     "  --dry-run",
                     "  --offline",
                     "  --allow-installers",
@@ -159,6 +161,7 @@ fn expected_help(name: &str) -> String {
 ",
                 "    vendor update React Express
     vendor update --dry-run
+    vendor update --no-install
 ",
             )
             .replace(

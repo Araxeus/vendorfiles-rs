@@ -10,7 +10,7 @@ mod search;
 use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::progress::Reporter;
-use vendorfiles_core::{GitHubClient, InstallOptions, Session, SyncOptions, Workspace, auth};
+use vendorfiles_core::{GitHubClient, InstallOptions, Mode, Session, SyncOptions, Workspace, auth};
 
 use crate::cli::{Cli, Command, ConfigCommand};
 use completions::completions;
@@ -222,7 +222,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             let options = SyncOptions {
                 should_update: false,
                 force,
-                show_outdated_only: false,
+                mode: Mode::Install,
             };
             if dry_run {
                 report_all(session, &options, offline).await?;
@@ -233,6 +233,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
 
         Command::Update {
             names,
+            no_install,
             dry_run,
             offline,
             ..
@@ -240,7 +241,11 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             let options = SyncOptions {
                 should_update: true,
                 force: false,
-                show_outdated_only: false,
+                mode: if no_install {
+                    Mode::ConfigOnly
+                } else {
+                    Mode::Install
+                },
             };
             if dry_run && names.is_empty() {
                 report_all(session, &options, offline).await?;
@@ -251,7 +256,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             } else {
                 for name in names {
                     let name = config_name(session, name);
-                    upgrade_one(session, &name).await?;
+                    upgrade_one(session, &name, options.mode).await?;
                 }
             }
         }
@@ -261,7 +266,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 .sync(SyncOptions {
                     should_update: true,
                     force: false,
-                    show_outdated_only: true,
+                    mode: Mode::Outdated,
                 })
                 .await?;
         }
@@ -471,13 +476,14 @@ async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> R
 }
 
 /// `vendor update <name>` - re-resolve one dependency to its latest version.
-async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
+async fn upgrade_one(session: &mut Session, name: &str, mode: Mode) -> Result<()> {
     let dependency = upgradable(session, name)?;
     session
         .install(
             dependency,
             InstallOptions {
                 should_update: true,
+                mode,
                 ..InstallOptions::default()
             },
         )

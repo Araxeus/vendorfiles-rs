@@ -88,6 +88,9 @@ pub enum Command {
         names: Vec<String>,
         #[arg(long = "pr")]
         pr: bool,
+        /// Write the new versions to the config, and download and install nothing.
+        #[arg(long = "no-install", conflicts_with = "dry_run")]
+        no_install: bool,
         /// Print what updating would do, without downloading or writing anything.
         #[arg(long = "dry-run")]
         dry_run: bool,
