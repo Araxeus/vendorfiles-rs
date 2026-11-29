@@ -2,6 +2,7 @@
 
 mod completions;
 mod config;
+mod init;
 mod install;
 mod search;
 
@@ -25,6 +26,26 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
         // project should not fail.
         Command::Completions { shell } => completions(shell).await,
 
+        // A config is what `init` makes, so it never looks for one first.
+        Command::Init {
+            target,
+            folder,
+            yes,
+        } => match (target, &cli.config) {
+            (Some(_), Some(_)) => Err(anyhow::anyhow!(
+                "name the config once, either as an argument or with -c"
+            )),
+            (given, config) => {
+                let ask = !yes && init::can_ask(cli.plain);
+                init::init(
+                    given.as_deref().or(config.as_deref()),
+                    folder.as_deref(),
+                    ask,
+                )
+                .await
+            }
+        },
+
         // A config that no longer loads is exactly when its path is worth asking for, and
         // `config edit` is how it gets repaired - so neither of these parses the file.
         Command::Config { command: None } => match Workspace::locate(cli.config.as_deref()).await {
@@ -32,13 +53,13 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
                 println!("{}", path.display());
                 Ok(())
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(explain(error, cli.config.as_deref()).await),
         },
         Command::Config {
             command: Some(ConfigCommand::Edit { editor }),
         } => match Workspace::locate(cli.config.as_deref()).await {
             Ok(path) => edit_config(&path, editor.as_deref()),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(explain(error, cli.config.as_deref()).await),
         },
 
         // Authenticating is not a project-scoped action; the reference's blanket `preAction`
@@ -82,7 +103,21 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     }
 
     let config_location = cli.config;
-    let workspace = Workspace::load(config_location.as_deref()).await?;
+    let workspace = match Workspace::load(config_location.as_deref()).await {
+        Ok(workspace) => workspace,
+        Err(error)
+            if offers_config(&cli.command, &error, config_location.as_deref(), cli.plain) =>
+        {
+            if !init::offer(config_location.as_deref()).await? {
+                return Err(explain(error, config_location.as_deref()).await);
+            }
+            Workspace::load(config_location.as_deref()).await?
+        }
+        Err(error) => return Err(explain(error, config_location.as_deref()).await),
+    };
+    if matches!(cli.command, Command::Install { .. }) {
+        warn_about_package_json(&workspace, config_location.as_deref()).await;
+    }
 
     // Listing reads the file and nothing else, so it stops here rather than paying for a
     // credential lookup and a display it would never draw on.
@@ -117,6 +152,58 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         session.github.report_quota().await;
     }
     outcome
+}
+
+/// Whether a failed load is one `install` can recover from by creating the config: none was
+/// found, or `-c` names one that does not exist yet. Only a person at the terminal is asked, and
+/// `--dry-run` promises to write nothing.
+fn offers_config(
+    command: &Command,
+    error: &VendorError,
+    config: Option<&str>,
+    plain: bool,
+) -> bool {
+    let missing = match error {
+        VendorError::NoConfigFile => true,
+        VendorError::ReadFile { .. } => config.is_some(),
+        _ => false,
+    };
+    missing && matches!(command, Command::Install { dry_run: false, .. }) && init::can_ask(plain)
+}
+
+/// Warns when `install` passed over a `package.json` without vendor keys and fell back to the
+/// `DEFAULT_VENDOR_CONFIG` config, since the user likely expected the project's own.
+async fn warn_about_package_json(workspace: &Workspace, config: Option<&str>) {
+    let start = vendorfiles_core::config::search_start(config);
+    let Some(package_json) = vendorfiles_core::config::unclaimed_package_json(&start).await else {
+        return;
+    };
+    let config_path = &workspace.file.settings.path;
+    if config_path.parent() == package_json.parent() {
+        return;
+    }
+    vendorfiles_core::ui::warning(format!(
+        "package.json has no vendor keys, so this installs into {}. Run vendor init to give this folder its own config.",
+        config_path.display()
+    ));
+}
+
+/// Adds the way out to a missing-config error.
+async fn explain(error: VendorError, config: Option<&str>) -> anyhow::Error {
+    if !matches!(error, VendorError::NoConfigFile) {
+        return error.into();
+    }
+    let start = vendorfiles_core::config::search_start(config);
+    if vendorfiles_core::config::unclaimed_package_json(&start)
+        .await
+        .is_some()
+    {
+        anyhow::anyhow!(
+            "{error} Run vendor init to create one, or vendor init package.json to use package.json."
+        )
+    } else {
+        anyhow::anyhow!("{error} Run vendor init to create one.")
+    }
 }
 
 async fn run_command(session: &mut Session, command: Command) -> Result<()> {
@@ -198,8 +285,8 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
         Command::Login { .. } | Command::Logout => {
             unreachable!("login and logout are dispatched without a workspace")
         }
-        Command::Completions { .. } | Command::Search { .. } => {
-            unreachable!("completions and search are dispatched without a workspace")
+        Command::Completions { .. } | Command::Search { .. } | Command::Init { .. } => {
+            unreachable!("completions, search and init are dispatched without a workspace")
         }
     }
 

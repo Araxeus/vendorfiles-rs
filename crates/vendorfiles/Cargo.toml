@@ -27,6 +27,7 @@ vendorfiles_core.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+dialoguer.workspace = true
 indexmap.workspace = true
 open.workspace = true
 serde_json.workspace = true

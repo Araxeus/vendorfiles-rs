@@ -3,6 +3,7 @@
 mod aliases;
 pub mod document;
 pub mod format;
+pub mod starter;
 pub mod yaml_emit;
 
 use std::path::{Path, PathBuf};
@@ -24,8 +25,15 @@ pub const CONFIG_FILE_NAMES: [&str; 6] = [
     "vendor.yaml",
     "vendor.json",
     "vendor.json5",
-    "package.json",
+    PACKAGE_JSON,
 ];
+
+/// The one config file name another tool owns. It counts as a config only when it holds one of
+/// [`PACKAGE_JSON_KEYS`], or when `-c` names it.
+pub const PACKAGE_JSON: &str = "package.json";
+
+/// The top-level keys that make a `package.json` a vendor config.
+const PACKAGE_JSON_KEYS: [&str; 3] = ["vendorConfig", "vendorDependencies", "defaultVendorOptions"];
 
 /// Where the config lives, what it is written in, and how its text ends.
 #[derive(Debug, Clone)]
@@ -255,11 +263,49 @@ async fn find_config_file(folder_or_file: &Path) -> Option<(PathBuf, String)> {
     }
     for name in CONFIG_FILE_NAMES {
         let candidate = folder_or_file.join(name);
-        if let Ok(text) = tokio::fs::read_to_string(&candidate).await {
+        if let Ok(text) = tokio::fs::read_to_string(&candidate).await
+            && (name != PACKAGE_JSON || has_vendor_keys(&text))
+        {
             return Some((normalize(&candidate), text));
         }
     }
     None
+}
+
+/// Whether a `package.json` holds vendor keys.
+///
+/// A file that does not parse counts, so its parse error reaches the user.
+fn has_vendor_keys(text: &str) -> bool {
+    ConfigFormat::Json
+        .parse(text, Path::new(PACKAGE_JSON))
+        .map_or(true, |value| {
+            PACKAGE_JSON_KEYS.iter().any(|key| value.get(key).is_some())
+        })
+}
+
+/// The folder or file the config search starts from, made absolute.
+///
+/// `vendor init` creates its config here when given nothing else.
+#[must_use]
+pub fn search_start(config_location: Option<&str>) -> PathBuf {
+    let start = resolve_start_path(config_location);
+    std::path::absolute(&start).unwrap_or(start)
+}
+
+/// The config file the search finds in `folder` itself, without the `DEFAULT_VENDOR_CONFIG`
+/// fallback.
+pub async fn config_in(folder: &Path) -> Option<PathBuf> {
+    find_config_file(folder).await.map(|(path, _)| path)
+}
+
+/// A `package.json` in `folder` that the search passes over because it holds no vendor keys.
+///
+/// The folder is resolved as the search resolves it, so the path compares equal to a config
+/// found beside it, even where `TEMP` is an 8.3 short name.
+pub async fn unclaimed_package_json(folder: &Path) -> Option<PathBuf> {
+    let path = real_path(folder).ok()?.join(PACKAGE_JSON);
+    let text = tokio::fs::read_to_string(&path).await.ok()?;
+    (!has_vendor_keys(&text)).then(|| normalize(&path))
 }
 
 /// Reads `vendorConfig`, falling back to the default folder when absent or falsy.

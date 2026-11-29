@@ -135,6 +135,27 @@ pub const ROOT_HELP: &str = include_str!("help/root.txt");
 /// Every subcommand, in the order the root help lists them.
 pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
+        name: "init",
+        aliases: &[],
+        max_operands: Some(1),
+        options: &[
+            OptionSpec {
+                short: None,
+                long: "--folder",
+                // Its value is required; `Optional` is how the scanner consumes it, as for `-c`.
+                arity: Arity::Optional,
+                display: "--folder <path>",
+            },
+            OptionSpec {
+                short: Some('y'),
+                long: "--yes",
+                arity: Arity::None,
+                display: "-y, --yes",
+            },
+        ],
+        help: include_str!("help/init.txt"),
+    },
+    CommandSpec {
         name: "sync",
         aliases: &["s"],
         max_operands: Some(0),

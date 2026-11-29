@@ -150,7 +150,8 @@ To build without installing, run `cargo build --release`. The binary lands in
 
 ## Quick start
 
-Create a config file in your project. This one asks for two files from the
+Create a config file in your project. [`vendor init`](#vendor-init) writes an empty one, or you can
+write it yourself. This one asks for two files from the
 [Coloris](https://github.com/mdbassit/Coloris) repository, at release `v0.17.1`:
 
 <!-- formats: files -->
@@ -288,7 +289,8 @@ format.
 3. `vendor.yaml`
 4. `vendor.json`
 5. `vendor.json5`
-6. `package.json`
+6. `package.json`, when it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions`
+   key
 
 It doesn't search parent folders. To use a config somewhere else, pass `-c <path>` or set
 `VENDOR_CONFIG`.
@@ -1965,6 +1967,7 @@ is found. [Where vendor looks for the config](#where-vendor-looks-for-the-config
 
 | Command | Aliases | What it does |
 | --- | --- | --- |
+| `init [format/path]` | | Create a config file |
 | `sync` | `s` | Download everything the config lists |
 | `update [names...]` | `upgrade`, `bump`, `up`, `u` | Move dependencies to their latest version |
 | `outdated` | `o` | List dependencies that have a newer version |
@@ -1977,6 +1980,33 @@ is found. [Where vendor looks for the config](#where-vendor-looks-for-the-config
 | `logout` | | Delete the saved GitHub token |
 | `completions <shell>` | | Print a shell completion script |
 | `help [command]` | | Print help for a command |
+
+---
+
+### `vendor init`
+
+`vendor init` creates a config file in the current folder. It asks which format to use and where
+dependencies go, with an answer already filled in for each. `-y` takes those answers without
+asking, and so does a run where nobody is at the terminal.
+
+The defaults suit the project:
+
+- A Rust or Python project (`Cargo.toml`, `pyproject.toml`) gets `vendor.toml`. Anything else gets
+  `vendor.yml`.
+- A Go, PHP or Ruby project (`go.mod`, `composer.json`, `Gemfile`) already uses `./vendor`, so
+  dependencies go to `./vendorfiles` instead.
+
+Name a format, a config file or a folder to skip the format question. `package.json` adds the
+vendor keys to the existing file. `--folder` sets where dependencies go.
+
+```bash
+vendor init
+vendor init toml
+vendor init package.json
+vendor init tools --folder ./bin -y
+```
+
+The new config links the [JSON Schema](#json-schema), so editors can complete and check it.
 
 ---
 
@@ -2017,6 +2047,9 @@ of these:
 
 A registry program needs no file list. For any other source, list the files with `-f`. Pin any
 source to a version with `source@version`, like `vendor add fd@v10.2.0`.
+
+When the folder has no config, `vendor install` offers to create one first, as
+[`vendor init`](#vendor-init) would.
 
 | Option | What it does |
 | --- | --- |

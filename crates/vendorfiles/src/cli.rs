@@ -49,6 +49,20 @@ pub struct Cli {
 /// The subcommands, with the reference's aliases.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Create a config file.
+    #[command(disable_help_flag = true)]
+    Init {
+        /// A format word (`toml`), a config file path, or the folder to create it in.
+        #[arg(value_name = "format/path")]
+        target: Option<String>,
+        /// The `vendorFolder` to write.
+        #[arg(long = "folder", value_name = "path")]
+        folder: Option<String>,
+        /// Use the defaults instead of asking.
+        #[arg(short = 'y', long = "yes")]
+        yes: bool,
+    },
+
     /// Sync all dependencies in the config file.
     #[command(alias = "s", disable_help_flag = true)]
     Sync {
