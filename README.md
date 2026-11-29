@@ -2099,6 +2099,9 @@ the search works. `--refresh` checks the registry for changes first.
 For an [installer](#installers), it runs the program's uninstaller instead. `--keep` only removes
 it from the config and the lockfile, and leaves its files or program in place.
 
+`--dry-run` lists the files it would delete, the program it would uninstall and the shortcuts it
+would remove, and changes nothing.
+
 ---
 
 ### `vendor list`

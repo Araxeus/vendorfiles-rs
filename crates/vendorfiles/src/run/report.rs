@@ -2,10 +2,10 @@
 
 use std::fmt::Write;
 
-use vendorfiles_core::InstallPlan;
 use vendorfiles_core::progress::print_out;
 use vendorfiles_core::progress::view::human;
 use vendorfiles_core::ui;
+use vendorfiles_core::{InstallPlan, UninstallPlan};
 
 /// Width of the label column, `shortcuts` plus a gap.
 const LABEL: usize = 11;
@@ -45,6 +45,66 @@ pub(super) fn print_nothing_written() {
     print_out(&ui::dim("nothing was downloaded or written"));
 }
 
+/// Ends an `uninstall` dry run.
+pub(super) fn print_nothing_changed() {
+    print_out(&ui::dim("nothing was deleted or written"));
+}
+
+/// What `uninstall` would take out for a whole entry.
+pub(super) fn print_uninstall(plan: &UninstallPlan) {
+    let mut out = String::new();
+    match &plan.version {
+        Some(version) => print_out(&format!("{} {version}", plan.name)),
+        None => print_out(&plan.name),
+    }
+    if let Some(program) = &plan.program {
+        line(
+            &mut out,
+            "program",
+            &format!("{program}, removed by its uninstaller"),
+        );
+    }
+    if let Some(package) = &plan.unowned_package {
+        line(
+            &mut out,
+            "program",
+            &format!(
+                "{package} stays installed, since this workspace has no record of installing it"
+            ),
+        );
+    }
+    for (index, path) in plan.deletes.iter().enumerate() {
+        let shown = path.strip_prefix(&plan.folder).unwrap_or(path);
+        line(
+            &mut out,
+            if index == 0 { "deletes" } else { "" },
+            &shown.display().to_string(),
+        );
+    }
+    if !plan.shortcuts.is_empty() {
+        line(&mut out, "shortcuts", &plan.shortcuts.join(", "));
+    }
+    if plan.fonts {
+        line(&mut out, "fonts", "unregistered");
+    }
+    line(
+        &mut out,
+        "config",
+        if plan.keep {
+            "drops the entry and its lock, and keeps every file and program"
+        } else {
+            "drops the entry and its lock"
+        },
+    );
+    print_out(out.trim_end());
+}
+
+/// What `uninstall name:variant` would do: reinstall the entry without that variant's files.
+pub(super) fn print_variant_removal(plan: &InstallPlan) {
+    print_out(&heading(plan));
+    print_details(plan);
+}
+
 /// `name old -> new`, or `name version` when the version stays.
 fn heading(plan: &InstallPlan) -> String {
     let name = ui::link(&plan.name, &plan.link);
@@ -73,10 +133,16 @@ fn details(plan: &InstallPlan) -> String {
         if let Some(size) = download.size {
             let _ = write!(text, "  {}", human(size));
         }
-        if download.selection {
-            text.push_str("  (matched when it installs)");
-        } else if !download.outputs.iter().eq([&download.source]) {
+        let named = !download.outputs.is_empty();
+        if named && !download.outputs.iter().eq([&download.source]) {
             let _ = write!(text, "  → {}", download.outputs.join(", "));
+        }
+        if download.selection {
+            text.push_str(if named {
+                "  (plus matches found when it installs)"
+            } else {
+                "  (matched when it installs)"
+            });
         }
         line(&mut out, if index == 0 { "download" } else { "" }, &text);
     }

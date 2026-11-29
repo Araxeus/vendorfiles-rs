@@ -115,7 +115,7 @@ config vendor found by searching, rather than through `-c` or `DEFAULT_VENDOR_CO
 | `vendor sync` | Downloads whatever is missing or out of date. `-f` downloads everything again |
 | `vendor outdated` | Lists dependencies with a newer version |
 | `vendor update [names]` | Moves dependencies to their latest version, all of them without names |
-| `vendor uninstall <names>` | Deletes the files and the config entry. `--keep` leaves the files |
+| `vendor uninstall <names>` | Deletes the files and the config entry. `--keep` leaves the files. `--dry-run` lists them |
 | `vendor list` | Prints the dependencies |
 | `vendor config` | Prints the config's path. `vendor config edit` opens it |
 | `vendor login` | Saves a GitHub token, which raises the API rate limit |

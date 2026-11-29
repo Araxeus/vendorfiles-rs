@@ -132,6 +132,96 @@ impl Session {
     }
 }
 
+/// What uninstalling a dependency would do.
+#[derive(Debug, Clone)]
+pub struct UninstallPlan {
+    pub name: String,
+    /// The version the config holds, if any.
+    pub version: Option<String>,
+    /// Where the config puts its files.
+    pub folder: PathBuf,
+    /// Whether `--keep` leaves files and programs in place.
+    pub keep: bool,
+    /// Owned files that exist and would be deleted.
+    pub deletes: Vec<PathBuf>,
+    /// The program an uninstaller would remove, by the name it was installed under.
+    pub program: Option<String>,
+    /// A Linux package this workspace has no ownership record for, which stays installed.
+    pub unowned_package: Option<String>,
+    /// Start menu shortcuts that would go.
+    pub shortcuts: Vec<String>,
+    /// Whether fonts would be unregistered.
+    pub fonts: bool,
+}
+
+impl Session {
+    /// Works out what [`uninstall`](Self::uninstall) would do, changing nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VendorError::DependencyNotFound`] when the config has no such entry.
+    pub async fn plan_uninstall(&self, name: &str, keep: bool) -> Result<UninstallPlan> {
+        let dependency = self.workspace.dependencies.get(name).ok_or_else(|| {
+            VendorError::DependencyNotFound {
+                name: name.to_owned(),
+                path: self.workspace.file.display_path(),
+            }
+        })?;
+        let folder = self
+            .workspace
+            .dependency_folder(dependency.folder_key(), name);
+        let lockfile_path = self.workspace.lockfile_path(&folder);
+        let single = self.workspace.config.single_lockfile.is_some();
+        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single).await;
+        let mut plan = UninstallPlan {
+            name: name.to_owned(),
+            version: dependency.version.clone(),
+            folder,
+            keep,
+            deletes: Vec::new(),
+            program: None,
+            unowned_package: None,
+            shortcuts: Vec::new(),
+            fonts: false,
+        };
+        if keep {
+            return Ok(plan);
+        }
+
+        if let Some(installed) = owned.installed.clone() {
+            let shown = installed
+                .display_name
+                .clone()
+                .or_else(|| installed.package.clone())
+                .unwrap_or_else(|| name.to_owned());
+            let package =
+                cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package;
+            if package
+                && !installer::package::owns(&self.workspace.file.settings.path, name, &installed)
+                    .await
+            {
+                plan.unowned_package = Some(shown);
+            } else {
+                plan.program = Some(shown);
+            }
+        }
+        if let Ok(lockfile) = read_lockfile(&lockfile_path).await
+            && let Some(locked) = lockfile.get(name)
+        {
+            plan.shortcuts.clone_from(&locked.shortcuts);
+        }
+        plan.fonts = dependency.installs_fonts();
+        // Only files are deleted. A folder goes once it is empty.
+        for path in owned.paths() {
+            let file = std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_dir());
+            if file && !plan.deletes.contains(&path) {
+                plan.deletes.push(path);
+            }
+        }
+        Ok(plan)
+    }
+}
+
 /// The files a dependency owns, by the lockfile and by the config.
 struct Owned {
     /// Where the lock entry says the files were installed.

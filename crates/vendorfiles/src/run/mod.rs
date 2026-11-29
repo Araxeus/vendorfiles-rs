@@ -289,20 +289,11 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             .await?;
         }
 
-        Command::Uninstall { names, keep } => {
-            if names.is_empty() {
-                bail!(VendorError::NoPackageNames);
-            }
-            for name in names {
-                // `name:variant` removes one variant of a registry program.
-                if name.contains(':') {
-                    remove_variant(session, &name, keep).await?;
-                    continue;
-                }
-                let name = config_name(session, name);
-                session.uninstall(&name, keep).await?;
-            }
-        }
+        Command::Uninstall {
+            names,
+            keep,
+            dry_run,
+        } => uninstall_all(session, names, keep, dry_run).await?,
 
         // Handled above, either before or straight after the config is read.
         Command::List | Command::Config { .. } => {
@@ -327,9 +318,69 @@ fn config_name(session: &Session, typed: String) -> String {
         .map_or(typed, str::to_owned)
 }
 
-/// Removes the variant `typed` names from the entry that holds it, and reinstalls what is left.
-/// The last variant goes with the whole entry.
-async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Result<()> {
+/// `uninstall`, or with `dry_run` what it would do.
+async fn uninstall_all(
+    session: &mut Session,
+    names: Vec<String>,
+    keep: bool,
+    dry_run: bool,
+) -> Result<()> {
+    if names.is_empty() {
+        bail!(VendorError::NoPackageNames);
+    }
+    for name in names {
+        // `name:variant` removes one variant of a registry program.
+        let removal = if name.contains(':') {
+            variant_removal(session, &name, keep).await?
+        } else {
+            Removal::Whole(config_name(session, name))
+        };
+        match removal {
+            Removal::Whole(name) if dry_run => {
+                report::print_uninstall(&session.plan_uninstall(&name, keep).await?);
+            }
+            Removal::Whole(name) => session.uninstall(&name, keep).await?,
+            Removal::Variant { name, entry, .. } if dry_run => {
+                let plan = session
+                    .plan_install(entry.resolve(&name)?, &InstallOptions::default(), true)
+                    .await?;
+                report::print_variant_removal(&plan);
+            }
+            Removal::Variant { name, entry, value } => {
+                // The files changed, so the install clears the old ones, unloading any fonts,
+                // and puts the rest back at the recorded version. The config changes once that
+                // has worked.
+                Box::pin(session.install(entry.resolve(&name)?, InstallOptions::default())).await?;
+                session
+                    .workspace
+                    .file
+                    .document
+                    .set_dependency_value(&name, "files", &value)?;
+                session.workspace.file.write().await?;
+            }
+        }
+    }
+    if dry_run {
+        report::print_nothing_changed();
+    }
+    Ok(())
+}
+
+/// What `uninstall` takes out for one name.
+enum Removal {
+    /// The whole entry.
+    Whole(String),
+    /// One variant of the entry `name`, which keeps `entry`'s files. `value` is the config
+    /// value for them.
+    Variant {
+        name: String,
+        entry: Box<vendorfiles_core::model::RawDependency>,
+        value: serde_json::Value,
+    },
+}
+
+/// Finds the entry holding the variant `typed` names. The last variant takes the whole entry.
+async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Result<Removal> {
     let registry = vendorfiles_core::registry::load(false).await?;
     let program = typed.split(':').next().unwrap_or(typed);
     let Some(listed) = registry.entry(typed)? else {
@@ -361,7 +412,7 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
         bail!("'{name}' holds no '{typed}'");
     }
     if files.is_empty() {
-        return Ok(session.uninstall(&name, keep).await?);
+        return Ok(Removal::Whole(name));
     }
     if keep {
         bail!(
@@ -375,18 +426,11 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
         .workspace
         .dependencies
         .insert(name.clone(), entry.clone());
-    // The files changed, so the install clears the old ones, unloading any fonts, and puts the
-    // rest back at the recorded version. The config changes once that has worked.
-    session
-        .install(entry.resolve(&name)?, InstallOptions::default())
-        .await?;
-    session
-        .workspace
-        .file
-        .document
-        .set_dependency_value(&name, "files", &value)?;
-    session.workspace.file.write().await?;
-    Ok(())
+    Ok(Removal::Variant {
+        name,
+        entry: Box::new(entry),
+        value,
+    })
 }
 
 /// `sync --dry-run` and `update --dry-run` for the whole config.

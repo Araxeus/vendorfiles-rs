@@ -393,6 +393,19 @@ pub async fn uninstall_owned(
     uninstall_recorded(path, installed, keep).await
 }
 
+/// Whether this workspace's ownership record matches `installed`, so uninstalling removes the
+/// package.
+pub async fn owns(config: &Path, name: &str, installed: &Installed) -> bool {
+    let Ok(path) = ownership_path(config, name) else {
+        return false;
+    };
+    tokio::fs::read_to_string(&path)
+        .await
+        .ok()
+        .and_then(|data| serde_json::from_str::<Installed>(&data).ok())
+        .is_some_and(|recorded| &recorded == installed)
+}
+
 async fn uninstall_recorded(path: PathBuf, installed: Installed, keep: bool) -> Result<bool> {
     let data = match tokio::fs::read_to_string(&path).await {
         Ok(data) => data,

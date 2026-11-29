@@ -18,6 +18,7 @@ use crate::progress::Reporter;
 pub use install::InstallOptions;
 pub use plan::{InstallPlan, PlannedDownload};
 pub use sync::SyncOptions;
+pub use uninstall::UninstallPlan;
 
 /// A command run: the loaded workspace plus the GitHub client acting on it.
 ///

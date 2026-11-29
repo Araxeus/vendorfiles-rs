@@ -294,12 +294,20 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "uninstall",
         aliases: &["remove", "delete", "del", "rm"],
         max_operands: None,
-        options: &[OptionSpec {
-            short: None,
-            long: "--keep",
-            arity: Arity::None,
-            display: "--keep",
-        }],
+        options: &[
+            OptionSpec {
+                short: None,
+                long: "--keep",
+                arity: Arity::None,
+                display: "--keep",
+            },
+            OptionSpec {
+                short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+        ],
         help: include_str!("help/uninstall.txt"),
     },
     CommandSpec {

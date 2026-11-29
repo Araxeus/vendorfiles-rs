@@ -159,6 +159,9 @@ pub enum Command {
         /// Only take them out of the config and lockfile, leaving files and programs in place.
         #[arg(long)]
         keep: bool,
+        /// Print what uninstalling would do, without deleting or writing anything.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
     },
 
     /// List the dependencies in the config file.

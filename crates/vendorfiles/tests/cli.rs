@@ -177,11 +177,11 @@ fn expected_help(name: &str) -> String {
             )
             .replace(
                 "Options:\n",
-                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n",
+                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
             )
             .replace(
                 "    vendor remove React youtube-music\n",
-                "    vendor remove React youtube-music\n    vendor rm qbittorrent --keep\n",
+                "    vendor remove React youtube-music\n    vendor rm qbittorrent --keep\n    vendor rm ripgrep --dry-run\n",
             ),
         "install" => expected_install_help(&reference),
         _ => reference,
@@ -807,7 +807,10 @@ fn sync_dry_run_lists_what_it_would_fetch_and_writes_nothing() {
     assert!(printed.contains("LICENSE"), "{printed}");
     assert!(printed.contains("tool-2.zip  → tool"), "{printed}");
     assert!(printed.contains("2 files"), "{printed}");
-    assert!(printed.contains("nothing was downloaded or written"), "{printed}");
+    assert!(
+        printed.contains("nothing was downloaded or written"),
+        "{printed}"
+    );
     assert!(!printed.contains("INFO"), "{printed}");
     assert!(!dir.path().join("vendor").exists());
 }
@@ -835,9 +838,18 @@ fn update_dry_run_offline_says_it_did_not_look_for_newer_versions() {
 fn dry_run_flags_refuse_what_they_cannot_do() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     for (args, message) in [
-        (vec!["sync", "--offline"], "--offline only works with --dry-run"),
-        (vec!["update", "--offline"], "--offline only works with --dry-run"),
-        (vec!["add", "rg", "--offline"], "--offline only works with --dry-run"),
+        (
+            vec!["sync", "--offline"],
+            "--offline only works with --dry-run",
+        ),
+        (
+            vec!["update", "--offline"],
+            "--offline only works with --dry-run",
+        ),
+        (
+            vec!["add", "rg", "--offline"],
+            "--offline only works with --dry-run",
+        ),
         (
             vec!["update", "--pr", "--dry-run"],
             "can't be combined with --dry-run",
@@ -2505,6 +2517,53 @@ fn uninstall_keep_drops_the_entries_and_leaves_the_files() {
     assert_eq!(
         std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
         "{\n  \"vendorDependencies\": {}\n}\n"
+    );
+}
+
+#[test]
+fn uninstall_dry_run_lists_the_files_and_changes_nothing() {
+    let dir = up_to_date_project();
+    let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+    let folder = dir.path().join("vendor/Coloris");
+    let files: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name != "vendor-lock.json")
+        .collect();
+
+    let out = vendor(dir.path(), &["uninstall", "Coloris", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.starts_with("Coloris"), "{printed}");
+    assert!(printed.contains("deletes"), "{printed}");
+    for name in &files {
+        assert!(printed.contains(name.as_str()), "{name}: {printed}");
+    }
+    assert!(
+        printed.contains("drops the entry and its lock\n"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("nothing was deleted or written"),
+        "{printed}"
+    );
+
+    let out = vendor(dir.path(), &["rm", "Coloris", "--keep", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(!printed.contains("deletes"), "{printed}");
+    assert!(
+        printed.contains("keeps every file and program"),
+        "{printed}"
+    );
+
+    for name in &files {
+        assert!(folder.join(name).exists(), "{name}");
+    }
+    assert!(folder.join("vendor-lock.json").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+        config
     );
 }
 
