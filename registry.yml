@@ -2101,6 +2101,7 @@ programs:
 
   # Windows only: the other platforms get a bare binary in .bz2, which vendor cannot unpack.
   # `restic self-update` replaces this copy, so update it through vendor instead.
+  # Unix builds are a bare `.bz2` of the binary, which extracts to its name without the suffix.
   restic:
     description: "Fast, encrypted, deduplicating backups to local disk, S3, SFTP and more"
     repository: https://github.com/restic/restic
@@ -2109,6 +2110,22 @@ programs:
         asset: "{release}/restic_{version}_windows_amd64.zip"
         member: "restic_{version}_windows_amd64.exe"
         as: restic.exe
+      linux-x86_64:
+        asset: "{release}/restic_{version}_linux_amd64.bz2"
+        member: "restic_{version}_linux_amd64"
+        as: restic
+      linux-aarch64:
+        asset: "{release}/restic_{version}_linux_arm64.bz2"
+        member: "restic_{version}_linux_arm64"
+        as: restic
+      macos-x86_64:
+        asset: "{release}/restic_{version}_darwin_amd64.bz2"
+        member: "restic_{version}_darwin_amd64"
+        as: restic
+      macos-aarch64:
+        asset: "{release}/restic_{version}_darwin_arm64.bz2"
+        member: "restic_{version}_darwin_arm64"
+        as: restic
 
   # The CLI alone. KopiaUI ships separately.
   kopia:

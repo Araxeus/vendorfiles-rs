@@ -2501,7 +2501,7 @@ list is out of date.
 | [qsv](https://github.com/dathere/qsv) |  | Fast CSV toolkit to slice, join, sort, query, validate and convert data | Windows, macOS arm64, Linux |
 | [rainmeter](https://github.com/rainmeter/rainmeter) |  | Desktop customization with skins for widgets, clocks and system meters | Windows x64 (installer) |
 | [rclone](https://github.com/rclone/rclone) |  | rsync-style sync to cloud storage like S3, Google Drive and Dropbox | All |
-| [restic](https://github.com/restic/restic) |  | Fast, encrypted, deduplicating backups to local disk, S3, SFTP and more | Windows x64 |
+| [restic](https://github.com/restic/restic) |  | Fast, encrypted, deduplicating backups to local disk, S3, SFTP and more | Windows x64, macOS, Linux |
 | [resvg](https://github.com/linebender/resvg) |  | Fast SVG renderer that converts SVG files to PNG images | All |
 | [ripgrep](https://github.com/BurntSushi/ripgrep) | `rg` | Fast recursive regex search of file contents, like grep | All |
 | [ripgrep-all](https://github.com/phiresky/ripgrep-all) | `rga` | ripgrep that also searches PDFs, ebooks, Office docs, zip and sqlite | macOS, Linux |
