@@ -79,13 +79,22 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: x86_64-unknown-linux-musl
 
-      - name: Install musl toolchain
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # `unrar` is C++, and `zstd-sys` and `ring` are C. Zig carries a C and C++ toolchain
+      # with musl's libc and libc++, so all three link into one static binary. Ubuntu's
+      # `musl-tools` has no C++ standard library.
+      - name: Install zig
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+
+      - name: Install cargo-zigbuild
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-zigbuild@0.24.1
 
       - name: Build
-        run: cargo build --release --locked --package vendorfiles --target x86_64-unknown-linux-musl
-        env:
-          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo zigbuild --release --locked --package vendorfiles --target x86_64-unknown-linux-musl
 
       - name: Check the binary is static
         run: |
