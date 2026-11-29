@@ -32,6 +32,7 @@ vendor search disk            # names, aliases and description words
 vendor add rg fd              # rg is an alias of ripgrep
 vendor add fd@v10.2.0         # pin a version
 vendor add rg --dry-run       # print the entry, change nothing
+vendor add nerd-font:FiraCode/Mono  # one variant of a program that ships several
 ```
 
 `vendor add` writes an ordinary config entry, so editing it later works like any other entry.
@@ -81,9 +82,10 @@ version comes from:
     files: kubectl.exe
 ```
 
-`latest` also takes an object, `{ url, regex, selector, json }`, whose `regex`, `selector` or `json`
-picks the version out of a page, HTML element or JSON answer. Named groups in `regex` and
-`latest.find` lookups read more values, like a file name or a checksum, into `{name}` placeholders. The README section "Downloading from other sites" explains each.
+`latest` also takes an object, `{ url, regex, selector, json }`, whose `regex`, `selector` or
+`json` picks the version out of a page, HTML element or JSON answer. Named groups in `regex` and
+`latest.find` lookups read more values, like a file name or a checksum, into `{name}`
+placeholders. The README section "Downloading from other sites" explains each.
 
 ## 4. Other keys
 
@@ -96,6 +98,7 @@ picks the version out of a page, HTML element or JSON answer. Named groups in `r
 | `bin` | Files inside a tree to run as commands, linked at the top of the folder |
 | `install: installer` | On Windows, runs the download as a silent installer instead of keeping it |
 | `install: font` | Installs the files as fonts for the current user, with no admin |
+| `install: package` | On Linux, hands a `.deb` or `.rpm` to apt, dnf or zypper through `sudo` |
 | `shortcut` | Start-menu or `.desktop` shortcuts: `true` for each `bin` command, or paths |
 | `default` | Values for every dependency that doesn't set them |
 | `vendorConfig.vendorFolder` | The base folder for every dependency |

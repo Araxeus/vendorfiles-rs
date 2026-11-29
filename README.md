@@ -358,7 +358,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)), and `font` installs fonts ([details](#fonts)) |
+| `install` | Run the download as an [installer](#installers) or a [Linux package](#linux-packages), or install it as [fonts](#fonts) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
 | `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
@@ -900,7 +900,7 @@ files = [
 - The supported formats are zip, tar, 7z, rar and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
   brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
   detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
-  name marks it.
+  name marks it. A RAR split into parts isn't supported.
 - A `.deb` or `.rpm` package's members are the files it installs, named from the root without a
   leading `/`, like `usr/bin/gh`. `vendor` copies them out and runs none of the package's
   scripts. A program that needs other packages' libraries may not start.
@@ -1436,17 +1436,13 @@ json = 'STABLE/0/windows/0/sha256'
 </details>
 <!-- /formats -->
 
-- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version
-  placeholders and the values found before it, like
-  `https://download.blender.org/release/Blender{version.2}/`.
-- `regex` takes the group named `value`, its first group, or the whole match. When it matches
-  more than once, the match with the highest numbers wins, so `gimp-3.2.8-setup-2.exe` beats
-  `gimp-3.2.8-setup-1.exe`.
-- Values fill URLs only, never the names files are saved under. A value nothing uses is dropped,
-  and one that a URL uses but the page lacks fails the lookup by name.
-- A value is one line with no spaces and no `..` folder.
-- Ranking compares every run of digits in order, so pin everything but the part that changes,
-  like `gimp-3\.2\.8-setup(-\d+)?\.exe`, rather than matching any `.exe`.
+- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version and the
+  values found before it, like `https://download.blender.org/release/Blender{version.2}/`.
+- `regex` takes the group named `value`, its first group, or the whole match. When it matches more
+  than once, the match with the highest numbers wins, so `-setup-2.exe` beats `-setup-1.exe`.
+  Every run of digits counts, so pin the rest of the name in the pattern.
+- Values fill URLs only, never the names files are saved under. Each is one line, with no spaces
+  or `..`. A value nothing uses is dropped, and one a URL uses but the page lacks fails the lookup.
 - A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
   match is deleted and the install fails.
 - The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value
@@ -1800,7 +1796,7 @@ in a folder named after it inside your font folder, instead of the vendor folder
 | --- | --- | --- |
 | Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\<name>\` | Each font is listed under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` and loaded, so running programs see it |
 | Linux | `~/.local/share/fonts/<name>/` | `fc-cache` refreshes the font cache |
-| macOS | `~/Library/Fonts/<name>/` | Nothing else |
+| macOS | `~/Library/Fonts/<name>/` | - |
 
 A Nerd Font release holds each font as one archive, so a pattern picks the family you want:
 

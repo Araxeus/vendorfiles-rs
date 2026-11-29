@@ -120,8 +120,13 @@ and each command gets a link at the top of your vendor folder:
 
 `vendor update` replaces the folder's files, and deletes the ones the new release no longer has.
 
-An entry with `install: installer` runs it on Windows hosts only. Other hosts keep their files, so one entry
-can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
+An entry with `install: installer` runs it on Windows hosts only. Other hosts keep their files, so
+one entry can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
+
+`install: font` installs the files as fonts on every host. `shortcut` adds a menu entry, as in a
+config. Its paths are the files the entry writes, inside the tree for a `bin` entry, and `{exe}`
+works in them. `install: package` stays out of the registry, since a target names no
+distribution.
 
 CI downloads each entry's archive to check its members. For an archive too large to fetch on every
 run, put `# ci: skip-archive-check` on its own line just above the program's name. CI still checks
