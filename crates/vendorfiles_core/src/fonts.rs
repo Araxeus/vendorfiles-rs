@@ -116,6 +116,15 @@ pub fn refresh(folder: &Path) {
 /// kind. The owner keeps two dependencies' `Regular.ttf` apart.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn listed_name(owner: &str, font: &Path) -> String {
+    use sha2::{Digest, Sha256};
+
+    let label = legacy_name(owner, font);
+    let path = Sha256::digest(font.as_os_str().as_encoded_bytes());
+    format!("{label} [{path:x}]")
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn legacy_name(owner: &str, font: &Path) -> String {
     let stem = font
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -177,11 +186,16 @@ mod windows {
         unsafe {
             RemoveFontResourceW(wide(font).as_ptr());
         }
-        let name = super::listed_name(owner, font);
-        if let Ok(key) = windows_registry::CURRENT_USER.create(FONTS_KEY)
-            && key.get_string(&name).ok().as_deref() == Some(font.to_string_lossy().as_ref())
-        {
-            let _ = key.remove_value(&name);
+        if let Ok(key) = windows_registry::CURRENT_USER.open(FONTS_KEY) {
+            let path = font.to_string_lossy();
+            for name in [
+                super::listed_name(owner, font),
+                super::legacy_name(owner, font),
+            ] {
+                if key.get_string(&name).ok().as_deref() == Some(path.as_ref()) {
+                    let _ = key.remove_value(&name);
+                }
+            }
         }
     }
 
@@ -218,13 +232,17 @@ mod tests {
 
     #[test]
     fn the_registry_name_says_the_font_kind() {
-        assert_eq!(
-            listed_name("nerd-font", Path::new("C:/f/A-Bold.ttf")),
-            "nerd-font: A-Bold (TrueType)"
+        assert!(
+            listed_name("fonts", Path::new("C:/f/A/Regular.ttf"))
+                .starts_with("fonts: Regular (TrueType) [")
         );
-        assert_eq!(
-            listed_name("fonts", Path::new("C:/f/B.otf")),
-            "fonts: B (OpenType)"
+        assert!(
+            listed_name("fonts", Path::new("C:/f/A/Regular.otf"))
+                .starts_with("fonts: Regular (OpenType) [")
+        );
+        assert_ne!(
+            listed_name("fonts", Path::new("C:/f/A/Regular.ttf")),
+            listed_name("fonts", Path::new("C:/f/B/Regular.ttf"))
         );
     }
 
