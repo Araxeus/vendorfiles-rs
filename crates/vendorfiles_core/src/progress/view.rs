@@ -343,7 +343,8 @@ fn unit_for(bytes: u64) -> (f64, &'static str) {
 }
 
 /// `4.2 MiB`, or `512 B` where a decimal would be noise.
-fn human(bytes: u64) -> String {
+#[must_use]
+pub fn human(bytes: u64) -> String {
     let (divisor, unit) = unit_for(bytes);
     if unit == "B" {
         return format!("{bytes} B");

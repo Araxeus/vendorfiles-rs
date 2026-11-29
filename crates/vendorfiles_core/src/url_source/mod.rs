@@ -557,6 +557,13 @@ pub async fn fetch(http: &reqwest::Client, url: &str) -> Result<reqwest::Respons
     send(http.get(url)).await
 }
 
+/// The size `url` reports for its body, without reading the body.
+///
+/// `None` when the request fails or the server sends no length.
+pub async fn content_length(http: &reqwest::Client, url: &str) -> Option<u64> {
+    fetch(http, url).await.ok()?.content_length()
+}
+
 /// Sends `request`, turning a non-2xx answer into [`VendorError::RequestFailed`].
 async fn send(request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
     let response = request.send().await?;

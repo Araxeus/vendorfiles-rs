@@ -2,6 +2,7 @@
 
 mod expand;
 pub mod install;
+pub mod plan;
 mod prune;
 mod sync;
 mod uninstall;
@@ -15,6 +16,7 @@ use crate::github::GitHubClient;
 use crate::progress::Reporter;
 
 pub use install::InstallOptions;
+pub use plan::{InstallPlan, PlannedDownload};
 pub use sync::SyncOptions;
 
 /// A command run: the loaded workspace plus the GitHub client acting on it.

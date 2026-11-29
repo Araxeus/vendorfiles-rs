@@ -337,7 +337,7 @@ impl Session {
     }
 
     /// What installing `dependency` at `version` would change about its config entry.
-    fn entry_change(&self, dependency: &Dependency, version: &str) -> EntryChange {
+    pub(crate) fn entry_change(&self, dependency: &Dependency, version: &str) -> EntryChange {
         let Some(configured) = self.workspace.dependencies.get(&dependency.name) else {
             return EntryChange::New;
         };
@@ -417,7 +417,7 @@ impl Session {
 
 /// What an install changes about a dependency's config entry.
 #[derive(Debug)]
-enum EntryChange {
+pub(crate) enum EntryChange {
     /// The config does not list the dependency yet.
     New,
     /// Which keys of the existing entry differ from the install.
@@ -429,7 +429,7 @@ enum EntryChange {
 }
 
 impl EntryChange {
-    const fn any(&self) -> bool {
+    pub(crate) const fn any(&self) -> bool {
         match *self {
             Self::New => true,
             Self::Existing {
