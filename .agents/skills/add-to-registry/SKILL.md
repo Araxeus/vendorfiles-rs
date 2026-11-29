@@ -60,6 +60,7 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | Asset names that drop or swap the dots | `{version:<joiner>}` rejoins the parts: 7-Zip's `26.06` with `7z{version:}-x64.exe` gives `7z2606-x64.exe` |
 | Asset names that carry a version the tag doesn't | A glob such as `{release}/tool-*-x64-setup.exe`, with `as`. It must match exactly one asset |
 | A tag with no dotted numbers | `{version}` is the tag minus leading `v`s: `v3.7c` gives `3.7c` |
+| One archive per variant, like a font each | One entry with `variants`, as `docs/add_to_registry.md` describes |
 | Only a Windows installer | Write an entry with `install: installer`, as described below |
 | A Linux AppImage | A bare file with `as`, since its name carries the version |
 | Both gnu and musl Linux builds | Use gnu, as `fd` and `bat` do. Use musl where gnu is missing |

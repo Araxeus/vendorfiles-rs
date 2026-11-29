@@ -77,6 +77,40 @@ pub enum FileTarget {
     Selected(IndexMap<String, Placed>),
 }
 
+/// `files` with `fill` applied to every path and name in them.
+#[must_use]
+pub fn map_file_strings(files: &[FileEntry], fill: &dyn Fn(&str) -> String) -> Vec<FileEntry> {
+    let map = |map: &IndexMap<String, String>| -> IndexMap<String, String> {
+        map.iter()
+            .map(|(from, to)| (fill(from), fill(to)))
+            .collect()
+    };
+    files
+        .iter()
+        .map(|entry| match entry {
+            FileEntry::Simple(path) => FileEntry::Simple(fill(path)),
+            FileEntry::Mapped(pairs) => FileEntry::Mapped(
+                pairs
+                    .iter()
+                    .map(|(input, target)| {
+                        let target = match target {
+                            FileTarget::Rename(output) => FileTarget::Rename(fill(output)),
+                            FileTarget::ExtractList(list) => {
+                                FileTarget::ExtractList(list.iter().map(|m| fill(m)).collect())
+                            }
+                            FileTarget::ExtractMap(pairs) => FileTarget::ExtractMap(map(pairs)),
+                            FileTarget::Selected(selected) => {
+                                FileTarget::Selected(selected.clone())
+                            }
+                        };
+                        (fill(input), target)
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
+}
+
 /// The members one declared archive member matched, each mapped to where it landed.
 ///
 /// A folder's files share a source folder and an output folder, so the lockfile writes them as

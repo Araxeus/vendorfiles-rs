@@ -2143,6 +2143,20 @@ GitHub. `vendor add ripgreb` asks whether you meant `ripgrep`.
 Every program the registry knows is listed under
 [Programs you can add by name](#programs-you-can-add-by-name).
 
+### Programs with variants
+
+Some programs ship many variants from one release, like Nerd Fonts with one archive per font.
+Name the variant after a `:`, and a flavor after a `/` when the program lists flavors:
+
+```sh
+vendor add nerd-font:JetBrainsMono
+vendor add nerd-font:FiraCode/Mono
+```
+
+Each variant joins the same config entry, so `nerd-font` holds both fonts. `vendor remove
+nerd-font:FiraCode/Mono` takes one out and leaves the rest, and `vendor remove nerd-font` takes
+them all.
+
 ### Adding to the registry
 
 Anyone can add a program with a pull request. The

@@ -233,6 +233,26 @@ pub enum VendorError {
     #[error("could not install the font {font}: {reason}")]
     FontRegistration { font: String, reason: String },
 
+    /// `name:variant` for a program that ships no variants.
+    #[error("'{name}' has no variants, so '{name}:{typed}' names nothing. Use '{name}'")]
+    NoVariants { name: String, typed: String },
+
+    /// A program that ships variants, named without one.
+    #[error("'{name}' needs a variant, like '{name}:{example}'")]
+    NeedsVariant { name: String, example: String },
+
+    /// A variant that is not a plain name.
+    #[error("'{name}:{typed}' does not name a variant. Use letters, digits, '-', '_' and '.'")]
+    InvalidVariant { name: String, typed: String },
+
+    /// A flavor the program does not list.
+    #[error("'{name}' has no flavor '{flavor}'. It takes {known}")]
+    UnknownFlavor {
+        name: String,
+        flavor: String,
+        known: String,
+    },
+
     // ---- installers ----------------------------------------------------------------
     #[error(
         "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"

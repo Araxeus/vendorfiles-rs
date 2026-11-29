@@ -132,6 +132,20 @@
           "minItems": 1,
           "uniqueItems": true
         },
+        "variants": {
+          "description": "For a program that ships many variants from one release, like one archive per font. `vendor add <name>:<variant>/<flavor>` fills `{variant}` and `{flavor}` in its assets and members, and each variant added joins the same config entry.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["example"],
+          "properties": {
+            "example": { "type": "string", "minLength": 1, "description": "A variant to show in messages." },
+            "flavors": {
+              "type": "object",
+              "description": "What each flavor name fills `{flavor}` with. The empty name is what a bare variant takes.",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        },
         "vendorFolder": {
           "description": "Where the files land, for files that work in one place only, like an agent skill. Must be a folder under the home folder, like `~/.claude/skills/<name>`. Needs `version: 3`.",
           "type": "string",

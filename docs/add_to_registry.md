@@ -229,6 +229,27 @@ where its latest version comes from. Its assets are URLs, usually `{url}` or `{u
 CI checks it the same way as a GitHub program: it looks the version up through `latest`, then
 requests every host's asset.
 
+## Programs with variants
+
+A project that ships one archive per variant, like a font per archive, gets one entry instead of
+one per variant. `variants` names an example, and `{variant}` stands for whatever the user types
+after `name:`. `flavors` maps the part after `/` to `{flavor}`, with `""` for a bare variant:
+
+```yaml
+  nerd-font:
+    description: Nerd Fonts, one family per variant
+    repository: https://github.com/ryanoasis/nerd-fonts
+    variants:
+      example: JetBrainsMono
+      flavors: { "": NerdFont, Mono: NerdFontMono, Propo: NerdFontPropo }
+    asset: "{release}/{variant}.tar.xz"
+    member: ["{variant}{flavor}-*.ttf"]
+    install: font
+```
+
+`vendor add nerd-font:JetBrainsMono/Mono` then fetches `JetBrainsMono.tar.xz` and takes
+`JetBrainsMonoNerdFontMono-*.ttf`. A variant needs `version: 3`.
+
 ## Testing your entry
 
 [`registry.schema.json`](../registry.schema.json) describes the format, and `registry.yml` points

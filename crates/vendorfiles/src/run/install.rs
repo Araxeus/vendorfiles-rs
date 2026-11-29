@@ -43,10 +43,12 @@ async fn resolve_source(
     //
     // A name the registry knows but cannot install here fails outright. Searching GitHub for it
     // would find the same project, with no files to take from it.
+    // `name:variant/flavor` names a registry program, though it may hold a `/`.
+    let variant = source.contains(':') && !source.contains("://");
     let bare_name = !files_given
         && known.is_none()
         && !is_github_url(source)
-        && !is_owner_repo_shorthand(source);
+        && (variant || !is_owner_repo_shorthand(source));
     let (listed, unlisted) = if bare_name {
         look_up_registry(source, refresh).await?
     } else {
@@ -58,6 +60,11 @@ async fn resolve_source(
         Some(known.repository.to_owned())
     } else if let Some(listed) = listed.as_ref() {
         listed.repository.clone()
+    } else if variant {
+        bail!(
+            "'{source}' names a variant, but {} {unlisted}",
+            source.split(':').next().unwrap_or(source)
+        );
     } else if is_github_url(source) {
         Some(source.to_owned())
     } else if is_owner_repo_shorthand(source) {
@@ -541,6 +548,16 @@ fn chosen_files(
 ) -> Option<Vec<FileEntry>> {
     if let Some(given) = given {
         return Some(given.into_iter().map(FileEntry::Simple).collect());
+    }
+    // A variant adds its files to the ones the entry already has, so one entry holds them all.
+    if let (Some(listed), Some(files)) = (listed.filter(|l| l.variant.is_some()), &existing.files) {
+        let mut files = files.clone();
+        for file in &listed.files {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        return Some(files);
     }
     existing
         .files

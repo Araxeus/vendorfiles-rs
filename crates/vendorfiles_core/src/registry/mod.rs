@@ -92,9 +92,15 @@ impl Registry {
     ///
     /// Propagates [`resolve::for_host`] when the name is known but this platform is not covered.
     pub fn entry(&self, name: &str) -> Result<Option<Entry>> {
+        // `name:variant`, for a program that ships variants.
+        let (name, variant) = name
+            .split_once(':')
+            .map_or((name, None), |(name, variant)| (name, Some(variant)));
         match self.find(name) {
             Some((canonical, program)) => {
-                resolve::for_host(canonical, program, &resolve::host()).map(Some)
+                let mut entry = resolve::for_host(canonical, program, &resolve::host())?;
+                entry.choose_variant(program.variants.as_ref(), variant)?;
+                Ok(Some(entry))
             }
             None => Ok(None),
         }
@@ -365,6 +371,51 @@ programs:
         // An absent `ETag` clears the old one rather than leaving a stale match behind.
         super::store(dir.path(), &file, &tag, "version: 1\n", None).await;
         assert!(!tag.exists());
+    }
+
+    #[test]
+    fn a_variant_fills_its_files_and_is_checked() {
+        let registry = Registry::parse(
+            r#"
+version: 3
+programs:
+  nerd-font:
+    repository: https://github.com/ryanoasis/nerd-fonts
+    variants:
+      example: JetBrainsMono
+      flavors: { "": NerdFont, Mono: NerdFontMono }
+    asset: "{release}/{variant}.tar.xz"
+    member: ["{variant}{flavor}-*.ttf"]
+    install: font
+    targets: { linux-x86_64: x, windows-x86_64: x, macos-aarch64: x, macos-x86_64: x, linux-aarch64: x, windows-aarch64: x }
+  plain:
+    repository: https://github.com/a/b
+    asset: "{release}/b"
+    targets: { linux-x86_64: x, windows-x86_64: x, macos-aarch64: x, macos-x86_64: x, linux-aarch64: x, windows-aarch64: x }
+"#,
+        )
+        .unwrap();
+        let entry = registry.entry("nerd-font:FiraCode/Mono").unwrap().unwrap();
+        assert_eq!(entry.name, "nerd-font");
+        assert_eq!(entry.variant.as_deref(), Some("FiraCode/Mono"));
+        let text = serde_json::to_string(&entry.files).unwrap();
+        assert!(text.contains("{release}/FiraCode.tar.xz"), "{text}");
+        assert!(text.contains("FiraCodeNerdFontMono-*.ttf"), "{text}");
+
+        let message = |name: &str| registry.entry(name).unwrap_err().to_string();
+        assert_eq!(
+            message("nerd-font"),
+            "'nerd-font' needs a variant, like 'nerd-font:JetBrainsMono'"
+        );
+        assert_eq!(
+            message("nerd-font:FiraCode/Bold"),
+            "'nerd-font' has no flavor 'Bold'. It takes 'FiraCode/Mono'"
+        );
+        assert!(message("nerd-font:../x").contains("does not name a variant"));
+        assert_eq!(
+            message("plain:x"),
+            "'plain' has no variants, so 'plain:x' names nothing. Use 'plain'"
+        );
     }
 
     #[test]

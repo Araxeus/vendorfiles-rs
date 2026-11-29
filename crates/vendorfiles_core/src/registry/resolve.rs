@@ -44,6 +44,8 @@ fn executable_suffix(host: &str) -> &'static str {
 pub struct Entry {
     /// The canonical name, which becomes the config key.
     pub name: String,
+    /// The variant chosen, as typed after `name:`, for a program that ships variants.
+    pub variant: Option<String>,
     /// The program's other names, which a new config entry keeps.
     pub aliases: Vec<String>,
     /// The repository to install from, for a GitHub program.
@@ -268,6 +270,7 @@ fn into_tree(
 fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
     Entry {
         name: name.to_owned(),
+        variant: None,
         aliases: program.aliases.clone(),
         repository: program.repository.clone(),
         url: program.url.clone(),
@@ -300,6 +303,83 @@ fn check_vendor_folder(name: &str, program: &Program) -> Result<()> {
              not '{folder}'"
         ),
     })
+}
+
+impl Entry {
+    /// Fills `{variant}` and `{flavor}` with the variant `typed` after the name, as
+    /// `variant/flavor`.
+    ///
+    /// # Errors
+    ///
+    /// A program with variants needs one, a program without them takes none, and a variant must
+    /// be a plain name with a flavor the program lists.
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "`{variant}` and `{flavor}` are registry placeholders"
+    )]
+    pub fn choose_variant(
+        &mut self,
+        variants: Option<&super::schema::Variants>,
+        typed: Option<&str>,
+    ) -> Result<()> {
+        let name = || self.name.clone();
+        let (variants, typed) = match (variants, typed) {
+            (None, None) => return Ok(()),
+            (None, Some(typed)) => {
+                return Err(VendorError::NoVariants {
+                    name: name(),
+                    typed: typed.to_owned(),
+                });
+            }
+            (Some(variants), None) => {
+                return Err(VendorError::NeedsVariant {
+                    name: name(),
+                    example: variants.example.clone(),
+                });
+            }
+            (Some(variants), Some(typed)) => (variants, typed),
+        };
+        let (variant, flavor) = typed.split_once('/').unwrap_or((typed, ""));
+        let plain = |text: &str| {
+            !text.is_empty()
+                && !text.contains("..")
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        if !plain(variant) {
+            return Err(VendorError::InvalidVariant {
+                name: name(),
+                typed: typed.to_owned(),
+            });
+        }
+        let filled = match variants.flavors.get(flavor) {
+            Some(filled) => filled.as_str(),
+            None if flavor.is_empty() && variants.flavors.is_empty() => "",
+            None => {
+                return Err(VendorError::UnknownFlavor {
+                    name: name(),
+                    flavor: flavor.to_owned(),
+                    known: variants
+                        .flavors
+                        .keys()
+                        .filter(|key| !key.is_empty())
+                        .map(|key| format!("'{variant}/{key}'"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                });
+            }
+        };
+        let fill = |text: &str| {
+            text.replace("{variant}", variant)
+                .replace("{flavor}", filled)
+        };
+        self.files = crate::model::map_file_strings(&self.files, &fill);
+        self.url = self.url.as_deref().map(fill);
+        self.bin = self.bin.iter().map(|bin| fill(bin)).collect();
+        self.variant = Some(typed.to_owned());
+        Ok(())
+    }
 }
 
 /// Refuses an installer program whose host downloads anything but the one file it runs.

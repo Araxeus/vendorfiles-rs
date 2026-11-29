@@ -34,6 +34,18 @@ pub struct Document {
     pub programs: IndexMap<String, Program>,
 }
 
+/// The variants a program ships: any name its release holds, each in the flavors listed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variants {
+    /// A variant to show in messages, like `JetBrainsMono`.
+    pub example: String,
+    /// What each flavor name fills `{flavor}` with. The empty name is the one a bare variant
+    /// takes. Without any, `{flavor}` is empty.
+    #[serde(default)]
+    pub flavors: IndexMap<String, String>,
+}
+
 /// One installable program.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,6 +62,10 @@ pub struct Program {
     /// Where a program that is not on GitHub downloads from. Its assets reference it as `{url}`.
     #[serde(default)]
     pub url: Option<String>,
+    /// For a program that ships many variants from one release, like one archive per font.
+    /// `vendor add name:variant/flavor` fills `{variant}` and `{flavor}` in its files.
+    #[serde(default)]
+    pub variants: Option<Variants>,
     /// Where the latest version of a `url` program comes from: a page or a `.git` repository,
     /// and how to read the version out of a page.
     #[serde(default)]
@@ -145,6 +161,8 @@ impl Program {
             .flatten();
         if self.url.is_some() {
             Some("downloads from a url")
+        } else if self.variants.is_some() {
+            Some("installs variants")
         } else if self
             .install
             .as_ref()
