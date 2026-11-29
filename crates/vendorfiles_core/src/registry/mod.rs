@@ -492,9 +492,9 @@ programs:
                     // release, which looks reasonable and cannot be opened. A URL often has no
                     // extension at all, so a `url` program is left to the live members check.
                     if !on_the_web && matches!(target, crate::model::FileTarget::ExtractMap(_)) {
-                        const CONTAINERS: [&str; 15] = [
+                        const CONTAINERS: [&str; 16] = [
                             ".zip", ".tar", ".tgz", ".gz", ".txz", ".xz", ".tbz", ".tbz2", ".bz2",
-                            ".tzst", ".zst", ".br", ".7z", ".crx", ".xpi",
+                            ".tzst", ".zst", ".br", ".7z", ".rar", ".crx", ".xpi",
                         ];
                         assert!(
                             CONTAINERS.iter().any(|ext| asset.ends_with(ext)),

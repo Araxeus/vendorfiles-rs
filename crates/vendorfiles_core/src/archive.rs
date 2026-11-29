@@ -24,6 +24,8 @@ pub enum ArchiveKind {
     Tar,
     /// 7z: files packed into blocks, where a solid archive packs many files into one.
     SevenZip,
+    /// RAR, version 4 or 5.
+    Rar,
 }
 
 const TAR_MAGIC_OFFSET: usize = 257;
@@ -31,6 +33,8 @@ const TAR_HEADER_LEN: usize = 512;
 const TAR_CHECKSUM_OFFSET: usize = 148;
 const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
 const ZSTD_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
+/// RAR 4 follows this with `0x00`, and RAR 5 with `0x01 0x00`.
+const RAR_MAGIC: &[u8] = b"Rar!\x1a\x07";
 
 /// The 7z attribute bit that says the high 16 bits hold a Unix mode.
 const SEVEN_ZIP_UNIX_EXTENSION: u32 = 0x8000;
@@ -59,6 +63,9 @@ pub fn sniff(header: &[u8]) -> Option<ArchiveKind> {
     }
     if header.starts_with(ZSTD_MAGIC) {
         return Some(ArchiveKind::Compressed(Compression::Zstd));
+    }
+    if header.starts_with(RAR_MAGIC) {
+        return Some(ArchiveKind::Rar);
     }
     // A tar opens with its first member's name, which could spell bzip2's printable magic.
     if is_tar(header) {
@@ -115,6 +122,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
         Some(ArchiveKind::Tar) => untar(file, dest),
         Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
+        Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
     }
 }
 
@@ -165,6 +173,7 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
             uncompress_selected(archive, compression, file, dest, &mut selection)?;
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
+        Some(ArchiveKind::Rar) => rar::extract(archive, dest, Some(&mut selection))?,
     }
 
     if selection.satisfied() {
@@ -447,6 +456,7 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
+        Some(ArchiveKind::Rar) => rar::names(archive),
     }
 }
 
@@ -703,6 +713,118 @@ fn enclosed(name: &str) -> Option<PathBuf> {
 
 fn seven_zip_error(error: &sevenz_rust2::Error) -> VendorError {
     VendorError::Http(format!("cannot read the 7z archive: {error}"))
+}
+
+/// RAR archives, read through RARLAB's `UnRAR` library, which opens them by path.
+#[cfg(feature = "rar")]
+mod rar {
+    use std::path::Path;
+
+    use super::{S_IFLNK, S_IFMT, Selection, enclosed};
+    use crate::error::{Result, VendorError};
+
+    /// Extracts the regular files and folders of a RAR into `dest`, or only the members
+    /// `selection` asks for.
+    ///
+    /// Like 7z, symlinks and names that would escape `dest` are left out.
+    pub(super) fn extract(
+        archive: &Path,
+        dest: &Path,
+        mut selection: Option<&mut Selection>,
+    ) -> Result<()> {
+        let mut cursor = unrar::Archive::new(archive)
+            .open_for_processing()
+            .map_err(error)?;
+        while let Some(entry) = cursor.read_header().map_err(error)? {
+            let header = entry.entry();
+            let name = entry_name(&header.filename);
+            let out = selection.as_deref().map_or_else(
+                || enclosed(&name).map(|relative| dest.join(relative)),
+                |wanted| {
+                    wanted
+                        .target(dest, &name)
+                        .filter(|_| enclosed(&name).is_some())
+                },
+            );
+            let Some(out) = out else {
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            };
+            if header.is_directory() {
+                if selection.is_none() {
+                    std::fs::create_dir_all(&out)?;
+                }
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            }
+            if is_symlink(header.file_attr) {
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            // `UnRAR` writes the file, checks its CRC and carries a Unix mode across.
+            cursor = entry.extract_to(&out).map_err(error)?;
+            if let Some(wanted) = selection.as_deref_mut() {
+                wanted.claim(&out);
+                if wanted.satisfied() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The file paths a RAR holds, read from its headers alone.
+    pub(super) fn names(archive: &Path) -> Result<Vec<String>> {
+        let listing = unrar::Archive::new(archive)
+            .open_for_listing()
+            .map_err(error)?;
+        let mut names = Vec::new();
+        for header in listing {
+            let header = header.map_err(error)?;
+            if header.is_file() && !is_symlink(header.file_attr) {
+                names.push(entry_name(&header.filename));
+            }
+        }
+        Ok(names)
+    }
+
+    /// An entry's path with `/` separators. `UnRAR` on Windows reports `\`.
+    fn entry_name(path: &Path) -> String {
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Whether an entry's attributes are a Unix mode that marks a symlink.
+    const fn is_symlink(attributes: u32) -> bool {
+        attributes & S_IFMT == S_IFLNK
+    }
+
+    fn error(error: impl std::fmt::Display) -> VendorError {
+        VendorError::Http(format!("cannot read the RAR archive: {error}"))
+    }
+}
+
+/// A build without the `rar` feature, which refuses RAR archives.
+#[cfg(not(feature = "rar"))]
+mod rar {
+    use std::path::Path;
+
+    use super::Selection;
+    use crate::error::{Result, VendorError};
+
+    pub(super) fn extract(_: &Path, _: &Path, _: Option<&mut Selection>) -> Result<()> {
+        Err(unsupported())
+    }
+
+    pub(super) fn names(_: &Path) -> Result<Vec<String>> {
+        Err(unsupported())
+    }
+
+    fn unsupported() -> VendorError {
+        VendorError::Http("this build of vendor cannot read RAR archives".to_owned())
+    }
 }
 
 /// Unwraps a CRX container and extracts the ZIP inside it.
@@ -1790,5 +1912,80 @@ mod tests {
             error.starts_with("cannot decompress the zstd data: "),
             "{error}"
         );
+    }
+
+    /// RAR test archives. `WinRAR` 7 made the RAR 5 pair from `tool/bin/tool` ("hi"),
+    /// `tool/README` ("docs") and an empty `tool/empty/`, once plain and once solid. RAR 4 comes
+    /// from the `unrar` crate's test data and holds `VERSION`.
+    #[cfg(feature = "rar")]
+    mod rar_fixtures {
+        pub const TOOL: &[u8] = include_bytes!("../tests/fixtures/rar/tool.rar");
+        pub const TOOL_SOLID: &[u8] = include_bytes!("../tests/fixtures/rar/tool-solid.rar");
+        pub const RAR4: &[u8] = include_bytes!("../tests/fixtures/rar/rar4.rar");
+        /// 4 KiB of random bytes, stored uncompressed as `blob.bin`.
+        pub const BLOB: &[u8] = include_bytes!("../tests/fixtures/rar/blob.rar");
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_4_and_5_are_sniffed_from_their_magic_bytes() {
+        assert_eq!(sniff(rar_fixtures::TOOL), Some(ArchiveKind::Rar));
+        assert_eq!(sniff(rar_fixtures::RAR4), Some(ArchiveKind::Rar));
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_5_archives_extract_list_and_select() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("tool.rar", rar_fixtures::TOOL),
+            ("tool-solid.rar", rar_fixtures::TOOL_SOLID),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+
+            let mut listed = super::members(&path).unwrap();
+            listed.sort();
+            assert_eq!(listed, ["tool/README", "tool/bin/tool"], "{name}");
+
+            let all = dir.path().join(format!("all-{name}"));
+            extract(&path, &all).unwrap();
+            assert_eq!(std::fs::read(all.join("tool/README")).unwrap(), b"docs");
+            assert_eq!(std::fs::read(all.join("tool/bin/tool")).unwrap(), b"hi");
+            assert!(all.join("tool/empty").is_dir(), "{name}");
+
+            let picked = dir.path().join(format!("picked-{name}"));
+            super::extract_members(&path, &picked, &["tool/bin/tool".to_owned()]).unwrap();
+            assert_eq!(std::fs::read(picked.join("tool/bin/tool")).unwrap(), b"hi");
+            assert!(!picked.join("tool/README").exists(), "{name}");
+        }
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_4_archives_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.rar");
+        std::fs::write(&path, rar_fixtures::RAR4).unwrap();
+
+        assert_eq!(super::members(&path).unwrap(), ["VERSION"]);
+        let out = dir.path().join("out");
+        super::extract_members(&path, &out, &["VERSION".to_owned()]).unwrap();
+        assert!(out.join("VERSION").is_file());
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn a_rar_cut_inside_an_entry_says_so() {
+        // `UnRAR` reads a cut at an entry boundary as the archive's end. A short download fails
+        // before it gets here, since the body falls short of its length.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.rar");
+        std::fs::write(&path, &rar_fixtures::BLOB[..2048]).unwrap();
+
+        let error = extract(&path, &dir.path().join("out"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("cannot read the RAR archive"), "{error}");
     }
 }

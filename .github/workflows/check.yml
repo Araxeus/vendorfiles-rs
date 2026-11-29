@@ -48,6 +48,10 @@ jobs:
       - name: Cargo check
         run: cargo check --workspace --all-targets
 
+      # The build without the default `rar` feature needs no C++ compiler.
+      - name: Cargo check without rar
+        run: cargo check --package vendorfiles --no-default-features
+
       - name: Tests
         run: cargo test --workspace
 

@@ -134,6 +134,9 @@ vendorfiles is [on crates.io](https://crates.io/crates/vendorfiles):
 cargo install vendorfiles
 ```
 
+It builds RARLAB's `UnRAR` source to read `.rar` files, so it needs a C++ compiler. Add
+`--no-default-features` to build without RAR support.
+
 #### From source
 
 ```bash
@@ -889,7 +892,7 @@ files = [
 </details>
 <!-- /formats -->
 
-- The supported formats are zip, tar, 7z and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
+- The supported formats are zip, tar, 7z, rar and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
   brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
   detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
   name marks it.

@@ -42,7 +42,7 @@
 #
 # `member` is the path inside the asset. Leave it out when the asset *is* the executable, and add
 # `as` when its name is not the command you would type (`ox-macos` -> `ox`). An asset that names a
-# member must be a container the extractor reads: zip, tar, 7z, crx, xpi, or gz, xz, bz2, zst or br,
+# member must be a container the extractor reads: zip, tar, 7z, rar, crx, xpi, or gz, xz, bz2, zst or br,
 # alone or around a tar.
 #
 # A `member` may also name more than one file, for a program whose executable cannot run alone.

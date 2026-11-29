@@ -12,6 +12,11 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["rar"]
+# Reads `.rar` archives. Needs a C++ compiler to build.
+rar = ["dep:unrar"]
+
 [dependencies]
 # The Windows launcher `bin` copies for each command. Unix builds never reference its shims, so
 # they add nothing there.
@@ -44,6 +49,7 @@ tar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+unrar = { workspace = true, optional = true }
 toml_edit.workspace = true
 yaml-edit.workspace = true
 zip.workspace = true

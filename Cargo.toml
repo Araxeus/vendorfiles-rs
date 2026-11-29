@@ -15,7 +15,8 @@ keywords = ["vendor", "package-manager", "github", "cli", "files"]
 categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
-vendorfiles_core = { path = "crates/vendorfiles_core", version = "2.4.0" }
+# Default features off, so `vendorfiles` decides whether `rar` is in.
+vendorfiles_core = { path = "crates/vendorfiles_core", version = "2.4.0", default-features = false }
 winshim = { path = "crates/winshim", version = "0.1.0" }
 
 anyhow = "1.0.105"
@@ -138,6 +139,9 @@ serde_yaml_ng = "0.10"
 tar = "0.4.46"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
+# `.rar` archives, through RARLAB's UnRAR source. It is C++, so the `rar` feature that pulls it in
+# can be turned off for a build without a C++ compiler.
+unrar = "0.5.8"
 tokio = { version = "1.54.1", features = [
     "rt-multi-thread",
     "macros",
