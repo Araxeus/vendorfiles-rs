@@ -115,6 +115,9 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         }
         Err(error) => return Err(explain(error, config_location.as_deref()).await),
     };
+    if matches!(cli.command, Command::Install { .. }) {
+        warn_about_package_json(&workspace, config_location.as_deref()).await;
+    }
 
     // Listing reads the file and nothing else, so it stops here rather than paying for a
     // credential lookup and a display it would never draw on.
@@ -166,6 +169,23 @@ fn offers_config(
         _ => false,
     };
     missing && matches!(command, Command::Install { dry_run: false, .. }) && init::can_ask(plain)
+}
+
+/// Warns when `install` passed over a `package.json` without vendor keys and fell back to the
+/// `DEFAULT_VENDOR_CONFIG` config, since the user likely expected the project's own.
+async fn warn_about_package_json(workspace: &Workspace, config: Option<&str>) {
+    let start = vendorfiles_core::config::search_start(config);
+    let Some(package_json) = vendorfiles_core::config::unclaimed_package_json(&start).await else {
+        return;
+    };
+    let config_path = &workspace.file.settings.path;
+    if config_path.parent() == package_json.parent() {
+        return;
+    }
+    vendorfiles_core::ui::warning(format!(
+        "package.json has no vendor keys, so this installs into {}. Run vendor init to give this folder its own config.",
+        config_path.display()
+    ));
 }
 
 /// Adds the way out to a missing-config error.

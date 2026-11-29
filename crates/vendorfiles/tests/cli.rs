@@ -587,6 +587,28 @@ fn a_bare_package_json_is_named_in_the_missing_config_error() {
 }
 
 #[test]
+fn install_warns_when_a_bare_package_json_sends_it_to_the_default_config() {
+    let fallback = project(r#"{"vendorDependencies":{}}"#);
+    let dir = npm_project(r#"{"name": "app"}"#);
+    // Fails before downloading anything, after the warning.
+    let out = vendor_with_default_config(dir.path(), fallback.path(), &["add", "a/b"]);
+    assert!(
+        stderr(&out).contains("WARNING: package.json has no vendor keys, so this installs into"),
+        "{}",
+        stderr(&out)
+    );
+
+    // A config of the folder's own wins over package.json, so there is nothing to warn about.
+    std::fs::write(
+        dir.path().join("vendor.json"),
+        r#"{"vendorDependencies":{}}"#,
+    )
+    .unwrap();
+    let out = vendor_with_default_config(dir.path(), fallback.path(), &["add", "a/b"]);
+    assert!(!stderr(&out).contains("WARNING"), "{}", stderr(&out));
+}
+
+#[test]
 fn a_package_json_with_any_vendor_key_is_a_config() {
     for key in ["vendorConfig", "vendorDependencies", "defaultVendorOptions"] {
         let dir = npm_project(&format!(r#"{{"name": "app", "{key}": {{}}}}"#));
