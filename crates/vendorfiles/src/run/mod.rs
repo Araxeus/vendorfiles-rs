@@ -4,6 +4,7 @@ mod completions;
 mod config;
 mod init;
 mod install;
+mod report;
 mod search;
 
 use anyhow::{Result, bail};
@@ -89,6 +90,10 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
 pub async fn dispatch(cli: Cli) -> Result<()> {
     if let Some(result) = dispatch_without_workspace(&cli).await {
         return result;
+    }
+
+    if let Some(complaint) = cli.command.dry_run_misuse() {
+        bail!(complaint);
     }
 
     // Set before the session builds its display: `--pr` means stdout is a machine-readable
@@ -208,25 +213,41 @@ async fn explain(error: VendorError, config: Option<&str>) -> anyhow::Error {
 
 async fn run_command(session: &mut Session, command: Command) -> Result<()> {
     match command {
-        Command::Sync { force, .. } => {
-            session
-                .sync(SyncOptions {
-                    should_update: false,
-                    force,
-                    show_outdated_only: false,
-                })
-                .await?;
+        Command::Sync {
+            force,
+            dry_run,
+            offline,
+            ..
+        } => {
+            let options = SyncOptions {
+                should_update: false,
+                force,
+                show_outdated_only: false,
+            };
+            if dry_run {
+                report_all(session, &options, offline).await?;
+            } else {
+                session.sync(options).await?;
+            }
         }
 
-        Command::Update { names, .. } => {
-            if names.is_empty() {
-                session
-                    .sync(SyncOptions {
-                        should_update: true,
-                        force: false,
-                        show_outdated_only: false,
-                    })
-                    .await?;
+        Command::Update {
+            names,
+            dry_run,
+            offline,
+            ..
+        } => {
+            let options = SyncOptions {
+                should_update: true,
+                force: false,
+                show_outdated_only: false,
+            };
+            if dry_run && names.is_empty() {
+                report_all(session, &options, offline).await?;
+            } else if dry_run {
+                report_named(session, names, offline).await?;
+            } else if names.is_empty() {
+                session.sync(options).await?;
             } else {
                 for name in names {
                     let name = config_name(session, name);
@@ -254,9 +275,6 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             offline,
             ..
         } => {
-            if offline && !dry_run {
-                bail!("--offline only works with --dry-run, since installing has to download");
-            }
             install_all(
                 session,
                 &sources,
@@ -371,8 +389,54 @@ async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Resul
     Ok(())
 }
 
+/// `sync --dry-run` and `update --dry-run` for the whole config.
+async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> Result<()> {
+    let plans = session.plan_all(options, offline).await?;
+    if plans.is_empty() {
+        vendorfiles_core::ui::info(session.workspace.no_dependencies_notice());
+        return Ok(());
+    }
+    report::print_all(&plans);
+    report::print_offline_update_note(offline && options.should_update);
+    report::print_nothing_written();
+    Ok(())
+}
+
+/// `update <names> --dry-run`.
+async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> Result<()> {
+    let options = InstallOptions {
+        should_update: true,
+        ..InstallOptions::default()
+    };
+    let mut plans = Vec::with_capacity(names.len());
+    for name in names {
+        let name = config_name(session, name);
+        let dependency = upgradable(session, &name)?;
+        plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
+    }
+    report::print_all(&plans);
+    report::print_offline_update_note(offline);
+    report::print_nothing_written();
+    Ok(())
+}
+
 /// `vendor update <name>` - re-resolve one dependency to its latest version.
 async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
+    let dependency = upgradable(session, name)?;
+    session
+        .install(
+            dependency,
+            InstallOptions {
+                should_update: true,
+                ..InstallOptions::default()
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// The dependency `update <name>` would move, once it is known to be one that can move.
+fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Dependency> {
     let entry = session
         .workspace
         .dependencies
@@ -395,15 +459,5 @@ async fn upgrade_one(session: &mut Session, name: &str) -> Result<()> {
     if entry.is_url() {
         entry.validate(name)?;
     }
-    let dependency = entry.resolve(name)?;
-    session
-        .install(
-            dependency,
-            InstallOptions {
-                should_update: true,
-                ..InstallOptions::default()
-            },
-        )
-        .await?;
-    Ok(())
+    Ok(entry.resolve(name)?)
 }

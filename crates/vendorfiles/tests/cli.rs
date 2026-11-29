@@ -116,26 +116,50 @@ fn expected_help(name: &str) -> String {
     let reference = fixture(name);
     match name {
         "root" => expected_root_help(&reference),
-        "sync" => reference.replace(
-            "  -f, --force  Force sync
+        "sync" => reference
+            .replace(
+                "  -f, --force  Force sync
   -h, --help   display help for command",
-            &format!(
-                "{:<23}Force sync
+                &format!(
+                    "{:<23}Force sync
+{:<23}{DRY_RUN} syncing does, change nothing
+{:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
-                "  -f, --force", "  --allow-installers", "  -h, --help"
-            ),
-        ),
+                    "  -f, --force",
+                    "  --dry-run",
+                    "  --offline",
+                    "  --allow-installers",
+                    "  -h, --help"
+                ),
+            )
+            .replace("    vendor sync -f
+", "    vendor sync -f
+    vendor sync --dry-run
+"),
         "update" => reference
             .replace(
                 "  -p|--pr     Output pull request text for gh action (default: false)
   -h, --help  display help for command",
                 &format!(
                     "{:<23}Output pull request text for gh action (default: false)
+{:<23}{DRY_RUN} updating does, change nothing
+{:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
-                    "  --pr", "  --allow-installers", "  -h, --help"
+                    "  --pr",
+                    "  --dry-run",
+                    "  --offline",
+                    "  --allow-installers",
+                    "  -h, --help"
                 ),
+            )
+            .replace(
+                "    vendor update React Express
+",
+                "    vendor update React Express
+    vendor update --dry-run
+",
             )
             .replace(
                 "Usage: vendor update|upgrade ",
@@ -166,6 +190,7 @@ fn expected_help(name: &str) -> String {
 
 /// What `--allow-installers` says in every help screen that lists it.
 const ALLOW_INSTALLERS: &str = "Run installers from a config that is not your own";
+const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
 ///
@@ -282,7 +307,7 @@ or name of repo to search for, and may pin a version as source@version.",
                 "  --dry-run",
                 "Print the entry and what installing does, change nothing",
                 "  --offline",
-                "With --dry-run, skip the GitHub lookups",
+                "With --dry-run, skip the network",
                 "  --list",
                 "List programs installable by name",
                 "  --allow-installers",
@@ -409,7 +434,7 @@ fn the_script_covers_the_help_and_version_surface() {
         "vendor,help)",
         r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
-        r#"opts="-f -h -c -p --force --allow-installers --help --config --plain"#,
+        r#"opts="-f -h -c -p --force --dry-run --offline --allow-installers --help --config --plain"#,
     ] {
         assert!(
             script.contains(expected),
@@ -768,6 +793,60 @@ fn init_refuses_what_it_cannot_create() {
         assert_eq!(code(&out), 1, "{args:?}");
     }
     assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn sync_dry_run_lists_what_it_would_fetch_and_writes_nothing() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"repository":"https://github.com/a/b","version":"v2","files":["LICENSE",{"{release}/tool-{version}.zip":["tool"]}]}}}"#,
+    );
+    let out = vendor(dir.path(), &["sync", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("\u{1b}]8;;\u{1b}\\ v2\n"), "{printed}");
+    assert!(printed.contains("LICENSE"), "{printed}");
+    assert!(printed.contains("tool-2.zip  → tool"), "{printed}");
+    assert!(printed.contains("2 files"), "{printed}");
+    assert!(printed.contains("nothing was downloaded or written"), "{printed}");
+    assert!(!printed.contains("INFO"), "{printed}");
+    assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn update_dry_run_offline_says_it_did_not_look_for_newer_versions() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"repository":"https://github.com/a/b","version":"v2","files":["LICENSE"]}}}"#,
+    );
+    for args in [
+        vec!["update", "--dry-run", "--offline"],
+        vec!["update", "tool", "--dry-run", "--offline"],
+    ] {
+        let out = vendor(dir.path(), &args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(
+            stdout(&out).contains("newer versions were not looked up"),
+            "{args:?}: {}",
+            stdout(&out)
+        );
+    }
+}
+
+#[test]
+fn dry_run_flags_refuse_what_they_cannot_do() {
+    let dir = project(r#"{"vendorDependencies":{}}"#);
+    for (args, message) in [
+        (vec!["sync", "--offline"], "--offline only works with --dry-run"),
+        (vec!["update", "--offline"], "--offline only works with --dry-run"),
+        (vec!["add", "rg", "--offline"], "--offline only works with --dry-run"),
+        (
+            vec!["update", "--pr", "--dry-run"],
+            "can't be combined with --dry-run",
+        ),
+    ] {
+        let out = vendor(dir.path(), &args);
+        assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
+        assert_eq!(code(&out), 1, "{args:?}");
+    }
 }
 
 #[test]
@@ -1881,7 +1960,10 @@ fn add_by_alias_reuses_the_entry_it_names() {
     let out = vendor_with_registry(dir.path(), &["add", "rg", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
-    assert!(printed.contains("ripgrep would be added as"), "{printed}");
+    assert!(
+        printed.contains("ripgrep 14.0.0 would be added as"),
+        "{printed}"
+    );
     assert!(!printed.contains("\"rg\": {"), "{printed}");
 }
 
@@ -1897,7 +1979,7 @@ fn add_by_alias_means_the_entry_the_alias_names() {
     let out = vendor_with_registry(dir.path(), &["add", "vf", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("vendorfiles-rs would be added as"),
+        stdout(&out).contains("vendorfiles-rs v1.0.0 would be added as"),
         "{}",
         stdout(&out)
     );

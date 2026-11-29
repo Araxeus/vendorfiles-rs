@@ -1,5 +1,8 @@
 //! What an install would do, worked out without downloading or writing anything.
 //!
+//! An offline plan asks nothing at all. It takes the pinned or configured version, and leaves
+//! release assets as the names or patterns the config gives, unsized.
+//!
 //! The plan costs the version lookup a real install makes first. A release asset's size comes
 //! with that lookup, and a `url` file's size costs one request that is dropped once its headers
 //! arrive. A repository file goes unsized, since asking for its size would spend API quota.
@@ -10,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::error::Result;
 use crate::lockfile::{previous_entry, saved_folder};
 use crate::model::{Dependency, FileSpec, FileTarget, Source, flatten_files};
-use crate::ops::{InstallOptions, Session};
+use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::is_selection;
 use crate::template::{is_release_path, replace_version, strip_release_prefix};
 use crate::url_source;
@@ -32,6 +35,12 @@ pub struct PlannedDownload {
 /// What installing a dependency would do.
 #[derive(Debug, Clone)]
 pub struct InstallPlan {
+    /// The dependency's name in the config.
+    pub name: String,
+    /// Where a person can look the dependency up.
+    pub link: String,
+    /// The version the config holds now, if any.
+    pub previous_version: Option<String>,
     /// The version it would install. Empty for an unversioned `url` dependency.
     pub version: String,
     /// Where its files would go.
@@ -42,6 +51,7 @@ pub struct InstallPlan {
     pub installer: bool,
     /// Whether that installer would be refused, because the config is not the user's own.
     pub installer_refused: bool,
+    /// Empty when it is up to date, since nothing would be fetched.
     pub downloads: Vec<PlannedDownload>,
     /// Commands it would expose at the top of the folder.
     pub links: Vec<String>,
@@ -62,7 +72,7 @@ impl InstallPlan {
 }
 
 impl Session {
-    /// Works out what installing `dependency` would do.
+    /// Works out what installing `dependency` would do. `offline` asks nothing of the network.
     ///
     /// # Errors
     ///
@@ -72,10 +82,21 @@ impl Session {
         &self,
         dependency: Dependency,
         options: &InstallOptions,
+        offline: bool,
     ) -> Result<InstallPlan> {
         let mut dependency = dependency;
-        let version = self.decide_version(&dependency, options).await?;
-        self.attach_values(&mut dependency, &version).await?;
+        let version = if offline {
+            options
+                .new_version
+                .clone()
+                .filter(|version| !version.is_empty())
+                .or_else(|| dependency.version.clone())
+                .unwrap_or_default()
+        } else {
+            let version = self.decide_version(&dependency, options).await?;
+            self.attach_values(&mut dependency, &version).await?;
+            version
+        };
 
         let folder = self
             .workspace
@@ -87,9 +108,15 @@ impl Session {
                 .needs_update(&dependency, &lockfile_path, &folder, &version)
                 .await;
 
+        // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
-        for spec in flatten_files(&dependency.files) {
-            downloads.push(self.planned_download(&dependency, &spec, &version).await?);
+        if !up_to_date {
+            for spec in flatten_files(&dependency.files) {
+                downloads.push(
+                    self.planned_download(&dependency, &spec, &version, offline)
+                        .await?,
+                );
+            }
         }
 
         let installer = dependency.installer.is_some();
@@ -136,6 +163,9 @@ impl Session {
         };
 
         Ok(InstallPlan {
+            name: dependency.name.clone(),
+            link: dependency.link().into_owned(),
+            previous_version: dependency.version.clone(),
             version,
             folder,
             up_to_date,
@@ -152,11 +182,42 @@ impl Session {
         })
     }
 
+    /// Plans every dependency the way `sync` or `update` would treat it, in config order.
+    ///
+    /// The lookups run concurrently, as in a real run.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error in config order: an invalid entry, or what
+    /// [`plan_install`](Self::plan_install) failed with.
+    pub async fn plan_all(&self, options: &SyncOptions, offline: bool) -> Result<Vec<InstallPlan>> {
+        let mut planned = Vec::with_capacity(self.workspace.dependencies.len());
+        for (name, raw) in &self.workspace.dependencies {
+            raw.validate(name)?;
+            let dependency = raw.resolve(name)?;
+            let install = InstallOptions {
+                should_update: !dependency.locked && options.should_update,
+                force: options.force,
+                ..InstallOptions::default()
+            };
+            planned.push((dependency, install));
+        }
+        futures_util::future::join_all(planned.into_iter().map(
+            |(dependency, install)| async move {
+                Box::pin(self.plan_install(dependency, &install, offline)).await
+            },
+        ))
+        .await
+        .into_iter()
+        .collect()
+    }
+
     async fn planned_download(
         &self,
         dependency: &Dependency,
         spec: &FileSpec,
         version: &str,
+        offline: bool,
     ) -> Result<PlannedDownload> {
         let selection = !dependency.is_url() && is_selection(&spec.input);
         let outputs = if selection {
@@ -166,6 +227,15 @@ impl Session {
         };
         let (source, size) = match &dependency.source {
             _ if selection => (spec.input.clone(), None),
+            // Without a version there is nothing to put in the name, so it stays as written.
+            Source::GitHub(_) if offline && is_release_path(&spec.input) => {
+                let asset = if version.is_empty() {
+                    spec.input.clone()
+                } else {
+                    replace_version(&spec.input, version)
+                };
+                (strip_release_prefix(&asset), None)
+            }
             Source::GitHub(repo) if is_release_path(&spec.input) => {
                 let asset = strip_release_prefix(&replace_version(&spec.input, version));
                 let (name, size) = self
@@ -178,7 +248,11 @@ impl Session {
             Source::GitHub(_) => (spec.input.clone(), None),
             Source::Url(source) => {
                 let url = source.download_url(&spec.input, version);
-                let size = url_source::content_length(self.github.http(), &url).await;
+                let size = if offline {
+                    None
+                } else {
+                    url_source::content_length(self.github.http(), &url).await
+                };
                 (url, size)
             }
         };
@@ -230,7 +304,7 @@ mod tests {
             .resolve("tool")
             .unwrap();
         session
-            .plan_install(dependency, &InstallOptions::default())
+            .plan_install(dependency, &InstallOptions::default(), false)
             .await
             .unwrap()
     }

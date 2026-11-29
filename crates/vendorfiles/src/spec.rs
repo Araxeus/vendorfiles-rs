@@ -168,6 +168,18 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+            OptionSpec {
+                short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
+            },
+            OptionSpec {
+                short: None,
                 long: "--allow-installers",
                 arity: Arity::None,
                 display: "--allow-installers",
@@ -186,6 +198,18 @@ pub const COMMANDS: &[CommandSpec] = &[
                 long: "--pr",
                 arity: Arity::None,
                 display: "--pr",
+            },
+            OptionSpec {
+                short: None,
+                long: "--dry-run",
+                arity: Arity::None,
+                display: "--dry-run",
+            },
+            OptionSpec {
+                short: None,
+                long: "--offline",
+                arity: Arity::None,
+                display: "--offline",
             },
             OptionSpec {
                 short: None,

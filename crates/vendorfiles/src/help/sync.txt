@@ -4,10 +4,13 @@ Sync all dependencies in the config file
 
 Options:
   -f, --force          Force sync
+  --dry-run            Print what syncing does, change nothing
+  --offline            With --dry-run, skip the network
   --allow-installers   Run installers from a config that is not your own
   -h, --help           display help for command
 
 Examples:
     vendor sync
     vendor sync -f
+    vendor sync --dry-run
 

@@ -739,9 +739,6 @@ fn merge_install_entry(
 }
 
 /// `install --dry-run`: the entry as it would be written, then what installing it would do.
-///
-/// `offline` skips the plan, which is the one part that asks GitHub, and reports only the entry
-/// and where it would go.
 async fn report_plan(
     session: &Session,
     name: &str,
@@ -750,23 +747,11 @@ async fn report_plan(
     options: &InstallOptions,
     offline: bool,
 ) -> Result<()> {
-    let installer = dependency.installer.is_some();
-    let folder = session
-        .workspace
-        .dependency_folder(entry.folder_key(), name);
-    let plan = if offline {
-        None
-    } else {
-        // Boxed: the plan holds every lookup an install makes first.
-        Some(Box::pin(session.plan_install(dependency, options)).await?)
-    };
+    // Boxed: the plan holds every lookup an install makes first.
+    let plan = Box::pin(session.plan_install(dependency, options, offline)).await?;
 
     // The entry is written with the version the install settles on.
-    let version = plan
-        .as_ref()
-        .map(|plan| plan.version.clone())
-        .or_else(|| options.new_version.clone())
-        .filter(|version| !version.is_empty());
+    let version = Some(plan.version.clone()).filter(|version| !version.is_empty());
     if version.is_some() {
         entry.version.clone_from(&version);
     }
@@ -783,105 +768,13 @@ async fn report_plan(
     let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(wrapper))?;
 
     match &version {
-        Some(version) if plan.is_some() => ui::info(format!("{name} {version} would be added as:")),
-        _ => ui::info(format!("{name} would be added as:")),
+        Some(version) => ui::info(format!("{name} {version} would be added as:")),
+        None => ui::info(format!("{name} would be added as:")),
     }
     vendorfiles_core::progress::print_out(&rendered);
-    let lines = match &plan {
-        Some(plan) => plan_lines(name, plan),
-        None if installer => vec![INSTALLER_RUNS.to_owned()],
-        None => vec![format!("files would be written to {}", folder.display())],
-    };
-    for line in lines {
-        ui::info(line);
-    }
-    ui::info("nothing was downloaded or written");
+    super::report::print_details(&plan);
+    super::report::print_nothing_written();
     Ok(())
-}
-
-const INSTALLER_RUNS: &str = "the installer would run silently, and nothing would be kept on disk";
-
-/// What a plan would do, one `INFO` line each, with the downloads under the line that counts
-/// them.
-fn plan_lines(name: &str, plan: &vendorfiles_core::InstallPlan) -> Vec<String> {
-    use std::fmt::Write;
-
-    use vendorfiles_core::progress::view::human;
-
-    if plan.up_to_date {
-        return vec![format!(
-            "{name} is already installed at this version, so nothing would change"
-        )];
-    }
-    let mut lines = Vec::new();
-    let count = plan.downloads.len();
-    let noun = if count == 1 { "file" } else { "files" };
-    let (bytes, unknown) = plan.total_size();
-    let total = match (bytes, unknown) {
-        (0, _) => String::new(),
-        (bytes, false) => format!(", {}", human(bytes)),
-        (bytes, true) => format!(", {} plus files of unknown size", human(bytes)),
-    };
-    let mut downloads = format!("it would download {count} {noun}{total}:");
-    for download in &plan.downloads {
-        downloads.push_str(
-            "
-  ",
-        );
-        downloads.push_str(&download.source);
-        if let Some(size) = download.size {
-            let _ = write!(downloads, "  {}", human(size));
-        }
-        if download.selection {
-            downloads.push_str("  (matched when it installs)");
-        } else if !download.outputs.iter().eq([&download.source]) {
-            let _ = write!(downloads, "  → {}", download.outputs.join(", "));
-        }
-    }
-    lines.push(downloads);
-
-    if plan.installer_refused {
-        lines.push(
-            "the installer would not run, because this config is not your own. --allow-installers runs it"
-                .to_owned(),
-        );
-    } else if plan.installer {
-        lines.push(INSTALLER_RUNS.to_owned());
-    } else {
-        lines.push(format!(
-            "files would be written to {}",
-            plan.folder.display()
-        ));
-    }
-    if !plan.links.is_empty() {
-        lines.push(format!(
-            "it would add the command(s) {}",
-            plan.links.join(", ")
-        ));
-    }
-    if !plan.shortcuts.is_empty() {
-        lines.push(format!(
-            "it would add the Start menu shortcut(s) {}",
-            plan.shortcuts.join(", ")
-        ));
-    }
-    if !plan.removed.is_empty() {
-        let removed: Vec<String> = plan
-            .removed
-            .iter()
-            .map(|path| {
-                path.strip_prefix(&plan.folder)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string()
-            })
-            .collect();
-        lines.push(format!(
-            "it would delete what the last install left: {}",
-            removed.join(", ")
-        ));
-    }
-    lines
 }
 
 #[cfg(test)]

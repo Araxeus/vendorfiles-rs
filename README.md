@@ -2016,6 +2016,10 @@ The new config links the [JSON Schema](#json-schema), so editors can complete an
 downloads them again even when they're up to date. `vendor` checks the [lockfile](#lockfile) to see
 what's out of date.
 
+`--dry-run` lists what each out-of-date dependency would download, where it would go, and what it
+would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
+show as written in the config, without sizes.
+
 ---
 
 ### `vendor update`
@@ -2030,6 +2034,16 @@ vendor update React Express
 
 `--pr` prints a Markdown summary of the changes, ready to use as a pull request description from a
 GitHub Action. [Locked](#locking-a-dependency) dependencies are skipped.
+
+`--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
+With `--offline` it can't look for newer versions, so it shows the configured ones.
+
+---
+
+### `vendor outdated`
+
+`vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
+version links to its release page and shows how long ago it came out.
 
 ---
 
@@ -2050,7 +2064,7 @@ source to a version with `source@version`, like `vendor add fd@v10.2.0`.
 
 `--dry-run` resolves the version and lists each download with its size, the files it writes, and
 any files from an earlier install that it would delete. That costs the one GitHub lookup a real
-install starts with. `--offline` skips it and prints only the entry.
+install starts with. `--offline` skips it, and uses the pinned or configured version.
 
 When the folder has no config, `vendor install` offers to create one first, as
 [`vendor init`](#vendor-init) would.
@@ -2060,7 +2074,7 @@ When the folder has no config, `vendor install` offers to create one first, as
 | `-f, --files <files...>` | The files to download. A registry program needs none. |
 | `-n, --name [name]` | The name to give the dependency in the config |
 | `--dry-run` | Print the entry and what installing it would do, and change nothing |
-| `--offline` | With `--dry-run`, skip the GitHub lookups |
+| `--offline` | With `--dry-run`, skip the network |
 | `--list` | List the programs you can add by name, like `vendor search` |
 | `--refresh` | Check the program registry for changes now |
 
