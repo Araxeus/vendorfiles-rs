@@ -188,10 +188,11 @@ fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> R
         .filter(|key| key.is_font() || is_windows(host));
     let runs_installer = installer.as_ref().and_then(InstallKey::options).is_some();
     let bin = program.bin_for(host);
-    let (files, bin) = if bin.is_empty() || runs_installer {
-        (files, Vec::new())
-    } else {
+    let tree = !(bin.is_empty() || runs_installer);
+    let (files, bin) = if tree {
         into_tree(name, host, files, bin)?
+    } else {
+        (files, Vec::new())
     };
     no_file_written_twice(name, host, &files)?;
     if runs_installer {
@@ -204,7 +205,32 @@ fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> R
     let mut entry = entry(name, program, files);
     entry.install = installer;
     entry.bin = bin;
+    // A shortcut's paths are written as the program lays out its files: `{exe}` for the host,
+    // and inside the tree when there is one.
+    let tree = tree.then(|| tree_folder(name));
+    entry.shortcut = entry.shortcut.take().map(|value| {
+        map_strings(&value, &|path| {
+            let path = path.replace("{exe}", executable_suffix(host));
+            tree.as_ref()
+                .map_or_else(|| path.clone(), |tree| format!("{tree}{path}"))
+        })
+    });
     Ok(entry)
+}
+
+/// `value` with `fill` applied to every string in it.
+fn map_strings(value: &serde_json::Value, fill: &dyn Fn(&str) -> String) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(fill(text)),
+        serde_json::Value::Array(items) => {
+            items.iter().map(|item| map_strings(item, fill)).collect()
+        }
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| (key.clone(), map_strings(item, fill)))
+            .collect(),
+        other => other.clone(),
+    }
 }
 
 /// The folder a program with `bin` keeps its tree in, inside the dependency folder.
@@ -411,6 +437,10 @@ impl Entry {
         self.files = crate::model::map_file_strings(&self.files, &fill);
         self.url = self.url.as_deref().map(fill);
         self.bin = self.bin.iter().map(|bin| fill(bin)).collect();
+        self.shortcut = self
+            .shortcut
+            .as_ref()
+            .map(|value| map_strings(value, &fill));
         self.variant = Some(typed.to_owned());
         Ok(())
     }
@@ -1508,6 +1538,32 @@ programs:
         );
         assert_eq!(entry.bin, ["libexec/go/bin/go", "libexec/go/bin/gofmt"]);
         assert_eq!(entry.install, None, "installers run on Windows only");
+    }
+
+    #[test]
+    fn a_shortcut_follows_the_tree_and_the_host() {
+        let program = one_program(
+            r#"
+repository: https://github.com/a/editor
+asset: "{release}/editor-{target}.zip"
+member: "editor/"
+bin: ["editor{exe}"]
+shortcut: { Editor: "editor{exe}" }
+targets:
+  windows-x86_64: windows
+  linux-x86_64: linux
+"#,
+        );
+        let windows = for_host("editor", &program, "windows-x86_64").unwrap();
+        assert_eq!(
+            windows.shortcut,
+            Some(serde_json::json!({ "Editor": "libexec/editor/editor.exe" }))
+        );
+        let linux = for_host("editor", &program, "linux-x86_64").unwrap();
+        assert_eq!(
+            linux.shortcut,
+            Some(serde_json::json!({ "Editor": "libexec/editor/editor" }))
+        );
     }
 
     #[test]

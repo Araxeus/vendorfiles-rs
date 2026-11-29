@@ -237,9 +237,15 @@ pub enum VendorError {
 
     /// A shortcut's path that holds a file vendor didn't write.
     #[error(
-        "vendorDependencies.{name} would write the shortcut {path}, which holds a file vendor didn't write"
+        "vendorDependencies.{name} would write the shortcut {path}, which holds a file that is not one of its shortcuts"
     )]
     ShortcutTaken { name: String, path: String },
+
+    /// A `shortcut` on a dependency that runs an installer, which makes its own.
+    #[error(
+        "vendorDependencies.{name} runs an installer, which makes its own shortcuts, so it can't set shortcut"
+    )]
+    ShortcutWithInstaller { name: String },
 
     /// A shortcut the system would not take.
     #[error("could not write the shortcut {path}: {reason}")]

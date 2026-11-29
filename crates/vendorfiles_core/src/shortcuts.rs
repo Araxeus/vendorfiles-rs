@@ -4,7 +4,8 @@
 //! - Linux gets a `.desktop` entry in `~/.local/share/applications`.
 //! - macOS has no per-user menu for a bare program, so nothing is made there.
 //!
-//! The lockfile lists every shortcut written, so an update or an uninstall removes exactly those.
+//! The lockfile lists every shortcut written by its file name in the menu folder, so an update
+//! or an uninstall removes exactly those, and a lock from another machine names the same files.
 
 use std::path::{Path, PathBuf};
 
@@ -35,8 +36,8 @@ enum Key {
 ///
 /// # Errors
 ///
-/// [`VendorError::InvalidShortcutKey`] for a value of another shape, or a path that is absolute
-/// or climbs out of the folder.
+/// [`VendorError::InvalidShortcutKey`] for a value of another shape, a name no system can take,
+/// two names that differ only in case, or a path that is absolute or climbs out of the folder.
 pub fn parse(name: &str, value: &serde_json::Value, bin: &[String]) -> Result<Vec<Shortcut>> {
     let invalid = || VendorError::InvalidShortcutKey {
         name: name.to_owned(),
@@ -58,20 +59,38 @@ pub fn parse(name: &str, value: &serde_json::Value, bin: &[String]) -> Result<Ve
     };
     let plain = |shortcut: &Shortcut| {
         let target = shortcut.target.replace('\\', "/");
-        !shortcut.name.trim().is_empty()
-            && !shortcut
-                .name
-                .contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        usable_name(&shortcut.name)
             && !target.is_empty()
             && !target.starts_with('/')
             && !target.contains(':')
+            && !target.chars().any(char::is_control)
             && !target.split('/').any(|part| part == "..")
     };
-    if shortcuts.iter().all(plain) {
+    // Windows compares names without case, so `App` and `app` would be one file.
+    let mut folded: Vec<String> = shortcuts.iter().map(|s| s.name.to_lowercase()).collect();
+    folded.sort();
+    folded.dedup();
+    if shortcuts.iter().all(plain) && folded.len() == shortcuts.len() {
         Ok(shortcuts)
     } else {
         Err(invalid())
     }
+}
+
+/// Whether `name` can name a shortcut file on every system: no folder separators, wildcards or
+/// control characters, no Windows device name, and no trailing dot or space.
+fn usable_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["con", "prn", "aux", "nul"];
+    let lower = name.to_lowercase();
+    let numbered = (lower.starts_with("com") || lower.starts_with("lpt"))
+        && lower.len() == 4
+        && lower.ends_with(|c: char| c.is_ascii_digit());
+    !name.trim().is_empty()
+        && !DEVICES.contains(&lower.as_str())
+        && !numbered
+        && !name.ends_with(['.', ' '])
+        && !name.chars().any(char::is_control)
+        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
 }
 
 /// A file's name without its folders or extension, which a shortcut shows by default.
@@ -110,39 +129,51 @@ pub fn menu_folder() -> Option<PathBuf> {
     Some(data.join("applications"))
 }
 
-/// Where `shortcut` of dependency `owner` is written, in `menu`.
-fn path_of(menu: &Path, owner: &str, shortcut: &Shortcut) -> PathBuf {
+/// The file name `shortcut` of dependency `owner` takes in the menu folder.
+fn file_name(owner: &str, shortcut: &Shortcut) -> String {
     if cfg!(windows) {
-        menu.join(format!("{}.lnk", shortcut.name))
-    } else {
-        // Desktop entry ids share one folder, so the dependency's name keeps them apart.
-        let id: String = format!("vendor-{owner}-{}", shortcut.name)
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        menu.join(format!("{id}.desktop"))
+        return format!("{}.lnk", shortcut.name);
     }
+    // Desktop entry ids share one folder, so the dependency's name keeps them apart.
+    let id: String = format!("vendor-{owner}-{}", shortcut.name)
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("{id}.desktop")
 }
 
-/// Where `shortcuts` of dependency `owner` are written, as the lockfile lists them.
+/// The file names `shortcuts` of dependency `owner` take, as the lockfile lists them. None on a
+/// system without a menu.
 #[must_use]
-pub fn paths(owner: &str, shortcuts: &[Shortcut]) -> Vec<String> {
-    menu_folder().map_or_else(Vec::new, |menu| {
-        shortcuts
-            .iter()
-            .map(|shortcut| path_of(&menu, owner, shortcut).display().to_string())
-            .collect()
-    })
+pub fn names(owner: &str, shortcuts: &[Shortcut]) -> Vec<String> {
+    if menu_folder().is_none() {
+        return Vec::new();
+    }
+    shortcuts
+        .iter()
+        .map(|shortcut| file_name(owner, shortcut))
+        .collect()
 }
 
-/// Writes `shortcuts` of dependency `owner`, whose files are in `folder`, and returns the paths
-/// written.
+/// The path of a shortcut the lockfile lists by `name`, or `None` for a name that is not a
+/// shortcut file of this system. A lockfile can come from anywhere, so nothing else is touched.
+fn listed_path(menu: &Path, name: &str) -> Option<PathBuf> {
+    let extension = if cfg!(windows) { ".lnk" } else { ".desktop" };
+    let plain = name.ends_with(extension)
+        && !name.contains(['/', '\\', ':'])
+        && !name.starts_with('.')
+        && !name.chars().any(char::is_control);
+    plain.then(|| menu.join(name))
+}
+
+/// Writes `shortcuts` of dependency `owner`, whose files are in `folder`, and returns their file
+/// names.
 ///
 /// The update or uninstall before this one removed vendor's own shortcuts, so a file already at a
 /// shortcut's path is someone else's, and is left alone.
@@ -150,32 +181,45 @@ pub fn paths(owner: &str, shortcuts: &[Shortcut]) -> Vec<String> {
 /// # Errors
 ///
 /// [`VendorError::ShortcutTaken`] when a shortcut's path holds someone else's file, and an I/O
-/// error when one can't be written.
+/// error when one can't be written. Either way the shortcuts written before it are removed, so a
+/// failure leaves none behind.
 pub fn write(owner: &str, folder: &Path, shortcuts: &[Shortcut]) -> Result<Vec<String>> {
     let Some(menu) = menu_folder().filter(|_| !shortcuts.is_empty()) else {
         return Ok(Vec::new());
     };
     std::fs::create_dir_all(&menu)?;
-    let mut written = Vec::new();
+    let mut written: Vec<String> = Vec::new();
     for shortcut in shortcuts {
-        let path = path_of(&menu, owner, shortcut);
-        let display = path.display().to_string();
-        if path.exists() {
-            return Err(VendorError::ShortcutTaken {
+        let name = file_name(owner, shortcut);
+        let path = menu.join(&name);
+        let made = if path.exists() {
+            Err(VendorError::ShortcutTaken {
                 name: owner.to_owned(),
-                path: display,
-            });
+                path: path.display().to_string(),
+            })
+        } else {
+            create(
+                &path,
+                &crate::fsx::anchor(folder, &shortcut.target),
+                &shortcut.name,
+            )
+        };
+        if let Err(error) = made {
+            remove(&written);
+            return Err(error);
         }
-        let target = crate::fsx::anchor(folder, &shortcut.target);
-        create(&path, &target, &shortcut.name)?;
-        written.push(display);
+        written.push(name);
     }
     Ok(written)
 }
 
-/// Removes the shortcuts at `paths`, which a lockfile recorded. One already gone is fine.
-pub fn remove(paths: &[String]) {
-    for path in paths {
+/// Removes the shortcuts a lockfile lists by `names`. One already gone is fine, and a name that
+/// is not a shortcut file in the menu folder is ignored.
+pub fn remove(names: &[String]) {
+    let Some(menu) = menu_folder() else {
+        return;
+    };
+    for path in names.iter().filter_map(|name| listed_path(&menu, name)) {
         let _ = std::fs::remove_file(path);
     }
 }
@@ -186,6 +230,10 @@ fn create(path: &Path, target: &Path, _name: &str) -> Result<()> {
         path: path.display().to_string(),
         reason,
     };
+    // `mslnk` reads the target as UTF-8 and writes it as a drive path.
+    if target.to_str().is_none() || target.to_string_lossy().starts_with(r"\\") {
+        return Err(failed("its target is not a plain drive path".to_owned()));
+    }
     let mut link = mslnk::ShellLink::new(target).map_err(|error| failed(error.to_string()))?;
     if let Some(parent) = target.parent() {
         link.set_working_dir(Some(parent.display().to_string()));
@@ -196,8 +244,17 @@ fn create(path: &Path, target: &Path, _name: &str) -> Result<()> {
 
 #[cfg(not(windows))]
 fn create(path: &Path, target: &Path, name: &str) -> Result<()> {
-    // The Exec key quotes its argument, and a quote, backslash, backtick or dollar sign inside
-    // takes a backslash.
+    std::fs::write(path, desktop_entry(name, target))?;
+    Ok(())
+}
+
+/// A desktop entry that starts `target`, shown as `name`.
+///
+/// Values are strings, where a backslash is written `\\`. `Exec` also quotes its argument, where
+/// a quote, backtick, dollar sign or backslash takes a backslash first, and `%` is written `%%`.
+#[cfg_attr(windows, allow(dead_code))]
+fn desktop_entry(name: &str, target: &Path) -> String {
+    let string = |text: &str| text.replace('\\', "\\\\");
     let quoted: String = target
         .display()
         .to_string()
@@ -206,21 +263,24 @@ fn create(path: &Path, target: &Path, name: &str) -> Result<()> {
             let escape = matches!(c, '"' | '`' | '$' | '\\');
             escape.then_some('\\').into_iter().chain(Some(c))
         })
-        .collect();
-    let folder = target.parent().map(|parent| parent.display().to_string());
+        .collect::<String>()
+        .replace('%', "%%");
     let mut entry = format!(
-        "[Desktop Entry]\nType=Application\nName={name}\nExec=\"{quoted}\"\nTerminal=false\n"
+        "[Desktop Entry]\nType=Application\nName={}\nExec=\"{}\"\nTerminal=false\n",
+        string(name),
+        string(&quoted)
     );
-    if let Some(folder) = folder {
-        entry.push_str(&format!("Path={folder}\n"));
+    if let Some(folder) = target.parent() {
+        entry.push_str("Path=");
+        entry.push_str(&string(&folder.display().to_string()));
+        entry.push('\n');
     }
-    std::fs::write(path, entry)?;
-    Ok(())
+    entry
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Shortcut, parse, path_of};
+    use super::{Shortcut, desktop_entry, file_name, listed_path, parse};
     use serde_json::json;
     use std::path::Path;
 
@@ -261,6 +321,13 @@ mod tests {
             json!("C:/x.exe"),
             json!({ "a/b": "x.exe" }),
             json!(7),
+            json!({ "App": "a", "app": "b" }),
+            json!(["x/app", "y/app"]),
+            json!({ "CON": "a" }),
+            json!({ "com1": "a" }),
+            json!({ "App.": "a" }),
+            json!({ "A\nExec=evil": "a" }),
+            json!("a\nb"),
         ] {
             let error = parse("app", &bad, &[]).unwrap_err().to_string();
             assert!(
@@ -272,11 +339,41 @@ mod tests {
 
     #[test]
     fn a_desktop_entry_id_names_its_dependency() {
-        let path = path_of(Path::new("/menu"), "my tool", &shortcut("App One", "a"));
+        let name = file_name("my tool", &shortcut("App One", "a"));
         if cfg!(windows) {
-            assert!(path.ends_with("App One.lnk"));
+            assert_eq!(name, "App One.lnk");
         } else {
-            assert!(path.ends_with("vendor-my_tool-App_One.desktop"));
+            assert_eq!(name, "vendor-my_tool-App_One.desktop");
         }
+    }
+
+    #[test]
+    fn only_a_shortcut_file_in_the_menu_folder_is_ever_removed() {
+        let menu = Path::new("/menu");
+        let ours = if cfg!(windows) {
+            "App.lnk"
+        } else {
+            "vendor-a-App.desktop"
+        };
+        assert_eq!(listed_path(menu, ours), Some(menu.join(ours)));
+        for foreign in [
+            "../thesis.lnk",
+            "C:/Users/x/thesis.docx",
+            "/home/x/.bashrc",
+            "notes.txt",
+            "sub/App.lnk",
+            "sub/vendor-a-App.desktop",
+        ] {
+            assert_eq!(listed_path(menu, foreign), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn a_desktop_entry_escapes_what_its_format_reserves() {
+        let entry = desktop_entry("Tool", Path::new("/opt/100% \"x\"/tool"));
+        assert!(
+            entry.contains(r#"Exec="/opt/100%% \\"x\\"/tool""#),
+            "{entry}"
+        );
     }
 }

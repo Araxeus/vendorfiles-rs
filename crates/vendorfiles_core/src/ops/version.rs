@@ -242,14 +242,10 @@ impl Session {
             return true;
         };
         let links = dependency.links();
-        // A shortcut is added, dropped or renamed, or one was deleted.
+        // A shortcut is added, dropped or renamed. One the user deleted stays deleted until
+        // `--force`.
         if dependency.installer.is_none()
-            && (crate::shortcuts::paths(&dependency.name, &dependency.shortcuts)
-                != locked.shortcuts
-                || locked
-                    .shortcuts
-                    .iter()
-                    .any(|path| !Path::new(path).exists()))
+            && crate::shortcuts::names(&dependency.name, &dependency.shortcuts) != locked.shortcuts
         {
             return true;
         }

@@ -1663,7 +1663,9 @@ you and keep the folder in `libexec/<name>/`.
 | `{ "My App": "app/App.exe" }` | One per name |
 
 Paths are inside the dependency folder. The lockfile records each shortcut, so `vendor update` and
-`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write.
+`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write. One you
+delete stays deleted until `vendor sync --force`. A dependency that runs an installer can't set
+`shortcut`, since the installer makes its own.
 
 ### Installers
 

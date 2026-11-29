@@ -1052,7 +1052,11 @@ impl RawDependency {
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
         self.validate_bin(name)?;
-        self.shortcuts(name)?;
+        if !self.shortcuts(name)?.is_empty() && self.installer(name)?.is_some() {
+            return Err(VendorError::ShortcutWithInstaller {
+                name: name.to_owned(),
+            });
+        }
         self.validate_fonts(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {

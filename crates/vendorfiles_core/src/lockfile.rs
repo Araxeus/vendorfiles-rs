@@ -60,7 +60,7 @@ pub struct VendorLock {
     /// The values `latest` found with this version. A `url` dependency's URLs use them.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub values: IndexMap<String, String>,
-    /// The menu shortcuts written, as paths.
+    /// The menu shortcuts written, by file name in the user's menu folder.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shortcuts: Vec<String>,
 }

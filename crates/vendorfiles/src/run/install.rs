@@ -409,6 +409,7 @@ async fn install_listed_url(
     // An entry already in the config keeps what it says. The registry fills the rest.
     let existing = existing.unwrap_or_default();
     let installer = listed_installer(&listed);
+    let listed_shortcut = listed.shortcut.clone();
     let aliases = std::mem::take(&mut listed.aliases);
     let kept_files = existing.files.clone().filter(|files| !files.is_empty());
     // `bin` names files inside the registry's layout, so it comes with the registry's files.
@@ -417,12 +418,17 @@ async fn install_listed_url(
     } else {
         Some(std::mem::take(&mut listed.bin)).filter(|bin| !bin.is_empty())
     };
+    let shortcut = existing
+        .shortcut
+        .clone()
+        .or_else(|| listed_shortcut.filter(|_| kept_files.is_none()));
     let files = kept_files.unwrap_or(listed.files);
     let mut entry = RawDependency {
         url: Some(url),
         latest: existing.latest.clone().or(listed.latest),
         files: Some(files),
         bin,
+        shortcut,
         install: existing.install.clone().or(installer),
         ..existing
     };
@@ -608,7 +614,8 @@ fn fill_from_source(
         if entry.install.is_none() {
             entry.install = listed_installer(listed);
         }
-        if entry.shortcut.is_none() {
+        // A shortcut names files inside the registry's layout, so it comes with its files.
+        if entry.shortcut.is_none() && entry.files.as_ref() == Some(&listed.files) {
             entry.shortcut.clone_from(&listed.shortcut);
         }
         // A program that works in one place only, like an agent skill, names its folder. It
