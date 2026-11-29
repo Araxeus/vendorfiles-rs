@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Result, VendorError};
-use crate::installer::{InstallerKey, InstallerOptions};
+use crate::installer::{InstallKey, InstallerOptions};
 use crate::lockfile::{config_files_to_lock_files, flat_files};
 use crate::selection::{Selections, asset_matcher, is_asset_pattern, is_selection};
 use crate::template::{
@@ -534,10 +534,11 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub locked: Option<bool>,
-    /// Runs the one downloaded file as an installer instead of keeping it. Kept as written and
-    /// checked by [`RawDependency::installer`], so a mistyped key fails rather than vanishing.
+    /// Where the downloaded files go instead of the vendor folder, like an installer that runs.
+    /// Kept as written and checked by [`RawDependency::installer`], so a mistyped key fails
+    /// rather than vanishing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installer: Option<serde_json::Value>,
+    pub install: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
     #[serde(
         default,
@@ -587,16 +588,16 @@ impl<'de> Deserialize<'de> for Aliases {
 }
 
 impl RawDependency {
-    /// What the `installer` key asks for, or `None` when it is absent or `false`.
+    /// The installer the `install` key runs, or `None` when it runs none.
     ///
     /// # Errors
     ///
     /// Returns [`VendorError::InvalidInstallerKey`] when the key holds anything else.
     pub fn installer(&self, name: &str) -> Result<Option<InstallerOptions>> {
-        let Some(value) = &self.installer else {
+        let Some(value) = &self.install else {
             return Ok(None);
         };
-        serde_json::from_value::<InstallerKey>(value.clone())
+        serde_json::from_value::<InstallKey>(value.clone())
             .map(|key| key.options())
             .map_err(|_| VendorError::InvalidInstallerKey {
                 name: name.to_owned(),
@@ -1469,7 +1470,7 @@ mod tests {
 
     #[test]
     fn an_installer_runs_exactly_one_file_and_its_key_is_checked() {
-        let base = r#""repository":"https://github.com/a/b","installer":true"#;
+        let base = r#""repository":"https://github.com/a/b","install":"installer""#;
         dep(&format!(r#"{{{base},"files":"{{release}}/setup.exe"}}"#))
             .validate("Foo")
             .unwrap();
@@ -1481,18 +1482,16 @@ mod tests {
         .unwrap();
         assert_eq!(
             err(&format!(r#"{{{base},"files":["a.exe","b.exe"]}}"#)),
-            "vendorDependencies.Foo sets 'installer', so its files must name exactly one file to run (they name 2)"
+            "vendorDependencies.Foo runs an installer, so its files must name exactly one file to run (they name 2)"
         );
         assert_eq!(
-            err(
-                r#"{"repository":"https://github.com/a/b","files":"a","installer":{"silent":true}}"#
-            ),
-            "config key 'vendorDependencies.Foo.installer' must be true, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
+            "config key 'vendorDependencies.Foo.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
-        // `false` turns it off, so several files are fine again.
-        dep(r#"{"repository":"https://github.com/a/b","files":["a","b"],"installer":false}"#)
-            .validate("Foo")
-            .unwrap();
+        assert_eq!(
+            err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
+            "config key 'vendorDependencies.Foo.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+        );
     }
 
     #[test]

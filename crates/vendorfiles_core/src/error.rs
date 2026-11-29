@@ -205,12 +205,12 @@ pub enum VendorError {
 
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.installer' must be true, an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be installer, an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 
     #[error(
-        "vendorDependencies.{name} sets 'installer', so its files must name exactly one file to run (they name {count})"
+        "vendorDependencies.{name} runs an installer, so its files must name exactly one file to run (they name {count})"
     )]
     InstallerNeedsOneFile { name: String, count: usize },
 

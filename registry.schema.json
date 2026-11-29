@@ -97,7 +97,7 @@
           "additionalProperties": { "$ref": "#/$defs/target" },
           "minProperties": 1
         },
-        "installer": { "$ref": "#/$defs/installer" },
+        "install": { "$ref": "#/$defs/install" },
         "bin": {
           "description": "For a program that needs its whole tree, like go or neovim: the files inside it to expose as commands, relative to the tree, like `bin/go{exe}`. The tree then lands in `libexec/<name>/`, and each command gets a link at the top of the dependency folder. Ignored on a Windows host that runs the installer.",
           "type": "array",
@@ -261,10 +261,10 @@
         }
       ]
     },
-    "installer": {
-      "description": "Run the one downloaded file as an installer instead of keeping it: `true` detects the type from the file, a type names it, and the object adds arguments and a scope. Windows only for now.",
+    "install": {
+      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
       "oneOf": [
-        { "type": "boolean" },
+        { "const": "installer" },
         { "$ref": "#/$defs/installerType" },
         {
           "type": "object",

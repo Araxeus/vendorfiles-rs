@@ -95,7 +95,7 @@ pub struct Program {
     pub targets: IndexMap<String, Target>,
     /// Run the one downloaded file as an installer rather than keep it, on Windows hosts.
     #[serde(default)]
-    pub installer: Option<crate::installer::InstallerKey>,
+    pub install: Option<crate::installer::InstallKey>,
     /// For a program that needs its whole tree: the files inside it to expose as commands. The
     /// tree then lands in `libexec/<name>/` instead of the top of the dependency folder.
     #[serde(default)]
@@ -122,9 +122,9 @@ impl Program {
     /// Whether adding it runs an installer rather than keeping files.
     #[must_use]
     pub fn is_installer(&self) -> bool {
-        self.installer
+        self.install
             .as_ref()
-            .and_then(crate::installer::InstallerKey::options)
+            .and_then(crate::installer::InstallKey::options)
             .is_some()
     }
 
@@ -153,7 +153,7 @@ impl Program {
             .flatten();
         if self.url.is_some() {
             Some("downloads from a url")
-        } else if self.installer.is_some() {
+        } else if self.install.is_some() {
             Some("runs an installer")
         } else if !self.bin.is_empty() || explicit.clone().any(|one| one.bin.is_some()) {
             Some("links commands with bin")

@@ -443,7 +443,7 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         vendor_folder: dependency.vendor_folder.clone(),
         release_regex: dependency.release_regex.clone(),
         locked: dependency.locked.then_some(true),
-        installer: dependency
+        install: dependency
             .installer
             .as_ref()
             .map(installer::InstallerOptions::as_key),

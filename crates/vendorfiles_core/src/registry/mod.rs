@@ -946,7 +946,7 @@ programs:
     fn bin_installer_and_folder_members_need_version_3() {
         for (key, said) in [
             ("bin: [bin/t]", "bin"),
-            ("installer: true", "installer"),
+            ("install: installer", "installer"),
             ("member: 't/'", "folder"),
         ] {
             let text = format!(

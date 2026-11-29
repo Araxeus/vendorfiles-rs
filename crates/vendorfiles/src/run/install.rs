@@ -425,7 +425,7 @@ async fn install_listed_url(
             .or(listed.version_json_pointer),
         files: Some(files),
         bin,
-        installer: existing.installer.clone().or(installer),
+        install: existing.install.clone().or(installer),
         ..existing
     };
     if new {
@@ -591,8 +591,8 @@ fn fill_from_source(
         if entry.hash_version_file.is_none() && listed.hash_version_file == Some(true) {
             entry.hash_version_file = Some(HashVersionFile::Flag(true));
         }
-        if entry.installer.is_none() {
-            entry.installer = listed_installer(listed);
+        if entry.install.is_none() {
+            entry.install = listed_installer(listed);
         }
         // A program that works in one place only, like an agent skill, names its folder. It
         // outranks `default`, which can't know that, and the entry is new, so nothing else set it.
@@ -618,12 +618,12 @@ fn new_aliases(workspace: &Workspace, name: &str, offered: Vec<String>) -> Optio
     (!aliases.is_empty()).then_some(Aliases(aliases))
 }
 
-/// A registry entry's `installer`, as the config writes it.
+/// A registry entry's installer, as the config's `install` key writes it.
 fn listed_installer(listed: &registry::Entry) -> Option<serde_json::Value> {
     listed
-        .installer
+        .install
         .as_ref()
-        .and_then(vendorfiles_core::installer::InstallerKey::options)
+        .and_then(vendorfiles_core::installer::InstallKey::options)
         .map(|options| options.as_key())
 }
 

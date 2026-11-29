@@ -207,7 +207,7 @@ programs:
             "{REGISTRY}  qbittorrent:
     description: \"BitTorrent client\"
     repository: https://github.com/qbittorrent/qBittorrent
-    installer: true
+    install: installer
     targets:
       windows-x86_64: {{ asset: \"{{release}}/q.exe\" }}
 "

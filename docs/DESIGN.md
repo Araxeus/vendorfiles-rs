@@ -40,7 +40,7 @@ vendorfiles-rs/
 │   │       │                 # selective by member with a full-extraction fallback
 │   │       ├── archive/      # deb.rs, rpm.rs: the files a package installs
 │   │       ├── remote_zip.rs # HTTP-range reader: named members out of a remote ZIP
-│   │       ├── installer/    # `installer` dependencies: type detection, running, tracking
+│   │       ├── installer/    # installer dependencies: type detection, running, tracking
 │   │       │   ├── detect.rs # NSIS / Inno / MSI / MSIX by their bytes
 │   │       │   └── windows/  # silent switches, Apps & Features snapshots, the uninstallers
 │   │       │       └── shell.rs # ShellExecuteExW and process listing, the crate's only `unsafe`
@@ -647,8 +647,8 @@ code and the complete resulting file tree (including binary payloads). Covered:
    the entry's own repository and installs that one instead. A locked entry is refused, as
    `update` refuses it. The lockfile is written only alongside a config that describes the same
    install.
-25. **Installers.** A dependency with `installer` downloads its one file into a temporary folder,
-   runs it silently in `commit`, and deletes it. Running in `commit` is deliberate: commits are
+25. **Installers.** A dependency with `install: installer` downloads its one file into a temporary
+   folder, runs it silently in `commit`, and deletes it. Running in `commit` is deliberate: commits are
    already ordered and sequential, so installers run one at a time while later downloads carry
    on, and two never fight over the Windows Installer lock or raise UAC prompts at once. The lock
    entry keeps `files` empty and records an `installed` block instead. It holds the type and the

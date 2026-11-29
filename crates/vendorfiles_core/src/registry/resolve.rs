@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 
 use super::schema::{Explicit, Member, Program, Target};
 use crate::error::{Result, VendorError};
-use crate::installer::InstallerKey;
+use crate::installer::InstallKey;
 use crate::model::{FileEntry, FileTarget};
 use crate::selection::{is_asset_pattern, is_member_selection};
 use crate::template::{is_http_url, replace_version};
@@ -61,7 +61,7 @@ pub struct Entry {
     /// Whether to track a repository file by commit.
     pub hash_version_file: Option<bool>,
     /// How to run the download as an installer, for a program that ships one.
-    pub installer: Option<InstallerKey>,
+    pub install: Option<InstallKey>,
     /// The installed files to expose as commands, relative to the dependency folder.
     pub bin: Vec<String>,
     /// Where the files land, for a program that works in one place only.
@@ -180,8 +180,8 @@ pub fn for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
 /// The entry for one host's files: an installer on Windows, else the files, in a tree for `bin`.
 fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> Result<Entry> {
     // Installers run on Windows only. Elsewhere the same entry keeps its files.
-    let installer = program.installer.clone().filter(|_| is_windows(host));
-    let runs_installer = installer.as_ref().and_then(InstallerKey::options).is_some();
+    let installer = program.install.clone().filter(|_| is_windows(host));
+    let runs_installer = installer.as_ref().and_then(InstallKey::options).is_some();
     let bin = program.bin_for(host);
     let (files, bin) = if bin.is_empty() || runs_installer {
         (files, Vec::new())
@@ -197,7 +197,7 @@ fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> R
     }
 
     let mut entry = entry(name, program, files);
-    entry.installer = installer;
+    entry.install = installer;
     entry.bin = bin;
     Ok(entry)
 }
@@ -277,7 +277,7 @@ fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
         files,
         release_regex: program.release_regex.clone(),
         hash_version_file: program.hash_version_file,
-        installer: program.installer.clone(),
+        install: program.install.clone(),
         bin: Vec::new(),
         vendor_folder: program.vendor_folder.clone(),
     }
@@ -313,7 +313,7 @@ fn one_file_for_an_installer(name: &str, host: &str, files: &[FileEntry]) -> Res
     }
     Err(VendorError::RegistryInvalidEntry {
         name: name.to_owned(),
-        reason: format!("'installer' runs one downloaded file, but target '{host}' names {count}"),
+        reason: format!("an installer runs one downloaded file, but target '{host}' names {count}"),
     })
 }
 
@@ -713,7 +713,7 @@ targets:
         let program = one_program(
             r#"
 repository: https://github.com/a/b
-installer: { type: inno, scope: user }
+install: { type: inno, scope: user }
 targets:
   windows-x86_64: { asset: "{release}/setup-{version}.exe" }
   windows-aarch64:
@@ -723,9 +723,9 @@ targets:
         );
         let entry = for_host("app", &program, "windows-x86_64").unwrap();
         let options = entry
-            .installer
+            .install
             .as_ref()
-            .and_then(crate::installer::InstallerKey::options)
+            .and_then(crate::installer::InstallKey::options)
             .unwrap();
         assert_eq!(options.kind, Some(crate::installer::InstallerKind::Inno));
         assert_eq!(options.scope, Some(crate::installer::Scope::User));
@@ -733,7 +733,7 @@ targets:
         let error = for_host("app", &program, "windows-aarch64").unwrap_err();
         assert!(
             error.to_string().contains(
-                "'installer' runs one downloaded file, but target 'windows-aarch64' names 2"
+                "an installer runs one downloaded file, but target 'windows-aarch64' names 2"
             ),
             "{error}"
         );
@@ -1377,7 +1377,7 @@ programs:
     asset: "{url}/go{version}.{target}"
     member: "go/"
     bin: ["bin/go{exe}", "bin/gofmt{exe}"]
-    installer: true
+    install: installer
     targets:
       windows-x86_64:
         asset: "{url}/go{version}.windows-amd64.msi"
@@ -1393,14 +1393,14 @@ programs:
             [("go/".to_owned(), "libexec/go/".to_owned())]
         );
         assert_eq!(entry.bin, ["libexec/go/bin/go", "libexec/go/bin/gofmt"]);
-        assert_eq!(entry.installer, None, "installers run on Windows only");
+        assert_eq!(entry.install, None, "installers run on Windows only");
     }
 
     #[test]
     fn a_windows_installer_takes_the_place_of_the_tree() {
         let document = program(TOOLCHAIN);
         let entry = for_host("go", &document.programs["go"], "windows-x86_64").unwrap();
-        assert!(entry.installer.is_some());
+        assert!(entry.install.is_some());
         assert_eq!(entry.bin, Vec::<String>::new());
         let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
             panic!("one asset");

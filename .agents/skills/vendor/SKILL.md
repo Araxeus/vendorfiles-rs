@@ -93,7 +93,7 @@ element or JSON answer. The README section "Downloading from other sites" explai
 | `hashVersionFile: true` | Tracks a repository file's commits instead of releases |
 | `releaseRegex` | Which release tags count as the latest |
 | `bin` | Files inside a tree to run as commands, linked at the top of the folder |
-| `installer: true` | On Windows, runs the download as a silent installer instead of keeping it |
+| `install: installer` | On Windows, runs the download as a silent installer instead of keeping it |
 | `default` | Values for every dependency that doesn't set them |
 | `vendorConfig.vendorFolder` | The base folder for every dependency |
 

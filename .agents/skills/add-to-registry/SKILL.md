@@ -59,7 +59,7 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | Asset names that drop or swap the dots | `{version:<joiner>}` rejoins the parts: 7-Zip's `26.06` with `7z{version:}-x64.exe` gives `7z2606-x64.exe` |
 | Asset names that carry a version the tag doesn't | A glob such as `{release}/tool-*-x64-setup.exe`, with `as`. It must match exactly one asset |
 | A tag with no dotted numbers | `{version}` is the tag minus leading `v`s: `v3.7c` gives `3.7c` |
-| Only a Windows installer | Write an `installer` entry, as described below |
+| Only a Windows installer | Write an entry with `install: installer`, as described below |
 | A Linux AppImage | A bare file with `as`, since its name carries the version |
 | Both gnu and musl Linux builds | Use gnu, as `fd` and `bat` do. Use musl where gnu is missing |
 
@@ -71,15 +71,15 @@ builds, such as 32-bit, riscv64 or FreeBSD.
 
 ### Installers
 
-`installer: true` runs the one downloaded file silently on Windows instead of keeping it. Prefer a
-portable build when upstream ships one, because an installer changes the machine.
+`install: installer` runs the one downloaded file silently on Windows instead of keeping it.
+Prefer a portable build when upstream ships one, because an installer changes the machine.
 
 - List only programs that do not update themselves, because vendor records the version it installed.
 - The installer runs on Windows hosts only. Other hosts keep their files, so list them when upstream
   ships a portable build there, like a Linux AppImage or tarball. macOS usually ships only a
   `.dmg`, which vendor can't open, so say so in the comment.
 - Each host names exactly one file, the installer itself. One `member` may pick it out of an archive.
-- `true` detects the installer's type. Name the type, or give `{ type, args, scope }`, only when
+- `installer` detects the installer's type. Name the type, or give `{ type, args, scope }`, only when
   detection or the default switches fail. The README section "Installers" lists the types.
 - Note in the comment when a per-user build installs without admin, as `winmerge` does.
 
@@ -98,7 +98,7 @@ command, such as `nvim --headless --clean` or `rg needle`.
 - A tree also needs `bin`, listing its commands relative to the folder `member` takes, like
   `bin/go{exe}`. vendor links them at the top of the vendor folder and keeps the tree in
   `libexec/<name>/`. Expose the commands people type, not every file in `bin/`.
-- When upstream ships a Windows installer for a tree program, set `installer` and give Windows
+- When upstream ships a Windows installer for a tree program, set `install` and give Windows
   hosts the setup. It runs on Windows only, and other hosts keep the tree.
 - Mark an archive of a gigabyte or more with `# ci: skip-archive-check` on its own line just
   above the program's name, because the live test would download it on every run. Check its
@@ -177,7 +177,7 @@ cargo test
 GITHUB_TOKEN=$(gh auth token) cargo test -p vendorfiles_core --lib registry -- --ignored
 ```
 
-Installing an `installer` entry runs it on this machine for real, with a UAC prompt when it needs
+Installing an entry that runs an installer runs it on this machine for real, with a UAC prompt when it needs
 admin. Ask the maintainer before running `add` without `--dry-run`, and remove it afterwards with
 `./target/debug/vendor -c <scratch> uninstall <name>`, which runs its uninstaller.
 

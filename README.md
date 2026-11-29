@@ -358,7 +358,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `installer` | Run the downloaded file as an installer instead of keeping it ([details](#installers)) |
+| `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
 | `versionUrl` | `url` dependencies only. Where the latest version comes from |
@@ -1478,15 +1478,15 @@ bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
 - A link never replaces a file vendor didn't write.
 - `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
   back a missing one.
-- A dependency with `installer` has nothing to link.
+- A dependency that runs an installer has nothing to link.
 
 [Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
 you and keep the folder in `libexec/<name>/`.
 
 ### Installers
 
-On Windows, vendor can run an installer instead of keeping the file. Set `installer: true` on a
-dependency whose `files` names exactly one download, the setup program:
+On Windows, vendor can run an installer instead of keeping the file. Set `install: installer` on
+a dependency whose `files` names exactly one download, the setup program:
 
 <!-- formats -->
 <details open>
@@ -1498,7 +1498,7 @@ dependency whose `files` names exactly one download, the setup program:
         "winmerge": {
             "repository": "https://github.com/WinMerge/winmerge",
             "files": "{release}/WinMerge-{version}-x64-PerUser-Setup.exe",
-            "installer": true
+            "install": "installer"
         }
     }
 }
@@ -1514,7 +1514,7 @@ vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    installer: true
+    install: installer
 ```
 
 </details>
@@ -1526,7 +1526,7 @@ vendorDependencies:
 [vendorDependencies.winmerge]
 repository = 'https://github.com/WinMerge/winmerge'
 files = '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-installer = true
+install = 'installer'
 ```
 
 </details>
@@ -1551,7 +1551,7 @@ vendor detects the installer's type from the file:
 | `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
 | `exe` | anything else | none, so give the switches in `args` |
 
-`installer` also takes a type name, like `installer: inno`, or an object:
+`install` also takes an installer type, like `install: inno`, or an object:
 
 | Key | What it holds |
 | --- | --- |
