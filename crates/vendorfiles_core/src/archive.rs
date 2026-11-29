@@ -480,7 +480,8 @@ impl Compression {
         let file = BufReader::new(file);
         match self {
             Self::Gzip => Decoder {
-                inner: Box::new(flate2::read::GzDecoder::new(file)),
+                // Every member, as `gunzip` reads them: a gzip may be several concatenated.
+                inner: Box::new(flate2::read::MultiGzDecoder::new(file)),
                 format: "gzip",
             },
             Self::Xz => Decoder {
@@ -519,7 +520,8 @@ fn zip_names(reader: impl Read + Seek) -> Result<Vec<String>> {
         // What `ZipFile::is_dir` itself tests, without paying to parse every local header: a ZIP
         // marks a directory by the trailing separator on its name.
         if !name.ends_with(['/', '\\']) {
-            names.push(name.into_owned());
+            // Some Windows tools write `\` between folders, which the ZIP format forbids.
+            names.push(name.replace('\\', "/"));
         }
     }
     Ok(names)
@@ -1031,6 +1033,47 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(out.join("notes.txt")).unwrap(),
             "plain content"
+        );
+    }
+
+    #[test]
+    fn a_zip_written_with_backslashes_lists_and_extracts_with_slashes() {
+        // Windows PowerShell 5's Compress-Archive writes names like this.
+        let dir = tempfile::tempdir().unwrap();
+        let zipped = dir.path().join("a.zip");
+        {
+            let file = std::fs::File::create(&zipped).unwrap();
+            let mut writer = zip::ZipWriter::new(file);
+            writer
+                .start_file(r"dir\tool", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hi").unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(super::members(&zipped).unwrap(), ["dir/tool"]);
+        let out = dir.path().join("out");
+        super::extract_members(&zipped, &out, &["dir/tool".to_owned()]).unwrap();
+        assert_eq!(std::fs::read_to_string(out.join("dir/tool")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_gzip_of_several_members_is_read_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive_path = dir.path().join("notes.txt.gz");
+        let mut bytes = Vec::new();
+        for part in [&b"first, "[..], b"second"] {
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(part).unwrap();
+            bytes.extend(encoder.finish().unwrap());
+        }
+        std::fs::write(&archive_path, bytes).unwrap();
+
+        let out = dir.path().join("out");
+        super::extract_members(&archive_path, &out, &["notes.txt".to_owned()]).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(out.join("notes.txt")).unwrap(),
+            "first, second"
         );
     }
 
