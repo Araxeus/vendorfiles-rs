@@ -1,0 +1,20 @@
+Usage: vendor init [options] [format/path]
+
+Create a config file. Name a format (toml, yml, yaml, json, json5), a config
+file such as package.json or tools/vendor.toml, or a folder to create it in.
+Without one, vendor init asks, or picks a format that suits the project.
+
+Arguments:
+  format/path      Format, config file or folder
+
+Options:
+  --folder <path>  Folder dependencies are written to (vendorFolder)
+  -y, --yes        Use the defaults instead of asking
+  -h, --help       display help for command
+
+Examples:
+    vendor init
+    vendor init toml
+    vendor init package.json
+    vendor init tools --folder ./bin -y
+

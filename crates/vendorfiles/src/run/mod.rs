@@ -2,6 +2,7 @@
 
 mod completions;
 mod config;
+mod init;
 mod install;
 mod search;
 
@@ -24,6 +25,26 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
         // A completion script has nothing to do with a project, so asking for one outside a
         // project should not fail.
         Command::Completions { shell } => completions(shell).await,
+
+        // A config is what `init` makes, so it never looks for one first.
+        Command::Init {
+            target,
+            folder,
+            yes,
+        } => match (target, &cli.config) {
+            (Some(_), Some(_)) => Err(anyhow::anyhow!(
+                "name the config once, either as an argument or with -c"
+            )),
+            (given, config) => {
+                let ask = !yes && init::can_ask(cli.plain);
+                init::init(
+                    given.as_deref().or(config.as_deref()),
+                    folder.as_deref(),
+                    ask,
+                )
+                .await
+            }
+        },
 
         // A config that no longer loads is exactly when its path is worth asking for, and
         // `config edit` is how it gets repaired - so neither of these parses the file.
@@ -198,8 +219,8 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
         Command::Login { .. } | Command::Logout => {
             unreachable!("login and logout are dispatched without a workspace")
         }
-        Command::Completions { .. } | Command::Search { .. } => {
-            unreachable!("completions and search are dispatched without a workspace")
+        Command::Completions { .. } | Command::Search { .. } | Command::Init { .. } => {
+            unreachable!("completions, search and init are dispatched without a workspace")
         }
     }
 

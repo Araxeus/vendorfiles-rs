@@ -13,7 +13,7 @@ show, and run `vendor help <command>` for a command's options.
 ## 1. Find the config first
 
 `vendor` reads `vendor.toml`, `vendor.yml`, `vendor.yaml`, `vendor.json`, `vendor.json5` or
-`package.json` in the current folder. It doesn't search parent folders. Without one, it falls back
+a `package.json` with vendor keys in the current folder. It doesn't search parent folders. Without one, it falls back
 to `DEFAULT_VENDOR_CONFIG`, which is often the user's machine-wide config for programs on PATH.
 
 Run `vendor config` before anything that writes, and say which file it printed. A command run in
@@ -111,6 +111,7 @@ config vendor found by searching, rather than through `-c` or `DEFAULT_VENDOR_CO
 
 | Command | What it does |
 | --- | --- |
+| `vendor init -y` | Creates a config in the current folder. Name a format, file or folder to choose |
 | `vendor sync` | Downloads whatever is missing or out of date. `-f` downloads everything again |
 | `vendor outdated` | Lists dependencies with a newer version |
 | `vendor update [names]` | Moves dependencies to their latest version, all of them without names |

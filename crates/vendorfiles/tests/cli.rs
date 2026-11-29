@@ -218,6 +218,17 @@ fn expected_root_help(reference: &str) -> String {
                 )
             ),
         )
+        // `init` is ours alone too.
+        .replace(
+            "Commands:
+",
+            &format!(
+                "Commands:
+{:<46}Create a config file
+",
+                "  init [options] [format/path]"
+            ),
+        )
         .replace("  update|upgrade ", "  update|upgrade|bump|up|u ")
         .replace("  install|add ", "  install|add|i|a ")
         .replace(
@@ -393,7 +404,7 @@ fn the_script_covers_the_help_and_version_surface() {
         r#"opts="-c -p -h -v --config --plain --help --version"#,
         // `help` is a command, and the arm that recognises it offers the topics.
         "vendor,help)",
-        r#"opts="-c -p --config --plain sync update outdated install search uninstall list config login logout completions"#,
+        r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
         r#"opts="-f -h -c -p --force --allow-installers --help --config --plain"#,
     ] {
@@ -578,6 +589,146 @@ fn a_package_json_named_by_the_config_option_is_used_without_vendor_keys() {
     let out = vendor(dir.path(), &["sync", "-c", &file]);
     assert_eq!(stderr(&out), "");
     assert_eq!(code(&out), 0);
+}
+
+/// Runs `vendor init` in `dir`, where nobody is at the terminal to answer questions.
+fn init(dir: &Path, args: &[&str]) -> Output {
+    vendor(dir, &[&["init"], args].concat())
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+#[test]
+fn init_writes_a_yaml_config_that_sync_accepts() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = init(dir.path(), &[]);
+    assert!(
+        stdout(&out).contains("SUCCESS: Created"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(code(&out), 0);
+    let text = read(&dir.path().join("vendor.yml"));
+    assert!(
+        text.contains(
+            "vendorFolder: ./vendor
+"
+        ),
+        "{text}"
+    );
+
+    let out = vendor(dir.path(), &["sync"]);
+    assert_eq!(stderr(&out), "");
+    assert_eq!(code(&out), 0);
+}
+
+#[test]
+fn init_takes_a_format_a_file_or_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for (args, created) in [
+        (vec!["json5"], root.join("vendor.json5")),
+        (vec!["tools/vendor.json"], root.join("tools/vendor.json")),
+        (vec!["deps"], root.join("deps/vendor.yml")),
+        (vec!["-c", "other"], root.join("other/vendor.yml")),
+    ] {
+        let out = init(root, &args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(created.is_file(), "{args:?}");
+    }
+}
+
+#[test]
+fn init_picks_toml_for_rust_and_python_projects() {
+    for marker in ["Cargo.toml", "pyproject.toml"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(marker), "").unwrap();
+        assert_eq!(code(&init(dir.path(), &[])), 0);
+        assert!(dir.path().join("vendor.toml").is_file(), "{marker}");
+    }
+}
+
+#[test]
+fn init_keeps_out_of_a_vendor_folder_another_tool_owns() {
+    for marker in ["go.mod", "composer.json", "Gemfile"] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(marker), "").unwrap();
+        assert_eq!(code(&init(dir.path(), &[])), 0);
+        let text = read(&dir.path().join("vendor.yml"));
+        assert!(
+            text.contains(
+                "vendorFolder: ./vendorfiles
+"
+            ),
+            "{marker}: {text}"
+        );
+    }
+}
+
+#[test]
+fn init_writes_the_folder_it_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(code(&init(dir.path(), &["--folder", "./bin"])), 0);
+    assert!(read(&dir.path().join("vendor.yml")).contains(
+        "vendorFolder: ./bin
+"
+    ));
+}
+
+#[test]
+fn init_adds_vendor_keys_to_package_json() {
+    let dir = npm_project(
+        "{
+  \"name\": \"app\"
+}
+",
+    );
+    let out = init(dir.path(), &["package.json"]);
+    assert!(
+        stdout(&out).contains("SUCCESS: Added vendor keys to"),
+        "{}",
+        stderr(&out)
+    );
+    let text = read(&dir.path().join("package.json"));
+    assert!(
+        text.starts_with(
+            "{
+  \"name\": \"app\",
+  \"vendorConfig\""
+        ),
+        "{text}"
+    );
+
+    let out = vendor(dir.path(), &["sync"]);
+    assert_eq!(stderr(&out), "");
+    assert_eq!(code(&out), 0);
+}
+
+#[test]
+fn init_refuses_what_it_cannot_create() {
+    let existing = project(r#"{"vendorDependencies":{}}"#);
+    let empty = tempfile::tempdir().unwrap();
+    for (dir, args, message) in [
+        (existing.path(), vec!["toml"], "a config already exists at"),
+        (
+            empty.path(),
+            vec!["package.json"],
+            "there is no package.json in",
+        ),
+        (empty.path(), vec!["deps.toml"], "is not a config file name"),
+        (
+            empty.path(),
+            vec!["toml", "-c", "x"],
+            "name the config once, either as an argument or with -c",
+        ),
+    ] {
+        let out = init(dir, &args);
+        assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
+        assert_eq!(code(&out), 1, "{args:?}");
+    }
+    assert_eq!(std::fs::read_dir(empty.path()).unwrap().count(), 0);
 }
 
 #[test]

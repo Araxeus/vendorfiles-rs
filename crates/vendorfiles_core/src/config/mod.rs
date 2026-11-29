@@ -3,6 +3,7 @@
 mod aliases;
 pub mod document;
 pub mod format;
+pub mod starter;
 pub mod yaml_emit;
 
 use std::path::{Path, PathBuf};
