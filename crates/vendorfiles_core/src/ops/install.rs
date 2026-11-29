@@ -18,7 +18,7 @@ use crate::bin_links;
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, stream_to_file};
 use crate::github::GitHubClient;
-use crate::installer::{self, Installed};
+use crate::installer;
 use crate::lockfile::{
     LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_entry,
     retire_folder_entry, save_path, saved_folder, write_lockfile,
@@ -262,19 +262,26 @@ impl Session {
         let installed = match &staging {
             Some(staging) => {
                 progress.committing("running installer");
-                Some(
-                    run_installer(
-                        &dependency,
-                        &version,
-                        options.force,
-                        self.workspace.config.relaunch_programs,
-                        staging.path(),
-                        previous.as_ref(),
-                        &progress,
-                    )
-                    .await
-                    .map_err(|error| blame(&progress, error))?,
+                let outcome = run_installer(
+                    &dependency,
+                    &version,
+                    options.force,
+                    self.workspace.config.relaunch_programs,
+                    staging.path(),
+                    previous.as_ref(),
+                    &progress,
                 )
+                .await
+                .map_err(|error| blame(&progress, error))?;
+                if cfg!(target_os = "linux")
+                    && outcome.ran
+                    && outcome.installed.kind == installer::InstallerKind::Package
+                {
+                    installer::package::record(&config_path, &dependency.name, &outcome.installed)
+                        .await
+                        .map_err(|error| blame(&progress, error))?;
+                }
+                Some(outcome.installed)
             }
             None => None,
         };
@@ -684,7 +691,7 @@ async fn run_installer(
     staging: &Path,
     previous: Option<&VendorLock>,
     progress: &progress::Dependency,
-) -> Result<Installed> {
+) -> Result<installer::Outcome> {
     let Some(mut options) = dependency.installer.clone() else {
         unreachable!("only an installer dependency is staged");
     };
@@ -724,7 +731,7 @@ async fn run_installer(
                 .or(installed.display_name.as_deref())
                 .unwrap_or(&dependency.name)
         ));
-        return Ok(outcome.installed);
+        return Ok(outcome);
     }
     progress.note(match (&installed.display_name, &installed.package) {
         // A package names the manager that installed it.
@@ -748,7 +755,7 @@ async fn run_installer(
             dependency.name
         ));
     }
-    Ok(outcome.installed)
+    Ok(outcome)
 }
 
 /// Marks a dependency's row failed and hands the error straight back.

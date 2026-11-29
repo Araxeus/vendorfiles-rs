@@ -16,7 +16,7 @@ use crate::error::{Result, VendorError};
 
 mod detect;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-mod package;
+pub(crate) mod package;
 #[cfg(windows)]
 mod windows;
 
@@ -234,7 +234,7 @@ pub fn install(
     };
     if kind == InstallerKind::Package {
         #[cfg(target_os = "linux")]
-        return package::install(path, version, reinstall);
+        return package::install(path, reinstall);
         #[cfg(not(target_os = "linux"))]
         return Err(VendorError::PackagesUnsupported);
     }
@@ -313,17 +313,13 @@ pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
     windows::uninstall(name, installed)
 }
 
-/// Off Windows only a Linux package was installed, and its manager removes it.
+/// System packages are removed through a workspace's local ownership record.
 ///
 /// # Errors
 ///
-/// [`VendorError::PackageManagerFailed`] when the manager fails, and
-/// [`VendorError::InstallersUnsupported`] for anything else.
+/// Always returns [`VendorError::InstallersUnsupported`].
 #[cfg(not(windows))]
-pub fn uninstall(_name: &str, installed: &Installed) -> Result<()> {
-    if cfg!(target_os = "linux") && installed.kind == InstallerKind::Package {
-        return package::uninstall(installed);
-    }
+pub const fn uninstall(_name: &str, _installed: &Installed) -> Result<()> {
     Err(VendorError::InstallersUnsupported)
 }
 

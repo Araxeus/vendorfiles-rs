@@ -65,8 +65,20 @@ impl Session {
         let single = self.workspace.config.single_lockfile.is_some();
         let lockfile = read_lockfile(&lockfile_path).await.ok();
         let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single).await;
-        if !keep {
-            if let Some(installed) = owned.installed.clone() {
+        if let Some(installed) = owned.installed.clone() {
+            if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
+                let recorded = installer::package::uninstall_owned(
+                    &self.workspace.file.settings.path,
+                    name,
+                    installed,
+                    keep,
+                )
+                .await
+                .inspect_err(|error| progress.failed(&error.brief()))?;
+                if !keep && !recorded {
+                    progress.note("Leaving the system package installed because this workspace has no local ownership record");
+                }
+            } else if !keep {
                 progress.status("running uninstaller");
                 let program = name.to_owned();
                 tokio::task::spawn_blocking(move || installer::uninstall(&program, &installed))
@@ -75,6 +87,8 @@ impl Session {
                     .and_then(|outcome| outcome)
                     .inspect_err(|error| progress.failed(&error.brief()))?;
             }
+        }
+        if !keep {
             if let Some(locked) = lockfile.as_ref().and_then(|lockfile| lockfile.get(name)) {
                 crate::shortcuts::remove(
                     name,

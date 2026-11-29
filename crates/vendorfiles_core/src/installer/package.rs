@@ -5,7 +5,8 @@
 //! files can't do. It needs root, so the command goes through `sudo` unless vendor already runs as
 //! root, and `sudo` may ask for a password on the terminal.
 
-use std::path::Path;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use super::{Installed, InstallerKind, Outcome};
@@ -183,45 +184,98 @@ fn run_as_root(program: &str, args: &[String]) -> Result<()> {
     })
 }
 
-/// The version of `package` installed, or `None` when it is not installed.
-fn installed_version(manager: Manager, package: &str) -> Option<String> {
+/// The installed versions and architectures. RPM can keep several instances of one package.
+fn installed_versions(manager: Manager, package: &str) -> Vec<String> {
     let output = match manager {
         Manager::Apt => Command::new("dpkg-query")
-            .args(["-W", "-f=${Status}|${Version}\n", "--", package])
+            .args([
+                "-W",
+                "-f=${Status}|${Version}|${Architecture}\n",
+                "--",
+                package,
+            ])
             .output(),
         Manager::Dnf | Manager::Zypper => Command::new("rpm")
             .args([
                 "-q",
                 "--qf",
-                "install ok installed|%{VERSION}\n",
+                "install ok installed|%{EPOCHNUM}:%{VERSION}-%{RELEASE}|%{ARCH}\n",
                 "--",
                 package,
             ])
             .output(),
+    };
+    let Ok(output) = output else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
     }
-    .ok()
-    .filter(|output| output.status.success())?;
-    parse_installed(&String::from_utf8_lossy(&output.stdout))
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(parse_installed)
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The installed version in a `status|version` line, as the queries above print it.
 ///
 /// dpkg's status is three words, and only `installed` as the last means installed: a purged
-/// package reads `not-installed`, and a broken one `half-installed`. Its version may lead with
-/// an epoch, `2:`, which is not part of the release's number. rpm may list several instances,
-/// one per line, and the first counts.
-fn parse_installed(text: &str) -> Option<String> {
-    let line = text.lines().next()?;
+/// package reads `not-installed`, and a broken one `half-installed`.
+fn parse_installed(line: &str) -> Option<&str> {
     let (status, version) = line.split_once('|')?;
     if status.split_whitespace().nth(2) != Some("installed") {
         return None;
     }
     let version = version.trim();
-    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
-    (!version.is_empty()).then(|| version.to_owned())
+    (!version.is_empty()).then_some(version)
 }
 
-/// Installs the package at `path` through the system's manager, unless the release is already
+/// The staged file's full package version and architecture, in the installed query's format.
+fn staged_version(manager: Manager, path: &Path) -> Result<String> {
+    let mut command = match manager {
+        Manager::Apt => {
+            let mut command = Command::new("dpkg-deb");
+            command.args(["--show", "--showformat=${Version}|${Architecture}\n"]);
+            command
+        }
+        Manager::Dnf | Manager::Zypper => {
+            let mut command = Command::new("rpm");
+            command.args([
+                "-qp",
+                "--qf",
+                "%{EPOCHNUM}:%{VERSION}-%{RELEASE}|%{ARCH}\n",
+                "--",
+            ]);
+            command
+        }
+    };
+    command.arg(path);
+    let failed = |reason| VendorError::PackageManagerFailed {
+        command: format!("{command:?}"),
+        reason,
+    };
+    let output = command
+        .output()
+        .map_err(|error| failed(error.to_string()))?;
+    if !output.status.success() {
+        return Err(failed(output.status.to_string()));
+    }
+    let version = String::from_utf8_lossy(&output.stdout);
+    let version = version.trim();
+    if version
+        .split_once('|')
+        .is_none_or(|(version, arch)| version.is_empty() || arch.is_empty())
+        || version.contains('\n')
+    {
+        return Err(failed(
+            "the package did not report its version and architecture".to_owned(),
+        ));
+    }
+    Ok(version.to_owned())
+}
+
+/// Installs the package at `path` through the system's manager, unless that build is already
 /// installed and `reinstall` is unset.
 ///
 /// # Errors
@@ -229,7 +283,7 @@ fn parse_installed(text: &str) -> Option<String> {
 /// [`VendorError::NotAPackage`] for a file that is neither, [`VendorError::NoPackageManager`]
 /// when no manager for its format is on `PATH`, and [`VendorError::PackageManagerFailed`] when
 /// the manager fails.
-pub fn install(path: &Path, version: &str, reinstall: bool) -> Result<Outcome> {
+pub fn install(path: &Path, reinstall: bool) -> Result<Outcome> {
     let format = format_of(path)?;
     let package = match format {
         Format::Deb => crate::archive::deb_package_name(path)?,
@@ -247,9 +301,10 @@ pub fn install(path: &Path, version: &str, reinstall: bool) -> Result<Outcome> {
         display_name: Some(manager.name().to_owned()),
         package: Some(package.clone()),
     };
-    let current = installed_version(manager, &package)
-        .is_some_and(|found| super::is_release_version(&found, version) == Some(true));
-    if current && !reinstall {
+    let path = std::path::absolute(path)?;
+    if !reinstall
+        && installed_versions(manager, &package).contains(&staged_version(manager, &path)?)
+    {
         return Ok(Outcome {
             installed,
             reboot: false,
@@ -257,7 +312,6 @@ pub fn install(path: &Path, version: &str, reinstall: bool) -> Result<Outcome> {
         });
     }
     // An absolute path holds a `/`, which apt needs to read a file.
-    let path = std::path::absolute(path)?;
     run_as_root(manager.program(), &manager.install_args(&path))?;
     Ok(Outcome {
         installed,
@@ -275,25 +329,88 @@ pub fn is_present(installed: &Installed) -> bool {
     ) else {
         return true;
     };
-    installed_version(manager, package).is_some()
+    !installed_versions(manager, package).is_empty()
 }
 
-/// Removes the package an install recorded. One already removed counts as uninstalled.
-///
-/// # Errors
-///
-/// [`VendorError::PackageManagerFailed`] when the manager fails.
-pub fn uninstall(installed: &Installed) -> Result<()> {
+fn remove(installed: &Installed) -> Result<()> {
     let (Some(manager), Some(package)) = (
         installed.display_name.as_deref().and_then(Manager::named),
         installed.package.as_deref(),
     ) else {
         return Ok(());
     };
-    if installed_version(manager, package).is_none() {
+    if !is_package_name(package) || installed_versions(manager, package).is_empty() {
         return Ok(());
     }
     run_as_root(manager.program(), &manager.remove_args(package))
+}
+
+/// The local record for a workspace dependency. Project lockfiles can travel between machines
+/// and do not authorize removing a system package.
+fn ownership_path(config: &Path, name: &str) -> Result<PathBuf> {
+    use sha2::{Digest, Sha256};
+
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(crate::fsx::expand_home("~/.local/state")));
+    if !state.is_absolute() {
+        return Err(
+            std::io::Error::other("could not locate the user's package ownership state").into(),
+        );
+    }
+    let config = std::fs::canonicalize(config)?;
+    let mut digest = Sha256::new();
+    digest.update(config.as_os_str().as_encoded_bytes());
+    digest.update([0]);
+    digest.update(name);
+    Ok(state
+        .join("vendorfiles")
+        .join("packages")
+        .join(format!("{:x}.json", digest.finalize())))
+}
+
+/// Records a package installed by this workspace. An already present build grants no ownership.
+pub(crate) async fn record(config: &Path, name: &str, installed: &Installed) -> Result<()> {
+    let path = ownership_path(config, name)?;
+    let data = serde_json::to_string(installed).map_err(|error| VendorError::SerializeConfig {
+        path: path.display().to_string(),
+        message: error.to_string(),
+    })?;
+    crate::lockfile::write_string(&path, &data).await
+}
+
+/// Removes a package only when the local installation record matches. Returns whether that
+/// record existed. With `keep`, forgets ownership and leaves the package installed.
+pub(crate) async fn uninstall_owned(
+    config: &Path,
+    name: &str,
+    installed: Installed,
+    keep: bool,
+) -> Result<bool> {
+    let path = ownership_path(config, name)?;
+    uninstall_recorded(path, installed, keep).await
+}
+
+async fn uninstall_recorded(path: PathBuf, installed: Installed, keep: bool) -> Result<bool> {
+    let data = match tokio::fs::read_to_string(&path).await {
+        Ok(data) => data,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(VendorError::ReadFile { path, source }),
+    };
+    if serde_json::from_str::<Installed>(&data).ok().as_ref() != Some(&installed) {
+        return Ok(false);
+    }
+    if !keep {
+        tokio::task::spawn_blocking(move || remove(&installed))
+            .await
+            .map_err(|error| VendorError::Http(error.to_string()))??;
+    }
+    match tokio::fs::remove_file(&path).await {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
+        Err(source) => Err(VendorError::WriteFile { path, source }),
+    }
 }
 
 #[cfg(test)]
@@ -340,17 +457,53 @@ mod tests {
     fn only_an_installed_package_has_a_version() {
         use super::parse_installed;
         assert_eq!(
-            parse_installed("install ok installed|2:1.5.0-1\n").as_deref(),
-            Some("1.5.0-1")
+            parse_installed("install ok installed|2:1.5.0-1|amd64"),
+            Some("2:1.5.0-1|amd64")
         );
         assert_eq!(parse_installed("unknown ok not-installed|\n"), None);
         assert_eq!(parse_installed("install ok half-installed|1.0\n"), None);
         assert_eq!(parse_installed("deinstall ok config-files|1.0\n"), None);
-        // rpm lists one line per instance.
-        assert_eq!(
-            parse_installed("install ok installed|1.0\ninstall ok installed|1.0\n").as_deref(),
-            Some("1.0")
+        let versions = "install ok installed|0:1.0-1|x86_64\ninstall ok installed|0:1.0-2|x86_64\n";
+        let builds: Vec<_> = versions.lines().filter_map(parse_installed).collect();
+        assert_eq!(builds, ["0:1.0-1|x86_64", "0:1.0-2|x86_64"]);
+        assert!(!builds.contains(&"0:1.0-3|x86_64"));
+    }
+
+    #[tokio::test]
+    async fn removal_requires_a_matching_local_record() {
+        use super::{Installed, InstallerKind, uninstall_recorded};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("package.json");
+        let installed = Installed {
+            kind: InstallerKind::Package,
+            uninstall_key: None,
+            display_name: Some("apt".to_owned()),
+            package: Some("example".to_owned()),
+        };
+        assert!(
+            !uninstall_recorded(path.clone(), installed.clone(), false)
+                .await
+                .unwrap()
         );
+        let other = Installed {
+            package: Some("other".to_owned()),
+            ..installed.clone()
+        };
+        std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
+        assert!(
+            !uninstall_recorded(path.clone(), installed.clone(), false)
+                .await
+                .unwrap()
+        );
+        assert!(path.exists());
+        std::fs::write(&path, serde_json::to_string(&installed).unwrap()).unwrap();
+        assert!(
+            uninstall_recorded(path.clone(), installed, true)
+                .await
+                .unwrap()
+        );
+        assert!(!path.exists());
     }
 
     #[test]

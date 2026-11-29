@@ -1778,9 +1778,11 @@ extracting the files can't do:
 | `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
 
 - It needs root, so vendor runs the manager through `sudo`, which may ask for your password.
-- The lockfile records the package's name, read from the package itself, so `vendor uninstall`
-  removes it. A package removed by hand is installed again by the next `vendor sync`.
-- A package already installed at the release's version is recorded without running the manager.
+- The lockfile records the package's name, read from the package itself. `vendor uninstall`
+  removes packages this workspace installed on the current machine, using a separate local record.
+  A package removed by hand is installed again by the next `vendor sync`.
+- A package already installed at the downloaded build's full package version and architecture
+  is recorded in the lockfile without running the manager or claiming ownership.
 - Registry entries leave it out, since their targets name an OS and not a distribution. Set it in
   your own config, where you know which manager your system has. On another system, vendor stops
   and names the manager it needs.
