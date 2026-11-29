@@ -131,9 +131,11 @@ impl Session {
         }
         let lockfile_path = self.workspace.lockfile_path(&folder);
         if let Ok(lockfile) = read_lockfile(&lockfile_path).await
-            && let Some(locked) = lockfile
-                .get(&name)
-                .filter(|locked| locked.version == version && source.has_values(&locked.values))
+            && let Some(locked) = lockfile.get(&name).filter(|locked| {
+                locked.version == version
+                    && locked.url.as_deref() == Some(source.url.as_str())
+                    && source.has_values(&locked.values)
+            })
         {
             source.values.clone_from(&locked.values);
             return Ok(());
