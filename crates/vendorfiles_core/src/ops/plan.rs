@@ -11,10 +11,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::lockfile::{previous_entry, saved_folder};
+use crate::lockfile::{LockFiles, previous_entry, saved_folder};
 use crate::model::{Dependency, FileSpec, FileTarget, Source, flatten_files};
 use crate::ops::{InstallOptions, Session, SyncOptions};
-use crate::selection::is_selection;
+use crate::selection::{is_member_selection, is_selection};
 use crate::template::{is_release_path, replace_version, strip_release_prefix};
 use crate::url_source;
 
@@ -25,10 +25,10 @@ pub struct PlannedDownload {
     pub source: String,
     /// Its size in bytes, when known without downloading it.
     pub size: Option<u64>,
-    /// What it puts in the dependency folder, relative to it. Empty for a folder or pattern,
-    /// whose matches are listed only when it installs.
+    /// What it puts in the dependency folder, relative to it. A folder or pattern's matches
+    /// are known only when it installs, so they are left out.
     pub outputs: Vec<String>,
-    /// Whether `source` is a folder or pattern rather than one file.
+    /// Whether it selects a folder or pattern, itself or among its archive members.
     pub selection: bool,
 }
 
@@ -140,12 +140,15 @@ impl Session {
                 self.workspace.config.single_lockfile.is_some(),
             )
             .await;
-            let rewritten: HashSet<&str> = downloads
+            let mut rewritten: HashSet<String> = downloads
                 .iter()
                 .flat_map(|download| download.outputs.iter())
                 .chain(&links)
-                .map(String::as_str)
+                .cloned()
                 .collect();
+            if let Some(previous) = &previous {
+                rewritten.extend(rematched(&dependency, &previous.files));
+            }
             let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
             previous
                 .map(|previous| {
@@ -154,7 +157,7 @@ impl Session {
                     previous
                         .outputs()
                         .into_iter()
-                        .filter(|file| !rewritten.contains(file.as_str()))
+                        .filter(|file| !rewritten.contains(file))
                         .map(|file| crate::fsx::anchor(&old_folder, &file))
                         .filter(|path| std::fs::symlink_metadata(path).is_ok())
                         .collect()
@@ -219,14 +222,14 @@ impl Session {
         version: &str,
         offline: bool,
     ) -> Result<PlannedDownload> {
-        let selection = !dependency.is_url() && is_selection(&spec.input);
-        let outputs = if selection {
-            Vec::new()
+        let selected = !dependency.is_url() && is_selection(&spec.input);
+        let (outputs, members_selected) = if selected {
+            (Vec::new(), false)
         } else {
             outputs(spec, version)
         };
         let (source, size) = match &dependency.source {
-            _ if selection => (spec.input.clone(), None),
+            _ if selected => (spec.input.clone(), None),
             // Without a version there is nothing to put in the name, so it stays as written.
             Source::GitHub(_) if offline && is_release_path(&spec.input) => {
                 let asset = if version.is_empty() {
@@ -260,23 +263,58 @@ impl Session {
             source,
             size,
             outputs,
-            selection,
+            selection: selected || members_selected,
         })
     }
 }
 
-/// What one file spec puts in the dependency folder, relative to it, as the lockfile records it.
-fn outputs(spec: &FileSpec, version: &str) -> Vec<String> {
-    match &spec.output {
-        FileTarget::Rename(output) => vec![replace_version(output, version)],
-        _ => spec
-            .output
-            .extraction_pairs()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(_, to)| replace_version(&to, version))
-            .collect(),
+/// What one file spec puts in the dependency folder, relative to it, as the lockfile records it,
+/// and whether it also extracts a folder or pattern of members, whose outputs are left out.
+fn outputs(spec: &FileSpec, version: &str) -> (Vec<String>, bool) {
+    if let FileTarget::Rename(output) = &spec.output {
+        return (vec![replace_version(output, version)], false);
     }
+    let pairs = spec.output.extraction_pairs().unwrap_or_default();
+    let (selected, named): (Vec<_>, Vec<_>) = pairs
+        .into_iter()
+        .partition(|(member, _)| is_member_selection(member));
+    let outputs = named
+        .into_iter()
+        .map(|(_, to)| replace_version(&to, version))
+        .collect();
+    (outputs, !selected.is_empty())
+}
+
+/// What the last install matched with a folder or pattern the config still declares. An install
+/// matches those again, so they are written rather than deleted.
+fn rematched(dependency: &Dependency, previous: &LockFiles) -> Vec<String> {
+    let specs = flatten_files(&dependency.files);
+    let still_declared = |key: &str, member: &str| {
+        specs.iter().any(|spec| {
+            spec.input == key
+                && (is_selection(key)
+                    || spec
+                        .output
+                        .extraction_pairs()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|(declared, _)| declared == member))
+        })
+    };
+    previous
+        .iter()
+        .filter_map(|(key, target)| match target {
+            FileTarget::Selected(declared) => Some((key, declared)),
+            _ => None,
+        })
+        .flat_map(|(key, declared)| {
+            declared
+                .iter()
+                .filter(|(member, _)| still_declared(key, member))
+                .flat_map(|(_, matched)| matched.values().cloned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]
