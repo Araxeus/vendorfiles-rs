@@ -460,6 +460,7 @@ impl Latest {
     /// Fills each unset key from `defaults`.
     ///
     /// `selector` and `json` are one choice, so a default fills them only when neither is set.
+    /// `find` gains each default lookup it doesn't name.
     fn fill_from(&mut self, defaults: &Self) {
         if self.url.is_none() {
             self.url.clone_from(&defaults.url);
@@ -470,6 +471,11 @@ impl Latest {
         if self.selector.is_none() && self.json.is_none() {
             self.selector.clone_from(&defaults.selector);
             self.json.clone_from(&defaults.json);
+        }
+        for (key, lookup) in &defaults.find {
+            self.find
+                .entry(key.clone())
+                .or_insert_with(|| lookup.clone());
         }
     }
 
@@ -485,6 +491,8 @@ impl Latest {
             self.selector = None;
             self.json = None;
         }
+        self.find
+            .retain(|key, lookup| defaults.find.get(key) != Some(lookup));
     }
 
     /// The source a `url` dependency downloads from, with this as where its version comes from.
@@ -1943,6 +1951,25 @@ mod tests {
         assert_eq!(latest.selector, None);
         assert_eq!(latest.json.as_deref(), Some("/v"));
         d.validate("Foo").unwrap();
+    }
+
+    #[test]
+    fn default_find_adds_the_lookups_a_dependency_lacks() {
+        let defaults: super::DefaultOptions = serde_json::from_str(
+            r#"{"latest":{"find":{"file":{"json":"/a"},"sum":{"json":"/s"}}}}"#,
+        )
+        .unwrap();
+        let mut d = dep(
+            r#"{"url":"https://x.io/{file}","latest":{"url":"https://x.io/v.json","find":{"file":{"json":"/b"}}},"files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let find = &d.latest.as_ref().unwrap().find;
+        assert_eq!(find["file"].json.as_deref(), Some("/b"));
+        assert_eq!(find["sum"].json.as_deref(), Some("/s"));
+
+        d.strip_defaults(&defaults);
+        let find = &d.latest.as_ref().unwrap().find;
+        assert_eq!(find.keys().collect::<Vec<_>>(), ["file"]);
     }
 
     #[test]
