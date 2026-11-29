@@ -13,6 +13,9 @@ use sevenz_rust2::EntryDecision;
 use crate::error::{Result, VendorError};
 use crate::fsx::join_normalized;
 
+mod deb;
+mod rpm;
+
 /// Archive containers this tool understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
@@ -26,6 +29,10 @@ pub enum ArchiveKind {
     SevenZip,
     /// RAR, version 4 or 5.
     Rar,
+    /// A Debian package. Its members are the files its `data.tar` installs.
+    Deb,
+    /// An RPM package. Its members are the files its payload installs.
+    Rpm,
 }
 
 const TAR_MAGIC_OFFSET: usize = 257;
@@ -66,6 +73,12 @@ pub fn sniff(header: &[u8]) -> Option<ArchiveKind> {
     }
     if header.starts_with(RAR_MAGIC) {
         return Some(ArchiveKind::Rar);
+    }
+    if deb::is_deb(header) {
+        return Some(ArchiveKind::Deb);
+    }
+    if rpm::is_rpm(header) {
+        return Some(ArchiveKind::Rpm);
     }
     // A tar opens with its first member's name, which could spell bzip2's printable magic.
     if is_tar(header) {
@@ -123,6 +136,11 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
         Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
+        Some(ArchiveKind::Deb) => {
+            tar::Archive::new(deb::data_tar(archive)?).unpack(dest)?;
+            Ok(())
+        }
+        Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, None),
     }
 }
 
@@ -174,6 +192,8 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, Some(&mut selection))?,
+        Some(ArchiveKind::Deb) => untar_selected(deb::data_tar(archive)?, dest, &mut selection)?,
+        Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, Some(&mut selection))?,
     }
 
     if selection.satisfied() {
@@ -353,6 +373,20 @@ fn uncompress_selected(
     Ok(())
 }
 
+/// A package's path relative to the root it installs to. Packages write `./usr/bin/tool`, and
+/// nfpm writes `/usr/bin/tool`.
+fn package_path(name: &str) -> &str {
+    let mut name = name;
+    loop {
+        let rest = name.trim_start_matches('/');
+        let rest = rest.strip_prefix("./").unwrap_or(rest);
+        if rest == name {
+            return name;
+        }
+        name = rest;
+    }
+}
+
 /// Opens `archive` and identifies it, leaving the handle at the start.
 ///
 /// The content decides, except for brotli, which has no magic bytes. A file the content does
@@ -457,6 +491,11 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
         Some(ArchiveKind::Rar) => rar::names(archive),
+        Some(ArchiveKind::Deb) => Ok(tar_names(deb::data_tar(archive)?)?
+            .iter()
+            .map(|name| package_path(name).to_owned())
+            .collect()),
+        Some(ArchiveKind::Rpm) => rpm::names(archive),
     }
 }
 
@@ -503,11 +542,11 @@ impl Compression {
         }
     }
 
-    /// A reader that decompresses `file`.
+    /// A reader that decompresses `source`.
     ///
     /// Gzip, bzip2 and zstd read every concatenated stream, as their command-line tools do.
-    fn decoder(self, file: File) -> std::io::Result<Decoder> {
-        let file = BufReader::new(file);
+    fn decoder(self, source: impl Read + 'static) -> std::io::Result<Decoder> {
+        let file = BufReader::new(source);
         let (inner, format): (Box<dyn Read>, _) = match self {
             Self::Gzip => (Box::new(flate2::read::MultiGzDecoder::new(file)), "gzip"),
             Self::Xz => (Box::new(lzma_rust2::XzReader::new(file, true)), "xz"),

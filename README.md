@@ -896,6 +896,9 @@ files = [
   brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
   detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
   name marks it.
+- A `.deb` or `.rpm` package's members are the files it installs, named from the root without a
+  leading `/`, like `usr/bin/gh`. `vendor` copies them out and runs none of the package's
+  scripts. A program that needs other packages' libraries may not start.
 - Only the files you name are unpacked. Members can also be
   [folders and patterns](#inside-archives).
 - For a large `.zip`, only those files are downloaded, using HTTP range requests. The rest of the

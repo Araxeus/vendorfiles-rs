@@ -36,8 +36,9 @@ vendorfiles-rs/
 │   │       │   └── yaml_emit.rs # block-style YAML matching the `yaml` npm package
 │   │       ├── lockfile.rs   # vendor-lock.json read/write, config→lock file mapping
 │   │       ├── fsx.rs        # delete-file-and-empty-parents, stream-to-file
-│   │       ├── archive.rs    # magic-byte sniffing + zip/tar/7z/rar/crx and compressed-stream extraction,
+│   │       ├── archive.rs    # magic-byte sniffing + zip/tar/7z/rar/crx and compressed streams,
 │   │       │                 # selective by member with a full-extraction fallback
+│   │       ├── archive/      # deb.rs, rpm.rs: the files a package installs
 │   │       ├── remote_zip.rs # HTTP-range reader: named members out of a remote ZIP
 │   │       ├── installer/    # `installer` dependencies: type detection, running, tracking
 │   │       │   ├── detect.rs # NSIS / Inno / MSI / MSIX by their bytes
