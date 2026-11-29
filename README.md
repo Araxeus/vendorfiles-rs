@@ -2048,6 +2048,9 @@ of these:
 A registry program needs no file list. For any other source, list the files with `-f`. Pin any
 source to a version with `source@version`, like `vendor add fd@v10.2.0`.
 
+When the folder has no config, `vendor install` offers to create one first, as
+[`vendor init`](#vendor-init) would.
+
 | Option | What it does |
 | --- | --- |
 | `-f, --files <files...>` | The files to download. A registry program needs none. |

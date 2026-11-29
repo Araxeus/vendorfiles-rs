@@ -175,6 +175,57 @@ pub(super) async fn init(given: Option<&str>, folder: Option<&str>, ask: bool) -
     Ok(())
 }
 
+/// Offers to create the config `install` could not find, in the folder `config` names or the
+/// one the search started in. Returns whether one was created.
+pub(super) async fn offer(config: Option<&str>) -> Result<bool> {
+    let Ok(target) = Target::resolve(config) else {
+        return Ok(false);
+    };
+    if target.check().await.is_err() {
+        return Ok(false);
+    }
+    let mut choices = vec![target.name.unwrap_or_else(|| target.default_name())];
+    if target.name.is_none()
+        && config::unclaimed_package_json(&target.folder)
+            .await
+            .is_some()
+    {
+        choices.push(PACKAGE_JSON);
+    }
+    let mut labels: Vec<String> = choices
+        .iter()
+        .map(|name| {
+            if *name == PACKAGE_JSON {
+                "Add vendor keys to package.json".to_owned()
+            } else {
+                format!("Create {name}")
+            }
+        })
+        .collect();
+    labels.push("Cancel".to_owned());
+
+    // A long path wraps, and a wrapped prompt leaves a stale line behind when it redraws.
+    let here = std::env::current_dir().is_ok_and(|cwd| fsx::normalize(&cwd) == target.folder);
+    let question = if here {
+        "No vendor config in this folder".to_owned()
+    } else {
+        format!("No vendor config in {}", target.folder.display())
+    };
+    let picked = prompt(move || {
+        Select::with_theme(&ColorfulTheme::default())
+            .with_prompt(question)
+            .items(&labels)
+            .default(0)
+            .interact_opt()
+    })
+    .await?;
+    let Some(name) = picked.and_then(|index| choices.get(index).copied()) else {
+        return Ok(false);
+    };
+    target.create(name, target.default_vendor_folder()).await?;
+    Ok(true)
+}
+
 /// Whether to ask questions: a person is at the terminal, and `--plain` did not ask for plain
 /// lines.
 pub(super) fn can_ask(plain: bool) -> bool {

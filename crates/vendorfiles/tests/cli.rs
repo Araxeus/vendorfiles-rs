@@ -548,7 +548,7 @@ fn a_missing_config_is_reported_in_colour_on_stderr() {
     let out = vendor(dir.path(), &["sync"]);
     assert_eq!(
         stderr(&out),
-        "\u{1b}[31mERROR: No configuration file found in the current directory.\u{1b}[0m\n"
+        "\u{1b}[31mERROR: No configuration file found in the current directory. Run vendor init to create one.\u{1b}[0m\n"
     );
     assert_eq!(code(&out), 1);
 }
@@ -570,6 +570,20 @@ fn a_package_json_without_vendor_keys_is_not_a_config() {
         stderr(&out)
     );
     assert_eq!(code(&out), 1);
+}
+
+#[test]
+fn a_bare_package_json_is_named_in_the_missing_config_error() {
+    let dir = npm_project(r#"{"name": "app"}"#);
+    let out = vendor(dir.path(), &["add", "a/b", "-f", "x"]);
+    assert!(
+        stderr(&out).contains("or vendor init package.json to use package.json."),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(code(&out), 1);
+    // Nobody is at the terminal to agree, so nothing is created.
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 #[test]

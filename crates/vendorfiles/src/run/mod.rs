@@ -53,13 +53,13 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
                 println!("{}", path.display());
                 Ok(())
             }
-            Err(error) => Err(error.into()),
+            Err(error) => Err(explain(error, cli.config.as_deref()).await),
         },
         Command::Config {
             command: Some(ConfigCommand::Edit { editor }),
         } => match Workspace::locate(cli.config.as_deref()).await {
             Ok(path) => edit_config(&path, editor.as_deref()),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(explain(error, cli.config.as_deref()).await),
         },
 
         // Authenticating is not a project-scoped action; the reference's blanket `preAction`
@@ -103,7 +103,18 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     }
 
     let config_location = cli.config;
-    let workspace = Workspace::load(config_location.as_deref()).await?;
+    let workspace = match Workspace::load(config_location.as_deref()).await {
+        Ok(workspace) => workspace,
+        Err(error)
+            if offers_config(&cli.command, &error, config_location.as_deref(), cli.plain) =>
+        {
+            if !init::offer(config_location.as_deref()).await? {
+                return Err(explain(error, config_location.as_deref()).await);
+            }
+            Workspace::load(config_location.as_deref()).await?
+        }
+        Err(error) => return Err(explain(error, config_location.as_deref()).await),
+    };
 
     // Listing reads the file and nothing else, so it stops here rather than paying for a
     // credential lookup and a display it would never draw on.
@@ -138,6 +149,41 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         session.github.report_quota().await;
     }
     outcome
+}
+
+/// Whether a failed load is one `install` can recover from by creating the config: none was
+/// found, or `-c` names one that does not exist yet. Only a person at the terminal is asked, and
+/// `--dry-run` promises to write nothing.
+fn offers_config(
+    command: &Command,
+    error: &VendorError,
+    config: Option<&str>,
+    plain: bool,
+) -> bool {
+    let missing = match error {
+        VendorError::NoConfigFile => true,
+        VendorError::ReadFile { .. } => config.is_some(),
+        _ => false,
+    };
+    missing && matches!(command, Command::Install { dry_run: false, .. }) && init::can_ask(plain)
+}
+
+/// Adds the way out to a missing-config error.
+async fn explain(error: VendorError, config: Option<&str>) -> anyhow::Error {
+    if !matches!(error, VendorError::NoConfigFile) {
+        return error.into();
+    }
+    let start = vendorfiles_core::config::search_start(config);
+    if vendorfiles_core::config::unclaimed_package_json(&start)
+        .await
+        .is_some()
+    {
+        anyhow::anyhow!(
+            "{error} Run vendor init to create one, or vendor init package.json to use package.json."
+        )
+    } else {
+        anyhow::anyhow!("{error} Run vendor init to create one.")
+    }
 }
 
 async fn run_command(session: &mut Session, command: Command) -> Result<()> {
