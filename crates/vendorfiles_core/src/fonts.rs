@@ -58,23 +58,22 @@ pub fn is_font(path: &Path) -> bool {
 ///
 /// On Windows, an error when a font can't be listed in the registry or loaded.
 pub fn register(owner: &str, folder: &Path, files: &[PathBuf]) -> Result<()> {
-    let fonts: Vec<&PathBuf> = files.iter().filter(|file| is_font(file)).collect();
+    let mut fonts = files.iter().filter(|file| is_font(file)).peekable();
+    if fonts.peek().is_none() {
+        return Ok(());
+    }
     #[cfg(windows)]
     {
-        for font in &fonts {
+        for font in fonts {
             windows::register(owner, font)?;
         }
-        if !fonts.is_empty() {
-            windows::announce();
-        }
+        windows::announce();
         let _ = folder;
     }
     #[cfg(not(windows))]
     {
-        let _ = owner;
-        if !fonts.is_empty() {
-            refresh(folder);
-        }
+        let _ = (owner, fonts);
+        refresh(folder);
     }
     Ok(())
 }
@@ -84,18 +83,19 @@ pub fn register(owner: &str, folder: &Path, files: &[PathBuf]) -> Result<()> {
 /// Windows keeps a loaded font's file open, so it is unloaded first. Nothing here fails, since
 /// a font that was never registered has nothing to undo.
 pub fn unregister(owner: &str, files: &[PathBuf]) {
+    let mut fonts = files.iter().filter(|file| is_font(file)).peekable();
+    if fonts.peek().is_none() {
+        return;
+    }
     #[cfg(windows)]
     {
-        let fonts: Vec<&PathBuf> = files.iter().filter(|file| is_font(file)).collect();
-        for font in &fonts {
+        for font in fonts {
             windows::unregister(owner, font);
         }
-        if !fonts.is_empty() {
-            windows::announce();
-        }
+        windows::announce();
     }
     #[cfg(not(windows))]
-    let _ = (owner, files);
+    let _ = (owner, fonts);
 }
 
 /// Refreshes Linux's font cache for `folder`, after fonts there change.
