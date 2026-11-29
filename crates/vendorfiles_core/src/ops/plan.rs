@@ -389,7 +389,8 @@ mod tests {
                 ("docs/guide.md", None, vec!["notes.md".to_owned()]),
             ]
         );
-        assert_eq!(plan.folder, dir.path().join("vendor").join("tool"));
+        let real = crate::fsx::real_path(dir.path()).unwrap();
+        assert_eq!(plan.folder, real.join("vendor").join("tool"));
     }
 
     #[tokio::test]
