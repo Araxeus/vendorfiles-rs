@@ -1,6 +1,7 @@
 //! String templating and URL helpers.
 //!
-//! `{version}`, `{version:<joiner>}`, `{tag}` and `{url}` substitution replaces every occurrence. `{vendorFolder}` and
+//! `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` and `{url}` substitution
+//! replaces every occurrence. `{vendorFolder}` and
 //! `{release}/` replace the **first** occurrence only, because the reference implementation uses
 //! JavaScript's `String.prototype.replace` with a string pattern.
 
@@ -27,9 +28,10 @@ static REPO_PATH: LazyLock<Regex> =
 static DOTTED_NUMBERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+").expect("valid regex"));
 
-/// `{version}`, or `{version:<joiner>}` with the joiner captured.
+/// `{version}`, `{version.<count>}` with the count captured, or `{version:<joiner>}` with the
+/// joiner captured.
 static VERSION_PLACEHOLDER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{version(?::([^{}]*))?\}").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\{version(?:\.(\d+)|:([^{}]*))?\}").expect("valid regex"));
 
 static OWNER_REPO_SHORTHAND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^/]+/[^/]+$").expect("valid regex"));
@@ -108,13 +110,31 @@ pub fn joined_version(version: &str, joiner: &str) -> String {
         .join(joiner)
 }
 
-/// Replaces every `{version}` placeholder in `path` with the version's numbers, every
-/// `{version:<joiner>}` with them rejoined, and every `{tag}` with the version unchanged.
+/// The value substituted for `{version.<count>}`: the first `count` dot-separated parts of
+/// [`version_token`], or all of them when it has fewer.
+///
+/// `5.3.0` with a count of 2 gives `5.3`, the form a `Blender5.3/` folder takes.
+#[must_use]
+pub fn leading_version(version: &str, count: usize) -> String {
+    version_token(version)
+        .split('.')
+        .take(count.max(1))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Replaces every version placeholder in `path`.
+///
+/// `{version}` takes the version's numbers, `{version.<count>}` its first parts,
+/// `{version:<joiner>}` its parts rejoined, and `{tag}` the version unchanged.
 #[must_use]
 pub fn replace_version(path: &str, version: &str) -> String {
     VERSION_PLACEHOLDER
         .replace_all(path, |caps: &regex::Captures<'_>| {
-            caps.get(1).map_or_else(
+            if let Some(count) = caps.get(1) {
+                return leading_version(version, count.as_str().parse().unwrap_or(usize::MAX));
+            }
+            caps.get(2).map_or_else(
                 || version_token(version).to_owned(),
                 |joiner| joined_version(version, joiner.as_str()),
             )
@@ -249,6 +269,22 @@ mod tests {
                 .to_string(),
             "Invalid GitHub URL: nope"
         );
+    }
+
+    #[test]
+    fn a_count_keeps_the_leading_parts_of_the_version() {
+        // Blender's folders hold `major.minor`, and GIMP's `v` and the same.
+        assert_eq!(
+            replace_version("Blender{version.2}/blender-{version}.zip", "v5.3.0"),
+            "Blender5.3/blender-5.3.0.zip"
+        );
+        assert_eq!(replace_version("{version.1}", "26.06"), "26");
+        // More parts than the version has gives all of them, and zero counts as one.
+        assert_eq!(replace_version("{version.9}", "1.2"), "1.2");
+        assert_eq!(replace_version("{version.0}", "1.2"), "1");
+        assert!(uses_version("v{version.2}/"));
+        // A joiner may hold a dot, which keeps `{version:.}` a joiner.
+        assert_eq!(replace_version("{version:.}", "10-1"), "10.1");
     }
 
     #[test]

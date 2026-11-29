@@ -648,7 +648,7 @@ Any other destination is a file name, built from these placeholders:
 | `{stem}` | `a.tar` |
 | `{ext}` | `gz` |
 | `{parent}` | `pdf` |
-| `{version}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
+| `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
 
 `{ext}` is empty for names like `Makefile` and `.bashrc`.
 
@@ -822,6 +822,13 @@ A part is a run of letters or digits, so `.`, `-` and `_` all separate parts:
 | `26.06` | `7z{version:}-x64.exe` | `7z2606-x64.exe` |
 | `1.86.0` | `boost_{version:_}.tar.gz` | `boost_1_86_0.tar.gz` |
 | `3.12` | `python{version:}.zip` | `python312.zip` |
+
+`{version.<count>}` keeps the first `<count>` parts, for folders named after a release series:
+
+| Version | Template | Result |
+| --- | --- | --- |
+| `5.3.0` | `Blender{version.2}/blender-{version}.zip` | `Blender5.3/blender-5.3.0.zip` |
+| `3.2.8` | `gimp/v{version.2}/` | `gimp/v3.2/` |
 
 An asset name with `*` or `?` is a glob pattern, for projects whose asset names don't follow the
 tag. `{release}/WinMerge-*-x64-PerUser-Setup.exe` finds the setup whatever the version. A
@@ -1106,8 +1113,8 @@ files = 'FPilot.exe'
   file expands to the `url` value.
 - Map a URL to a list to extract members under their own paths, like
   `"files": { "{url}": ["bin/tool.exe"] }`.
-- `{version}` and `{version:<joiner>}` work as for releases. `{tag}` is the version exactly as
-  found, like `v1.2.3`.
+- `{version}`, `{version.<count>}` and `{version:<joiner>}` work as for releases. `{tag}` is the
+  version exactly as found, like `v1.2.3`.
 - `vendor` never sends your GitHub token to these sites.
 
 #### Finding the latest version

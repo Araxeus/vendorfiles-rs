@@ -80,7 +80,7 @@
           "type": "boolean"
         },
         "asset": {
-          "description": "The asset pattern shared by every target, for projects naming assets by target triple. Placeholders: {release}, {version}, {version:<joiner>}, {tag}, {url}, {target}, {ext}, {exe}. `*` and `?` make it a glob pattern that must match exactly one asset. A `url` program's asset is a URL, usually `{url}` or `{url}/...`.",
+          "description": "The asset pattern shared by every target, for projects naming assets by target triple. Placeholders: {release}, {version}, {version.<count>}, {version:<joiner>}, {tag}, {url}, {target}, {ext}, {exe}. `*` and `?` make it a glob pattern that must match exactly one asset. A `url` program's asset is a URL, usually `{url}` or `{url}/...`.",
           "type": "string",
           "minLength": 1
         },
