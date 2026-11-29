@@ -394,6 +394,114 @@ where
     })
 }
 
+/// Where a `url` dependency's latest version comes from, written as `latest`.
+///
+/// A string is the page's URL. The object form adds how to read the version out of the page:
+/// `regex` picks it out of text, `selector` picks the element that holds it, and `json` points at
+/// a JSON value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Latest {
+    pub url: Option<String>,
+    pub regex: Option<String>,
+    pub selector: Option<String>,
+    pub json: Option<String>,
+}
+
+/// The fields `latest` takes in its object form.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LatestFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    json: Option<String>,
+}
+
+impl Latest {
+    /// The keys the object form takes.
+    pub const KEYS: [&'static str; 4] = ["url", "regex", "selector", "json"];
+
+    /// The `latest` a resolved source was read from, or `None` when it has none.
+    #[must_use]
+    pub fn of(source: &UrlSource) -> Option<Self> {
+        let latest = Self {
+            url: source.version_url.clone(),
+            regex: source.version_regex.clone(),
+            selector: source.version_selector.clone(),
+            json: source.version_json_pointer.clone(),
+        };
+        (latest != Self::default()).then_some(latest)
+    }
+
+    /// The source a `url` dependency downloads from, with this as where its version comes from.
+    #[must_use]
+    pub fn source(&self, url: String) -> UrlSource {
+        UrlSource {
+            url,
+            version_url: self.url.clone(),
+            version_regex: self.regex.clone().filter(|r| !r.is_empty()),
+            version_selector: self.selector.clone(),
+            version_json_pointer: self.json.clone(),
+        }
+    }
+}
+
+impl Serialize for Latest {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self {
+                url: Some(url),
+                regex: None,
+                selector: None,
+                json: None,
+            } => url.serialize(serializer),
+            Self {
+                url,
+                regex,
+                selector,
+                json,
+            } => LatestFields {
+                url: url.clone(),
+                regex: regex.clone(),
+                selector: selector.clone(),
+                json: json.clone(),
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Latest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Url(String),
+            Fields(LatestFields),
+        }
+
+        Ok(match Form::deserialize(deserializer)? {
+            Form::Url(url) => Self {
+                url: Some(url),
+                ..Self::default()
+            },
+            Form::Fields(fields) => Self {
+                url: fields.url,
+                regex: fields.regex,
+                selector: fields.selector,
+                json: fields.json,
+            },
+        })
+    }
+}
+
 /// Options shared by every dependency via the `default` / `defaultVendorOptions` block.
 ///
 /// The reference merges *whatever keys are present*, so every dependency key is mirrored here.
@@ -403,18 +511,8 @@ pub struct DefaultOptions {
     pub repository: Option<String>,
     #[serde(default, deserialize_with = "de_lenient")]
     pub url: Option<String>,
-    #[serde(rename = "versionUrl", default, deserialize_with = "de_lenient")]
-    pub version_url: Option<String>,
-    #[serde(rename = "versionRegex", default, deserialize_with = "de_lenient")]
-    pub version_regex: Option<String>,
-    #[serde(rename = "versionSelector", default, deserialize_with = "de_lenient")]
-    pub version_selector: Option<String>,
-    #[serde(
-        rename = "versionJsonPointer",
-        default,
-        deserialize_with = "de_lenient"
-    )]
-    pub version_json_pointer: Option<String>,
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub latest: Option<Latest>,
     #[serde(default, deserialize_with = "de_files")]
     pub files: Option<Vec<FileEntry>>,
     #[serde(default, deserialize_with = "de_lenient")]
@@ -459,34 +557,13 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub url: Option<String>,
+    /// Where a `url` dependency's latest version comes from.
     #[serde(
-        rename = "versionUrl",
         default,
         deserialize_with = "de_lenient",
         skip_serializing_if = "Option::is_none"
     )]
-    pub version_url: Option<String>,
-    #[serde(
-        rename = "versionRegex",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_regex: Option<String>,
-    #[serde(
-        rename = "versionSelector",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_selector: Option<String>,
-    #[serde(
-        rename = "versionJsonPointer",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_json_pointer: Option<String>,
+    pub latest: Option<Latest>,
     #[serde(
         default,
         deserialize_with = "de_files",
@@ -659,12 +736,7 @@ impl RawDependency {
             fill!(repository, hash_version_file, release_regex);
         }
         if self.repository.is_none() {
-            fill!(
-                version_url,
-                version_regex,
-                version_selector,
-                version_json_pointer
-            );
+            fill!(latest);
         }
         fill!(files, version, vendor_folder, locked, name);
         self.files = self.files.take().map(|files| self.url_files(files));
@@ -706,10 +778,7 @@ impl RawDependency {
         clear_if_default!(
             repository,
             url,
-            version_url,
-            version_regex,
-            version_selector,
-            version_json_pointer,
+            latest,
             files,
             version,
             hash_version_file,
@@ -784,16 +853,10 @@ impl RawDependency {
                 name: name.to_owned(),
             });
         }
-        let url_only = [
-            ("versionUrl", &self.version_url),
-            ("versionRegex", &self.version_regex),
-            ("versionSelector", &self.version_selector),
-            ("versionJsonPointer", &self.version_json_pointer),
-        ];
-        if let Some((key, _)) = url_only.iter().find(|(_, value)| value.is_some()) {
+        if self.latest.is_some() {
             return Err(VendorError::KeyNeedsOtherMode {
                 name: name.to_owned(),
-                key,
+                key: "latest",
                 needs: "url",
             });
         }
@@ -822,35 +885,36 @@ impl RawDependency {
                 });
             }
         }
+        let latest = self.latest.clone().unwrap_or_default();
         // `{url}` is expanded first, so the version can come from the downloaded file itself.
-        let version_url = self.version_url.as_deref().map(|v| expand_url(v, url));
+        let version_url = latest.url.as_deref().map(|v| expand_url(v, url));
         if version_url.as_deref().is_some_and(|v| !is_http_url(v)) {
             return Err(VendorError::InvalidVersionUrlKey { name: name() });
         }
         if version_url.as_deref().is_some_and(uses_version) {
             return Err(VendorError::VersionUrlUsesVersion { name: name() });
         }
-        if let Some(regex) = self.version_regex.as_deref()
+        if let Some(regex) = latest.regex.as_deref()
             && fancy_regex::Regex::new(regex).is_err()
         {
             return Err(VendorError::InvalidVersionRegexKey { name: name() });
         }
-        if self.version_regex.is_some() && version_url.is_none() {
+        if latest.regex.is_some() && version_url.is_none() {
             return Err(VendorError::RegexNeedsVersionUrl { name: name() });
         }
-        if self
-            .version_selector
+        if latest
+            .selector
             .as_deref()
             .is_some_and(|selector| VersionSelector::parse(selector).is_none())
         {
             return Err(VendorError::InvalidVersionSelectorKey { name: name() });
         }
-        if self.version_selector.is_some() && self.version_json_pointer.is_some() {
+        if latest.selector.is_some() && latest.json.is_some() {
             return Err(VendorError::SelectorAndJsonPointer { name: name() });
         }
         let page_only = [
-            ("versionSelector", self.version_selector.is_some()),
-            ("versionJsonPointer", self.version_json_pointer.is_some()),
+            ("selector", latest.selector.is_some()),
+            ("json", latest.json.is_some()),
         ];
         if let Some((key, _)) = page_only.iter().find(|(_, set)| *set)
             && version_url.as_deref().is_none_or(is_git_url)
@@ -859,7 +923,7 @@ impl RawDependency {
         }
 
         let versioned =
-            self.version.as_deref().is_some_and(|v| !v.is_empty()) || self.version_url.is_some();
+            self.version.as_deref().is_some_and(|v| !v.is_empty()) || latest.url.is_some();
         if mentions_version && !versioned {
             return Err(VendorError::UrlNeedsVersion { name: name() });
         }
@@ -966,13 +1030,7 @@ impl RawDependency {
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| url.clone());
-            let source = UrlSource {
-                url: url.clone(),
-                version_url: self.version_url.clone(),
-                version_regex: self.version_regex.clone().filter(|r| !r.is_empty()),
-                version_selector: self.version_selector.clone(),
-                version_json_pointer: self.version_json_pointer.clone(),
-            };
+            let source = self.latest.clone().unwrap_or_default().source(url.clone());
             (Source::Url(source), url.clone(), host)
         } else {
             let repository = self
@@ -1405,50 +1463,50 @@ mod tests {
             "config key 'vendorDependencies.Foo.url' is not a valid http(s) url"
         );
         assert_eq!(
-            err(r#"{"url":"https://x.io","versionUrl":"x","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionUrl' is not a valid http(s) url"
+            err(r#"{"url":"https://x.io","latest":"x","files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest' does not name a valid http(s) url"
         );
         assert_eq!(
-            err(r#"{"url":"https://x.io","versionRegex":"(","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionRegex' must be a valid regex string"
-        );
-        assert_eq!(
-            err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/v","versionSelector":"h2[","files":[{"{url}":"a"}]}"#
-            ),
-            "config key 'vendorDependencies.Foo.versionSelector' must be a valid CSS selector, optionally ending in ::attr(name)"
+            err(r#"{"url":"https://x.io","latest":{"regex":"("},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.regex' must be a valid regex string"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/r.git","versionSelector":"h2","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/v","selector":"h2["},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionSelector' needs a 'versionUrl' that isn't a .git URL"
-        );
-        assert_eq!(
-            err(r#"{"url":"https://x.io","versionSelector":"h2","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionSelector' needs a 'versionUrl' that isn't a .git URL"
+            "config key 'vendorDependencies.Foo.latest.selector' must be a valid CSS selector, optionally ending in ::attr(name)"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/r.git","versionJsonPointer":"/v","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/r.git","selector":"h2"},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionJsonPointer' needs a 'versionUrl' that isn't a .git URL"
+            "config key 'vendorDependencies.Foo.latest.selector' needs a 'latest.url' that isn't a .git URL"
+        );
+        assert_eq!(
+            err(r#"{"url":"https://x.io","latest":{"selector":"h2"},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.selector' needs a 'latest.url' that isn't a .git URL"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/v","versionSelector":"h2","versionJsonPointer":"/v","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/r.git","json":"/v"},"files":[{"{url}":"a"}]}"#
             ),
-            "config keys 'vendorDependencies.Foo.versionSelector' and 'versionJsonPointer' can't both be set; keep one"
-        );
-        assert_eq!(
-            err(r#"{"url":"https://x.io","versionRegex":"v(.+)","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionRegex' needs a 'versionUrl' to read"
+            "config key 'vendorDependencies.Foo.latest.json' needs a 'latest.url' that isn't a .git URL"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io/v{version}","version":"1.0.0","versionUrl":"{url}","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/v","selector":"h2","json":"/v"},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionUrl' can't hold {version} or {tag}, since it is what finds the version"
+            "config keys 'vendorDependencies.Foo.latest.selector' and 'latest.json' can't both be set; keep one"
+        );
+        assert_eq!(
+            err(r#"{"url":"https://x.io","latest":{"regex":"v(.+)"},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.regex' needs a 'latest.url' to read"
+        );
+        assert_eq!(
+            err(
+                r#"{"url":"https://x.io/v{version}","version":"1.0.0","latest":"{url}","files":[{"{url}":"a"}]}"#
+            ),
+            "config key 'vendorDependencies.Foo.latest' can't hold {version} or {tag}, since it is what finds the version"
         );
         assert_eq!(
             err(r#"{"url":"https://x.io","hashVersionFile":true,"files":[{"{url}":"a"}]}"#),
@@ -1464,7 +1522,7 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"url":"https://x.io/v{version}","files":[{"{url}":"a"}]}"#),
-            "vendorDependencies.Foo uses {version} or {tag} but sets neither 'version' nor 'versionUrl'"
+            "vendorDependencies.Foo uses {version} or {tag} but sets neither 'version' nor 'latest'"
         );
     }
 
@@ -1497,34 +1555,32 @@ mod tests {
     #[test]
     fn github_mode_refuses_url_only_keys() {
         assert_eq!(
-            err(
-                r#"{"repository":"https://github.com/a/b","versionUrl":"https://x.io","files":["a"]}"#
-            ),
-            "config key 'vendorDependencies.Foo.versionUrl' only applies to a 'url' dependency"
-        );
-        assert_eq!(
-            err(r#"{"repository":"https://github.com/a/b","versionSelector":"h2","files":["a"]}"#),
-            "config key 'vendorDependencies.Foo.versionSelector' only applies to a 'url' dependency"
+            err(r#"{"repository":"https://github.com/a/b","latest":"https://x.io","files":["a"]}"#),
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
         );
         assert_eq!(
             err(
-                r#"{"repository":"https://github.com/a/b","versionJsonPointer":"/v","files":["a"]}"#
+                r#"{"repository":"https://github.com/a/b","latest":{"selector":"h2"},"files":["a"]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionJsonPointer' only applies to a 'url' dependency"
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
+        );
+        assert_eq!(
+            err(r#"{"repository":"https://github.com/a/b","latest":{"json":"/v"},"files":["a"]}"#),
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
         );
     }
 
     #[test]
     fn valid_url_dependencies_pass() {
         for ok in [
-            r#"{"url":"https://x.io/v{version}","versionUrl":"https://x.io/latest","files":[{"{url}":"tool.exe"}]}"#,
+            r#"{"url":"https://x.io/v{version}","latest":"https://x.io/latest","files":[{"{url}":"tool.exe"}]}"#,
             r#"{"url":"https://x.io/v{tag}","version":"v1.0.0","files":[{"{url}/a.zip":["a"]}]}"#,
             r#"{"url":"https://x.io","files":[{"https://cdn.x.io/b.js":"b.js","{url}/c.zip":{"c":"d"}}]}"#,
             r#"{"url":"https://x.io/tool.exe","files":{"{url}":"tool.exe"}}"#,
-            r#"{"url":"https://x.io/a.user.js","versionUrl":"{url}","versionRegex":"@version +([0-9.]+)","files":{"{url}":"a.js"}}"#,
-            r##"{"url":"https://x.io/v{tag}","versionUrl":"https://x.io/changes","versionSelector":"#latest","files":[{"{url}":"t"}]}"##,
-            r#"{"url":"https://x.io/{version}","versionUrl":"https://x.io/index.json","versionJsonPointer":"versions","files":[{"{url}":"t"}]}"#,
-            r#"{"url":"https://x.io/{version}","versionUrl":"https://x.io/list.json","versionJsonPointer":"","files":[{"{url}":"t"}]}"#,
+            r#"{"url":"https://x.io/a.user.js","latest":{"url":"{url}","regex":"@version +([0-9.]+)"},"files":{"{url}":"a.js"}}"#,
+            r##"{"url":"https://x.io/v{tag}","latest":{"url":"https://x.io/changes","selector":"#latest"},"files":[{"{url}":"t"}]}"##,
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/index.json","json":"versions"},"files":[{"{url}":"t"}]}"#,
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/list.json","json":""},"files":[{"{url}":"t"}]}"#,
         ] {
             dep(ok).validate("Foo").unwrap();
         }
@@ -1597,7 +1653,7 @@ mod tests {
 
     #[test]
     fn an_empty_version_regex_is_unset() {
-        let d = dep(r#"{"url":"https://x.io","versionRegex":"","files":[{"{url}":"a"}]}"#);
+        let d = dep(r#"{"url":"https://x.io","latest":{"regex":""},"files":[{"{url}":"a"}]}"#);
         let super::Source::Url(source) = d.resolve("tool").unwrap().source else {
             panic!("a url dependency")
         };
@@ -1607,7 +1663,7 @@ mod tests {
     #[test]
     fn defaults_fill_only_the_matching_mode() {
         let defaults: super::DefaultOptions = serde_json::from_str(
-            r#"{"repository":"https://github.com/a/b","releaseRegex":"^v","hashVersionFile":true,"versionUrl":"https://x.io/v"}"#,
+            r#"{"repository":"https://github.com/a/b","releaseRegex":"^v","hashVersionFile":true,"latest":"https://x.io/v"}"#,
         )
         .unwrap();
         let mut url_dep = dep(r#"{"url":"https://x.io","files":[{"{url}":"a"}]}"#);
@@ -1617,12 +1673,18 @@ mod tests {
                 && url_dep.release_regex.is_none()
                 && url_dep.hash_version_file.is_none()
         );
-        assert_eq!(url_dep.version_url.as_deref(), Some("https://x.io/v"));
+        assert_eq!(
+            url_dep
+                .latest
+                .as_ref()
+                .and_then(|latest| latest.url.as_deref()),
+            Some("https://x.io/v")
+        );
         url_dep.validate("Foo").unwrap();
 
         let mut gh_dep = dep(r#"{"files":["a"]}"#);
         gh_dep.apply_defaults(&defaults);
-        assert!(gh_dep.version_url.is_none());
+        assert!(gh_dep.latest.is_none());
         assert_eq!(gh_dep.repository.as_deref(), Some("https://github.com/a/b"));
     }
 

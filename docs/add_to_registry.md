@@ -206,28 +206,27 @@ must be a folder under the home folder, and needs `version: 3`:
 
 ## Programs that aren't on GitHub releases
 
-A program that ships from its own site sets `url` instead of `repository`, and `versionUrl` for
+A program that ships from its own site sets `url` instead of `repository`, and `latest` for
 where its latest version comes from. Its assets are URLs, usually `{url}` or `{url}/...`:
 
 ```yaml
   filepilot:
     description: File manager for Windows
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: 'v(\d+\.\d+\.\d+)'
+    latest: { url: https://filepilot.tech/download/latest, regex: 'v(\d+\.\d+\.\d+)' }
     targets:
       windows-x86_64: { asset: "{url}", as: FPilot.exe }
 ```
 
-- `versionUrl` can be a page, a URL that redirects to a versioned file, or a `.git` repository
+- `latest` can be a page, a URL that redirects to a versioned file, or a `.git` repository
   whose newest tag is the version.
-- `versionRegex`, `versionSelector` and `versionJsonPointer` pick the version out of a page. The
+- `latest.regex`, `latest.selector` and `latest.json` pick the version out of a page. The
   README section "Downloading from other sites" explains each.
 - A `url` program takes no `path`, `releaseRegex`, `hashVersionFile` or `{release}/` assets.
 - The first `url` program raises `version` at the top of `registry.yml` to `3`. Older builds then
   say to update instead of failing on a key they don't know.
 
-CI checks it the same way as a GitHub program: it looks the version up through `versionUrl`, then
+CI checks it the same way as a GitHub program: it looks the version up through `latest`, then
 requests every host's asset.
 
 ## Testing your entry

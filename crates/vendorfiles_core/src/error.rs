@@ -65,33 +65,37 @@ pub enum VendorError {
     #[error("config key 'vendorDependencies.{name}.url' is not a valid http(s) url")]
     InvalidUrlKey { name: String },
 
-    #[error("config key 'vendorDependencies.{name}.versionUrl' is not a valid http(s) url")]
+    #[error("config key 'vendorDependencies.{name}.latest' does not name a valid http(s) url")]
     InvalidVersionUrlKey { name: String },
 
-    #[error("config key 'vendorDependencies.{name}.versionRegex' must be a valid regex string")]
+    #[error("config key 'vendorDependencies.{name}.latest.regex' must be a valid regex string")]
     InvalidVersionRegexKey { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.versionSelector' must be a valid CSS selector, optionally ending in ::attr(name)"
+        "config key 'vendorDependencies.{name}.latest.selector' must be a valid CSS selector, optionally ending in ::attr(name)"
     )]
     InvalidVersionSelectorKey { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.{key}' needs a 'versionUrl' that isn't a .git URL"
+        "config key 'vendorDependencies.{name}.latest.{key}' needs a 'latest.url' that isn't a .git URL"
     )]
     KeyNeedsPage { name: String, key: &'static str },
 
-    #[error("config key 'vendorDependencies.{name}.versionRegex' needs a 'versionUrl' to read")]
+    #[error("config key 'vendorDependencies.{name}.latest.regex' needs a 'latest.url' to read")]
     RegexNeedsVersionUrl { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.versionUrl' can't hold {{version}} or {{tag}}, since it is what finds the version"
+        "config key 'vendorDependencies.{name}.latest' can't hold {{version}} or {{tag}}, since it is what finds the version"
     )]
     VersionUrlUsesVersion { name: String },
 
     /// A url-only key holding a list, map or number. YAML reads an unquoted `{url}` as a map.
     #[error("config key '{key}' must be a string. In YAML, quote a value that starts with '{{'")]
     KeyNotString { key: String },
+
+    /// A `latest` that is neither a URL nor an object of the keys it takes.
+    #[error("config key '{key}' must be a URL or {{ url, regex, selector, json }}")]
+    InvalidLatestKey { key: String },
 
     #[error("config key 'vendorDependencies.{name}.alias' must be a name or a list of names")]
     InvalidAliasKey { name: String },
@@ -109,7 +113,7 @@ pub enum VendorError {
     },
 
     #[error(
-        "config keys 'vendorDependencies.{name}.versionSelector' and 'versionJsonPointer' can't both be set; keep one"
+        "config keys 'vendorDependencies.{name}.latest.selector' and 'latest.json' can't both be set; keep one"
     )]
     SelectorAndJsonPointer { name: String },
 
@@ -135,7 +139,7 @@ pub enum VendorError {
     UrlFilesShortForm { name: String },
 
     #[error(
-        "vendorDependencies.{name} uses {{version}} or {{tag}} but sets neither 'version' nor 'versionUrl'"
+        "vendorDependencies.{name} uses {{version}} or {{tag}} but sets neither 'version' nor 'latest'"
     )]
     UrlNeedsVersion { name: String },
 
@@ -291,11 +295,11 @@ pub enum VendorError {
     #[error("Could not find a version for {0}")]
     NoVersionFound(String),
 
-    /// A `versionUrl` answered, but nothing in the answer reads as a version.
+    /// A `latest` page answered, but nothing in the answer reads as a version.
     #[error("found no version at {url}")]
     NoVersionAt { url: String },
 
-    /// A `versionUrl` refused the request with a status other than 404.
+    /// A `latest` page refused the request with a status other than 404.
     #[error("looking up the version at {url} failed: {source}")]
     VersionUrlRefused {
         url: String,
@@ -303,9 +307,9 @@ pub enum VendorError {
         source: Box<Self>,
     },
 
-    /// A `.git` `versionUrl` with no release tag, only package tags like a monorepo's `astro@5.0.0`.
+    /// A `.git` `latest` with no release tag, only package tags like a monorepo's `astro@5.0.0`.
     #[error(
-        "{url} has no release tag, only package tags like '{example}'; set versionRegex to pick one"
+        "{url} has no release tag, only package tags like '{example}'; set latest.regex to pick one"
     )]
     OnlyPackageTags { url: String, example: String },
 

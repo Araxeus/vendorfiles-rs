@@ -298,7 +298,7 @@ mod tests {
     use crate::ops::install::archive_name;
     use crate::selection::pick_asset;
     use crate::template::{expand_url, is_http_url, replace_version, strip_release_prefix};
-    use crate::url_source::{UrlSource, fetch, latest_version};
+    use crate::url_source::{fetch, latest_version};
 
     const REGISTRY: &str = r#"
 version: 1
@@ -620,13 +620,11 @@ programs:
         program: &super::schema::Program,
         problems: &mut Vec<String>,
     ) -> Option<String> {
-        let source = UrlSource {
-            url: program.url.clone().unwrap_or_default(),
-            version_url: program.version_url.clone(),
-            version_regex: program.version_regex.clone(),
-            version_selector: program.version_selector.clone(),
-            version_json_pointer: program.version_json_pointer.clone(),
-        };
+        let source = program
+            .latest
+            .clone()
+            .unwrap_or_default()
+            .source(program.url.clone().unwrap_or_default());
         match latest_version(github.http(), &source).await {
             Ok(version) => Some(version.unwrap_or_default()),
             Err(error) => {

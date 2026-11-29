@@ -71,8 +71,8 @@
 # releases. `path` vendors a file from the repository instead of a release, with `hashVersionFile`
 # to track it by commit; it takes no `targets`, being the same everywhere.
 #
-# A program that is not released on GitHub sets `url` instead of `repository`, and `versionUrl` for
-# where its latest version comes from. `versionRegex`, `versionSelector` and `versionJsonPointer`
+# A program that is not released on GitHub sets `url` instead of `repository`, and `latest` for
+# where its latest version comes from. `latest.regex`, `latest.selector` and `latest.json`
 # pick the version out of a page. Its assets are URLs, usually `{url}` or `{url}/...`, and it takes
 # no `path`, `releaseRegex` or `hashVersionFile`. The README section "Downloading from other sites"
 # explains each key. A `url` program needs `version: 3` below, so older builds say to update rather

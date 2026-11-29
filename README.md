@@ -361,10 +361,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `install` | Where the files go instead of the vendor folder. `installer` runs the download as an installer ([details](#installers)) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
-| `versionUrl` | `url` dependencies only. Where the latest version comes from |
-| `versionRegex` | `url` dependencies only. Picks the version out of what `versionUrl` returns |
-| `versionSelector` | `url` dependencies only. Picks the element of a `versionUrl` page that holds the version |
-| `versionJsonPointer` | `url` dependencies only. Picks the value of a JSON `versionUrl` answer that holds the version |
+| `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
 
 The first three are all most dependencies need.
 
@@ -1067,8 +1064,10 @@ URL, `files` is the name to save it under:
     "vendorDependencies": {
         "FilePilot": {
             "url": "https://filepilot.tech/download/v{version}",
-            "versionUrl": "https://filepilot.tech/download/latest",
-            "versionRegex": "v(\\d+\\.\\d+\\.\\d+)",
+            "latest": {
+                "url": "https://filepilot.tech/download/latest",
+                "regex": "v(\\d+\\.\\d+\\.\\d+)"
+            },
             "files": "FPilot.exe"
         }
     }
@@ -1084,8 +1083,9 @@ URL, `files` is the name to save it under:
 vendorDependencies:
   FilePilot:
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: v(\d+\.\d+\.\d+)
+    latest:
+      url: https://filepilot.tech/download/latest
+      regex: v(\d+\.\d+\.\d+)
     files: FPilot.exe
 ```
 
@@ -1097,9 +1097,11 @@ vendorDependencies:
 ```toml
 [vendorDependencies.FilePilot]
 url = 'https://filepilot.tech/download/v{version}'
-versionUrl = 'https://filepilot.tech/download/latest'
-versionRegex = 'v(\d+\.\d+\.\d+)'
 files = 'FPilot.exe'
+
+[vendorDependencies.FilePilot.latest]
+url = 'https://filepilot.tech/download/latest'
+regex = 'v(\d+\.\d+\.\d+)'
 ```
 
 </details>
@@ -1119,9 +1121,10 @@ files = 'FPilot.exe'
 
 #### Finding the latest version
 
-`versionUrl` says where the latest version comes from:
+`latest` says where the latest version comes from. It is a URL, or an object whose `url` is the
+URL and whose `regex`, `selector` or `json` read the version out of the page:
 
-| `versionUrl` | The version is |
+| `latest` URL | The version is |
 | --- | --- |
 | A git repository ending in `.git` | Its newest tag |
 | Any other URL | Read from the page it returns |
@@ -1139,7 +1142,7 @@ A git repository works on any host that serves git over HTTPS, like Codeberg or 
     "vendorDependencies": {
         "forgejo": {
             "url": "https://codeberg.org/forgejo/forgejo/releases/download/{tag}",
-            "versionUrl": "https://codeberg.org/forgejo/forgejo.git",
+            "latest": "https://codeberg.org/forgejo/forgejo.git",
             "files": { "{url}/forgejo-{version}-linux-amd64": "forgejo" }
         }
     }
@@ -1155,7 +1158,7 @@ A git repository works on any host that serves git over HTTPS, like Codeberg or 
 vendorDependencies:
   forgejo:
     url: https://codeberg.org/forgejo/forgejo/releases/download/{tag}
-    versionUrl: https://codeberg.org/forgejo/forgejo.git
+    latest: https://codeberg.org/forgejo/forgejo.git
     files:
       '{url}/forgejo-{version}-linux-amd64': forgejo
 ```
@@ -1168,7 +1171,7 @@ vendorDependencies:
 ```toml
 [vendorDependencies.forgejo]
 url = 'https://codeberg.org/forgejo/forgejo/releases/download/{tag}'
-versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
+latest = 'https://codeberg.org/forgejo/forgejo.git'
 
 [vendorDependencies.forgejo.files]
 '{url}/forgejo-{version}-linux-amd64' = 'forgejo'
@@ -1180,7 +1183,7 @@ versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
 - Tags compare by number, so `v1.10.0` beats `v1.9.0`. `_` separates numbers too, as in
   `curl-8_10_0`. A dotted version beats a bare build number or date like `r1234` or
   `20240101`, but not a bare major like `v263` beside `v262.1`.
-- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `versionRegex` matches
+- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `latest.regex` matches
   them. Scoped tags like `@astrojs/react@4.0.0` hold a `/`, so they never count.
 - A tag is a prerelease, and is skipped, when its numbers are followed by a `-` (`v2.0.0-rc.1`),
   by `rc`, `cr`, `alpha`, `beta`, `pre` or `dev` (`go1.25rc1`), or by `a`, `b` or `m` and a digit
@@ -1188,34 +1191,34 @@ versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
 - A `-` and digits alone, like ImageMagick's `7.1.1-41`, is a patch level when most tags look like
   that. It's a prerelease when plain releases outnumber it, or when releases often share its
   numbers, like npm's `v1.0.1-0` beside `v1.0.1`.
-- With `versionRegex`, only the tags it matches count, prereleases included. A stable release
+- With `latest.regex`, only the tags it matches count, prereleases included. A stable release
   still beats a prerelease of the same version.
-- A repository with several tag schemes needs a `versionRegex` to say which one is current.
-  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"versionRegex": "^go"`.
+- A repository with several tag schemes needs a `latest.regex` to say which one is current.
+  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"regex": "^go"`.
 
 #### Reading the version from a page
 
-A page can answer with just the version, like `v1.2.3`. For anything bigger, `versionSelector` and
-`versionRegex` pick the version out:
+A page can answer with just the version, like `v1.2.3`. For anything bigger, `latest.selector` and
+`latest.regex` pick the version out:
 
-| `versionSelector` | `versionRegex` | `vendor` reads |
+| `selector` | `regex` | `vendor` reads |
 | --- | --- | --- |
 | - | - | The whole response, which must be just the version |
 | - | Set | The URL after redirects, then the page |
 | Set | - | The text of the first element the selector matches |
 | Set | Set | That element's text, then its HTML |
 
-- `versionRegex` takes its first capture group, or the whole match when it has none.
+- `regex` takes its first capture group, or the whole match when it has none.
 - A version holds letters, digits and `.`, `_`, `+`, `-` or `@`, with at least one digit unless
   it's a full 40-character commit hash. Anything else, like a path or a JSON body, is refused.
-- `versionSelector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
+- `selector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
   the version in your browser, choose **Inspect**, then **Copy selector**.
 - End the selector with `::attr(name)` to read an attribute instead of the text. A VS Code
   extension's manifest holds `<Identity Version="6.3.5" />`, so `Identity::attr(Version)` gives
   `6.3.5`. This is Scrapy's syntax rather than CSS, so add it after copying a selector.
 - The example above follows `/download/latest` to a file named after the version. The
   [File Pilot starlog](https://filepilot.tech/starlog) works too. Its `.starlog-version` element
-  reads `Beta v0.8.5`, so `"versionSelector": ".starlog-version"` with the same `versionRegex`
+  reads `Beta v0.8.5`, so `"selector": ".starlog-version"` with the same `regex`
   gives `0.8.5`.
 - Searching the element's HTML finds a version kept in an attribute, like
   `<a href="/download/v1.2.3">`.
@@ -1223,7 +1226,7 @@ A page can answer with just the version, like `v1.2.3`. For anything bigger, `ve
 
 #### Reading the version from JSON
 
-An API that answers in JSON takes `versionJsonPointer`, a
+An API that answers in JSON takes `latest.json`, a
 [JSON pointer](https://datatracker.ietf.org/doc/html/rfc6901) to the value that holds the version.
 NuGet lists every version of a package:
 
@@ -1236,8 +1239,10 @@ NuGet lists every version of a package:
     "vendorDependencies": {
         "libclang": {
             "url": "https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}",
-            "versionUrl": "https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json",
-            "versionJsonPointer": "versions",
+            "latest": {
+                "url": "https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json",
+                "json": "versions"
+            },
             "files": { "runtimes/win-x64/native/libclang.dll": "libclang.dll" }
         }
     }
@@ -1253,8 +1258,9 @@ NuGet lists every version of a package:
 vendorDependencies:
   libclang:
     url: https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}
-    versionUrl: https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json
-    versionJsonPointer: versions
+    latest:
+      url: https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json
+      json: versions
     files:
       runtimes/win-x64/native/libclang.dll: libclang.dll
 ```
@@ -1267,8 +1273,10 @@ vendorDependencies:
 ```toml
 [vendorDependencies.libclang]
 url = 'https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}'
-versionUrl = 'https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json'
-versionJsonPointer = 'versions'
+
+[vendorDependencies.libclang.latest]
+url = 'https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json'
+json = 'versions'
 
 [vendorDependencies.libclang.files]
 'runtimes/win-x64/native/libclang.dll' = 'libclang.dll'
@@ -1279,15 +1287,15 @@ versionJsonPointer = 'versions'
 
 - `data/0/version` reads `data[0].version`. A leading `/`, as the standard writes it, is optional.
   An empty pointer, `""`, is the whole answer.
-- A string or number there is the version, or what `versionRegex` searches.
+- A string or number there is the version, or what `regex` searches.
 - A list holds versions, and the latest stable one wins. Versions compare like
-  [tags](#finding-the-latest-version), and with `versionRegex` only the versions it matches count.
-- A capture group in `versionRegex` takes the version out of each entry it matches. A GitHub
+  [tags](#finding-the-latest-version), and with `regex` only the versions it matches count.
+- A capture group in `regex` takes the version out of each entry it matches. A GitHub
   release lists asset names like `cpython-3.15.2+20261124-…tar.gz`, so `assets/*/name` with
   `cpython-(\d+\.\d+\.\d+\+\d+)-…` ranks the `3.15.2+20261124` part of each.
 - A `*` segment matches every entry of a list or object. Go's `https://go.dev/dl/?mode=json` is a
   list of releases, so `*/version` ranks the `version` of each.
-- `versionJsonPointer` and `versionSelector` can't both be set.
+- `json` and `selector` can't both be set.
 
 ### Locking a dependency
 
@@ -1357,7 +1365,7 @@ downloads its files if they're missing.
     "vendorDependencies": {
         "kubectl": {
             "url": "https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe",
-            "versionUrl": "https://dl.k8s.io/release/stable.txt",
+            "latest": "https://dl.k8s.io/release/stable.txt",
             "files": "kubectl.exe",
             "alias": ["k8s", "kc"]
         }
@@ -1374,7 +1382,7 @@ downloads its files if they're missing.
 vendorDependencies:
   kubectl:
     url: https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe
-    versionUrl: https://dl.k8s.io/release/stable.txt
+    latest: https://dl.k8s.io/release/stable.txt
     files: kubectl.exe
     alias:
       - k8s
@@ -1389,7 +1397,7 @@ vendorDependencies:
 ```toml
 [vendorDependencies.kubectl]
 url = 'https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe'
-versionUrl = 'https://dl.k8s.io/release/stable.txt'
+latest = 'https://dl.k8s.io/release/stable.txt'
 files = 'kubectl.exe'
 alias = ['k8s', 'kc']
 ```
@@ -1417,8 +1425,10 @@ folder on your `PATH` then holds the commands, not the tree:
         "go": {
             "version": "1.27.4",
             "url": "https://dl.google.com/go",
-            "versionUrl": "https://go.dev/VERSION?m=text",
-            "versionRegex": "^go(\\d+\\.\\d+\\.\\d+)",
+            "latest": {
+                "url": "https://go.dev/VERSION?m=text",
+                "regex": "^go(\\d+\\.\\d+\\.\\d+)"
+            },
             "files": [
                 {
                     "{url}/go{version}.linux-amd64.tar.gz": {
@@ -1442,8 +1452,9 @@ vendorDependencies:
   go:
     version: 1.27.4
     url: https://dl.google.com/go
-    versionUrl: https://go.dev/VERSION?m=text
-    versionRegex: ^go(\d+\.\d+\.\d+)
+    latest:
+      url: https://go.dev/VERSION?m=text
+      regex: ^go(\d+\.\d+\.\d+)
     files:
       - '{url}/go{version}.linux-amd64.tar.gz':
           go/: libexec/go/
@@ -1461,10 +1472,12 @@ vendorDependencies:
 [vendorDependencies.go]
 version = '1.27.4'
 url = 'https://dl.google.com/go'
-versionUrl = 'https://go.dev/VERSION?m=text'
-versionRegex = '^go(\d+\.\d+\.\d+)'
 files = [{ '{url}/go{version}.linux-amd64.tar.gz' = { 'go/' = 'libexec/go/' } }]
 bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
+
+[vendorDependencies.go.latest]
+url = 'https://go.dev/VERSION?m=text'
+regex = '^go(\d+\.\d+\.\d+)'
 ```
 
 </details>

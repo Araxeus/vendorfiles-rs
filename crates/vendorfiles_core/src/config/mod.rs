@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::error::{Result, VendorError};
 use crate::fsx::{anchor, expand_home, join_normalized, normalize, real_path};
-use crate::model::{DefaultOptions, RawDependency, VendorConfig};
+use crate::model::{DefaultOptions, Latest, RawDependency, VendorConfig};
 use crate::template::replace_vendor_folder;
 
 pub use document::ConfigDocument;
@@ -313,16 +313,8 @@ fn read_dependencies(
     }
 }
 
-/// The keys only `url` dependencies take. Each must be a string when set.
-const URL_KEYS: [&str; 5] = [
-    "url",
-    "versionUrl",
-    "versionRegex",
-    "versionSelector",
-    "versionJsonPointer",
-];
-
-/// Refuses a url-only key that holds anything but a string.
+/// Refuses a `url` that holds anything but a string, and a `latest` that is neither a string nor
+/// an object of strings under the keys it takes.
 ///
 /// The rest of the config is read leniently, as the reference reads it, so a wrong type counts as
 /// absent. Dropping one of these keys would silently turn a tracked dependency into one that
@@ -341,13 +333,33 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
         let Some(map) = block.as_object() else {
             continue;
         };
-        if let Some(key) = URL_KEYS.iter().find(|key| {
-            map.get(**key)
-                .is_some_and(|v| !v.is_null() && !v.is_string())
-        }) {
+        let not_string = |value: &serde_json::Value| !value.is_null() && !value.is_string();
+        if map.get("url").is_some_and(not_string) {
             return Err(VendorError::KeyNotString {
-                key: format!("{prefix}.{key}"),
+                key: format!("{prefix}.url"),
             });
+        }
+        match map.get("latest") {
+            None | Some(serde_json::Value::Null | serde_json::Value::String(_)) => {}
+            Some(serde_json::Value::Object(latest)) => {
+                for (key, value) in latest {
+                    if !Latest::KEYS.contains(&key.as_str()) {
+                        return Err(VendorError::InvalidLatestKey {
+                            key: format!("{prefix}.latest"),
+                        });
+                    }
+                    if not_string(value) {
+                        return Err(VendorError::KeyNotString {
+                            key: format!("{prefix}.latest.{key}"),
+                        });
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(VendorError::InvalidLatestKey {
+                    key: format!("{prefix}.latest"),
+                });
+            }
         }
     }
     Ok(())
@@ -420,8 +432,8 @@ mod tests {
             serde_json::json!({ "url": "https://x.io", "files": [{ "{url}": "a" }] }),
             serde_json::json!({ "repository": "https://github.com/a/b", "files": ["a"] }),
             serde_json::json!({
-                "url": "https://x.io/v{tag}", "versionUrl": "https://x.io/changes",
-                "versionRegex": "v(\\d+)", "versionSelector": "#latest",
+                "url": "https://x.io/v{tag}",
+                "latest": { "url": "https://x.io/changes", "regex": "v(\\d+)", "selector": "#latest" },
                 "hashVersionFile": false, "files": [{ "{url}": "a" }],
             }),
         ] {
@@ -436,7 +448,7 @@ mod tests {
                 "url": "https://x.io", "hashVersionFile": true, "files": [{ "{url}": "a" }],
             }),
             serde_json::json!({
-                "repository": "https://github.com/a/b", "versionSelector": "h2", "files": ["a"],
+                "repository": "https://github.com/a/b", "latest": { "selector": "h2" }, "files": ["a"],
             }),
         ] {
             assert!(!validator.is_valid(&config(invalid.clone())), "{invalid}");
@@ -475,26 +487,35 @@ mod tests {
                 .err()
         };
         assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":{"x":1}}}}"#).as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.url' must be a string. In YAML, quote a value that starts with '{'"
+            )
+        );
+        assert_eq!(
             message(
-                r#"{"vendorDependencies":{"a":{"url":"https://x.io","versionUrl":{"url":null}}}}"#
+                r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":{"x":1}}}}}"#
             )
             .as_deref(),
             Some(
-                "config key 'vendorDependencies.a.versionUrl' must be a string. In YAML, quote a value that starts with '{'"
+                "config key 'vendorDependencies.a.latest.url' must be a string. In YAML, quote a value that starts with '{'"
             )
         );
         assert_eq!(
-            message(r#"{"default":{"versionRegex":["v1"]}}"#).as_deref(),
-            Some(
-                "config key 'default.versionRegex' must be a string. In YAML, quote a value that starts with '{'"
-            )
+            message(r#"{"default":{"latest":["v1"]}}"#).as_deref(),
+            Some("config key 'default.latest' must be a URL or { url, regex, selector, json }")
         );
         assert_eq!(
-            message(
-                r#"{"vendorDependencies":{"a":{"url":"https://x.io","versionUrl":null,"locked":1}}}"#
-            ),
-            None
+            message(r#"{"default":{"latest":{"versionRegex":"v1"}}}"#).as_deref(),
+            Some("config key 'default.latest' must be a URL or { url, regex, selector, json }")
         );
+        for fine in [
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":null,"locked":1}}}"#,
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":"https://x.io/v"}}}"#,
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":"https://x.io/v","json":"/v"}}}}"#,
+        ] {
+            assert_eq!(message(fine), None, "{fine}");
+        }
     }
 
     #[test]

@@ -1543,7 +1543,7 @@ programs:
     aliases: [ut]
     description: "A program served from its own website"
     url: https://x.io/dl/v{version}
-    versionUrl: https://x.io/latest
+    latest: https://x.io/latest
     targets:
       windows-x86_64: { asset: "{url}/urltool.exe", as: urltool.exe }
       windows-aarch64: { asset: "{url}/urltool.exe", as: urltool.exe }
@@ -1727,7 +1727,7 @@ fn add_writes_a_url_entry_for_a_url_program() {
         stderr(&out)
     );
     assert!(
-        printed.contains(r#""versionUrl": "https://x.io/latest""#),
+        printed.contains(r#""latest": "https://x.io/latest""#),
         "{printed}"
     );
     assert!(!printed.contains("repository"), "{printed}");

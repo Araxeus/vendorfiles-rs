@@ -71,29 +71,35 @@
             "https://codeberg.org/forgejo/forgejo/releases/download/{tag}"
           ]
         },
-        "versionUrl": {
-          "type": "string",
-          "description": "Where a url dependency's latest version comes from. A URL ending in .git gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. {url} expands to the url value, for a download that holds its own version. Without one, the dependency installs once",
-          "pattern": "^(https?://|[{]url[}])",
-          "examples": [
-            "https://filepilot.tech/download/latest",
-            "https://codeberg.org/forgejo/forgejo.git"
+        "latest": {
+          "description": "Where a url dependency's latest version comes from. A string is the page's URL. The object form adds how to read the version out of the page. Without one, the dependency installs once.",
+          "oneOf": [
+            { "$ref": "#/definitions/latestUrl" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": { "$ref": "#/definitions/latestUrl" },
+                "regex": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Picks the version out of what the page returns: capture group 1, or the whole match. For a .git URL or a json list, only the versions it matches count."
+                },
+                "selector": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A CSS selector for the element of an HTML or XML page that holds the version. Its text is the version, or what regex searches. End it with ::attr(name) to read an attribute instead.",
+                  "examples": ["#latest", ".release h2", "Identity::attr(Version)"]
+                },
+                "json": {
+                  "type": "string",
+                  "description": "A JSON pointer, with the leading / optional, to the value of a JSON answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a * segment gathers a value from every entry.",
+                  "examples": ["data/0/version", "versions", "*/version"]
+                }
+              },
+              "not": { "required": ["selector", "json"] }
+            }
           ]
-        },
-        "versionRegex": {
-          "type": "string",
-          "description": "Picks the version out of what versionUrl returns: capture group 1, or the whole match. For a .git versionUrl or a versionJsonPointer list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
-          "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
-        },
-        "versionSelector": {
-          "type": "string",
-          "description": "A CSS selector for the element of a versionUrl page that holds the version, as document.querySelector takes. The element's text is the version, or what versionRegex searches. End it with ::attr(name) to read an attribute instead",
-          "examples": ["#latest", ".release h2", "Identity::attr(Version)"]
-        },
-        "versionJsonPointer": {
-          "type": "string",
-          "description": "A JSON pointer, with the leading / optional, to the value of a JSON versionUrl answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a * segment gathers a value from every entry",
-          "examples": ["data/0/version", "versions", "*/version"]
         },
         "version": {
           "type": "string",
@@ -179,10 +185,7 @@
           "not": {
             "anyOf": [
               { "required": ["url"] },
-              { "required": ["versionUrl"] },
-              { "required": ["versionRegex"] },
-              { "required": ["versionSelector"] },
-              { "required": ["versionJsonPointer"] }
+              { "required": ["latest"] }
             ]
           }
         },
@@ -192,7 +195,6 @@
           "not": {
             "anyOf": [
               { "required": ["repository"] },
-              { "required": ["versionSelector", "versionJsonPointer"] },
               {
                 "required": ["releaseRegex"],
                 "properties": { "releaseRegex": { "minLength": 1 } }
@@ -237,6 +239,12 @@
           }
         }
       ]
+    },
+    "latestUrl": {
+      "type": "string",
+      "description": "Where the latest version comes from. A URL ending in .git gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. {url} expands to the url value, for a download that holds its own version.",
+      "pattern": "^(https?://|[{]url[}])",
+      "examples": ["https://filepilot.tech/download/latest", "https://codeberg.org/forgejo/forgejo.git"]
     },
     "installerType": {
       "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, or another executable that runs with exactly the given args.",
@@ -352,8 +360,10 @@
       "vendorDependencies": {
         "FilePilot": {
           "url": "https://filepilot.tech/download/v{version}",
-          "versionUrl": "https://filepilot.tech/download/latest",
-          "versionRegex": "v(\\d+\\.\\d+\\.\\d+)",
+          "latest": {
+            "url": "https://filepilot.tech/download/latest",
+            "regex": "v(\\d+\\.\\d+\\.\\d+)"
+          },
           "files": [{ "{url}": "FPilot.exe" }]
         }
       }

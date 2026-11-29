@@ -31,17 +31,17 @@ gh release list -R owner/repo --limit 10
 A program off GitHub releases has no release to view, so find a GET request that names the latest
 version. Many sites have one, so look before scraping a page. Prefer the first that exists:
 
-| The site answers with | `versionUrl` takes | Example |
+| The site answers with | `latest` takes | Example |
 | --- | --- | --- |
-| Just the version, as plain text | Nothing else | `kubectl`'s `stable.txt`, `helm`'s `helm-latest-version` |
-| JSON with a version field | `versionJsonPointer` to that field | `terraform`'s `current_version` |
-| JSON with a list of versions | `versionJsonPointer` to the list, and the latest stable one wins | `libclang`'s `versions` |
-| JSON with versions inside objects or arrays | `versionJsonPointer` with a `*` segment, like `*/version` | Go's `go.dev/dl/?mode=json` |
-| XML with a version field | `versionSelector`, with `::attr(name)` for an attribute | A VS Code manifest's `Identity::attr(Version)` |
-| A redirect to a file named after the version | `versionRegex` on the redirected URL | `file-pilot`, `curl` |
-| Only an HTML page | `versionSelector` or `versionRegex` | `wiztree`'s download page |
+| Just the version, as plain text | Only the URL | `kubectl`'s `stable.txt`, `helm`'s `helm-latest-version` |
+| JSON with a version field | `json` pointing at that field | `terraform`'s `current_version` |
+| JSON with a list of versions | `json` pointing at the list, and the latest stable one wins | `libclang`'s `versions` |
+| JSON with versions inside objects or arrays | `json` with a `*` segment, like `*/version` | Go's `go.dev/dl/?mode=json` |
+| XML with a version field | `selector`, with `::attr(name)` for an attribute | A VS Code manifest's `Identity::attr(Version)` |
+| A redirect to a file named after the version | `regex` on the redirected URL | `file-pilot`, `curl` |
+| Only an HTML page | `selector` or `regex` | `wiztree`'s download page |
 
-Fetch the `versionUrl` and check that it gives the version you expect, then request each host's
+Fetch the `latest` URL and check that it gives the version you expect, then request each host's
 asset URL to confirm it exists. The README section "Downloading from other sites" explains each key.
 
 Download archives into a new scratch folder and list them from Git Bash with `unzip -l` or `tar tf`.
@@ -51,7 +51,7 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | What you find | What to do |
 | --- | --- |
 | Only a source tarball | Look for a builds repo with `gh repo list <org>` and point `repository` there, as `tmux` does with `tmux/tmux-builds` |
-| Binaries only on the project's own site | Write a `url` program with `url` and `versionUrl`, as `file-pilot` and `kubectl` do. The header and `docs/add_to_registry.md` explain the keys |
+| Binaries only on the project's own site | Write a `url` program with `url` and `latest`, as `file-pilot` and `kubectl` do. The header and `docs/add_to_registry.md` explain the keys |
 | Several kinds of tag in the release list | Add an anchored `releaseRegex`, as `biome` does, because "latest" can land on a tag with no binaries |
 | A rolling release marked pre-release (`preview`, `nightly`) | Leave it, because "latest" skips pre-releases. A regex takes the newest match of any kind, so anchor it |
 | A rolling release not marked pre-release (neovim's `stable`) | Add an anchored `releaseRegex`, because nothing else excludes it |
@@ -118,25 +118,24 @@ each claim in it.
 
 ### Programs that aren't on GitHub releases
 
-A program that ships from its own site sets `url` instead of `repository`, and `versionUrl` for
+A program that ships from its own site sets `url` instead of `repository`, and `latest` for
 where its latest version comes from. Its assets are URLs, usually `{url}` or `{url}/...`:
 
 ```yaml
   filepilot:
     description: File manager for Windows
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: 'v(\d+\.\d+\.\d+)'
+    latest: { url: https://filepilot.tech/download/latest, regex: 'v(\d+\.\d+\.\d+)' }
     targets:
       windows-x86_64: { asset: "{url}", as: FPilot.exe }
 ```
 
 Find the version source first. A `/download/latest` link that redirects to a versioned file, a
-page with the version in one element (`versionSelector`), a JSON API (`versionJsonPointer`), or a
+page with the version in one element (`latest.selector`), a JSON API (`latest.json`), or a
 `.git` repository of tags all work.
-Confirm it with `curl -sIL <versionUrl>`. A `url` program needs `version: 3` at the top of
+Confirm it with `curl -sIL <latest url>`. A `url` program needs `version: 3` at the top of
 `registry.yml`, and the parser refuses it otherwise. CI checks it like any entry: it resolves the version
-through `versionUrl`, then requests every host's asset.
+through `latest`, then requests every host's asset.
 
 ### Descriptions
 

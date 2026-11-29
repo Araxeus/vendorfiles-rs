@@ -71,18 +71,18 @@ vendorDependencies:
   takes a folder.
 - Add `vendorFolder` to choose where files land. Files go to `./vendor/<name>/` by default.
 
-A program off GitHub sets `url` instead of `repository`, plus `versionUrl` for where its latest
+A program off GitHub sets `url` instead of `repository`, plus `latest` for where its latest
 version comes from:
 
 ```yaml
   kubectl:
     url: https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe
-    versionUrl: https://dl.k8s.io/release/stable.txt
+    latest: https://dl.k8s.io/release/stable.txt
     files: kubectl.exe
 ```
 
-`versionRegex`, `versionSelector` and `versionJsonPointer` pick the version out of a page, HTML
-element or JSON answer. The README section "Downloading from other sites" explains each.
+`latest` also takes an object, `{ url, regex, selector, json }`, whose `regex`, `selector` or `json`
+picks the version out of a page, HTML element or JSON answer. The README section "Downloading from other sites" explains each.
 
 ## 4. Other keys
 

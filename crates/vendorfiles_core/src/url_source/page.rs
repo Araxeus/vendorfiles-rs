@@ -21,7 +21,7 @@ pub fn extract_version(text: &str, regex: Option<&fancy_regex::Regex>) -> Option
     (!found.is_empty() && !found.contains(char::is_whitespace)).then(|| found.to_owned())
 }
 
-/// A parsed `versionSelector`: a CSS selector, and the attribute to read when it ends in
+/// A parsed `latest.selector`: a CSS selector, and the attribute to read when it ends in
 /// `::attr(name)`, as Scrapy writes it.
 #[derive(Debug)]
 pub struct VersionSelector {
@@ -52,7 +52,7 @@ impl VersionSelector {
     }
 }
 
-/// The version in a page body, per `versionSelector` and `versionRegex`.
+/// The version in a page body, per `latest.selector` and `latest.regex`.
 ///
 /// With a selector, the first matching element's text is searched. A regex that finds nothing
 /// there also tries the element's HTML, which reaches versions kept in attributes, like
@@ -82,10 +82,10 @@ pub fn find_version(
         .or_else(|| regex.and_then(|_| extract_version(&element.html(), regex)))
 }
 
-/// The version at `pointer` in a JSON body, per `versionJsonPointer` and `versionRegex`.
+/// The version at `pointer` in a JSON body, per `latest.json` and `latest.regex`.
 ///
 /// A string or number there is read like a page's text. An array is a list of versions, and the
-/// latest one wins, ranked like the tags of a `.git` `versionUrl`. There `versionRegex` says
+/// latest one wins, ranked like the tags of a `.git` `latest`. There `latest.regex` says
 /// which versions count, and a capture group in it says which part of each one is the version.
 ///
 /// A `*` segment stands for every item of an array or value of an object, so `/*/version`

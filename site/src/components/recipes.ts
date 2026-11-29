@@ -146,8 +146,9 @@ export const RECIPES: Recipe[] = [
     config: `vendorDependencies:
   FilePilot:
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: v(\\d+\\.\\d+\\.\\d+)
+    latest:
+      url: https://filepilot.tech/download/latest
+      regex: v(\\d+\\.\\d+\\.\\d+)
     files: FPilot.exe`,
     run: ['$ vendor sync', saved('vendor/FilePilot/FPilot.exe'), green('SUCCESS: Installed FilePilot')].join('\n'),
     why: 'Download from any site. vendor reads the latest version from a page, a redirect or JSON.',
@@ -161,7 +162,7 @@ export const RECIPES: Recipe[] = [
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    installer: true`,
+    install: installer`,
     run: ['$ vendor sync', dim('# downloads the setup, runs it silently, then deletes it'), '', '$ vendor uninstall winmerge'].join('\n'),
     why: 'vendor runs NSIS, Inno, MSI and MSIX setups silently, and uninstalls them later.',
     link: `${base}/configuration/installers/`,

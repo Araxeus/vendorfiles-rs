@@ -413,16 +413,7 @@ async fn install_listed_url(
     let files = kept_files.unwrap_or(listed.files);
     let mut entry = RawDependency {
         url: Some(url),
-        version_url: existing.version_url.clone().or(listed.version_url),
-        version_regex: existing.version_regex.clone().or(listed.version_regex),
-        version_selector: existing
-            .version_selector
-            .clone()
-            .or(listed.version_selector),
-        version_json_pointer: existing
-            .version_json_pointer
-            .clone()
-            .or(listed.version_json_pointer),
+        latest: existing.latest.clone().or(listed.latest),
         files: Some(files),
         bin,
         install: existing.install.clone().or(installer),

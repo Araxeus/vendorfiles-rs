@@ -41,7 +41,7 @@ impl Session {
     ) -> Result<String> {
         let repo = match &dependency.source {
             Source::GitHub(repo) => repo,
-            // Without a `versionUrl` the dependency is unversioned: the configured version
+            // Without a `latest` the dependency is unversioned: the configured version
             // stands, and an empty one means "install once".
             Source::Url(source) => {
                 let latest = latest_version(self.github.http(), source).await?;

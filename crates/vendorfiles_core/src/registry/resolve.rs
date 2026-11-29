@@ -50,10 +50,7 @@ pub struct Entry {
     pub repository: Option<String>,
     /// The `url` to install from, for a program that is not on GitHub.
     pub url: Option<String>,
-    pub version_url: Option<String>,
-    pub version_regex: Option<String>,
-    pub version_selector: Option<String>,
-    pub version_json_pointer: Option<String>,
+    pub latest: Option<crate::model::Latest>,
     /// The `files` array to write.
     pub files: Vec<FileEntry>,
     /// Which tags count as releases, when the repository publishes several trains.
@@ -270,10 +267,7 @@ fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
         aliases: program.aliases.clone(),
         repository: program.repository.clone(),
         url: program.url.clone(),
-        version_url: program.version_url.clone(),
-        version_regex: program.version_regex.clone(),
-        version_selector: program.version_selector.clone(),
-        version_json_pointer: program.version_json_pointer.clone(),
+        latest: program.latest.clone(),
         files,
         release_regex: program.release_regex.clone(),
         hash_version_file: program.hash_version_file,
@@ -699,8 +693,7 @@ mod tests {
 
     const URL_PROGRAM: &str = r#"
 url: https://x.io/dl/v{version}
-versionUrl: https://x.io/latest
-versionRegex: 'v(\d+\.\d+\.\d+)'
+latest: { url: https://x.io/latest, regex: 'v(\d+\.\d+\.\d+)' }
 asset: "{url}/tool-{target}{ext}"
 member: "tool{exe}"
 targets:
@@ -744,7 +737,10 @@ targets:
         let entry = for_host("tool", &one_program(URL_PROGRAM), "linux-x86_64").unwrap();
         assert_eq!(entry.repository, None);
         assert_eq!(entry.url.as_deref(), Some("https://x.io/dl/v{version}"));
-        assert_eq!(entry.version_url.as_deref(), Some("https://x.io/latest"));
+        assert_eq!(
+            entry.latest.and_then(|latest| latest.url).as_deref(),
+            Some("https://x.io/latest")
+        );
         let FileEntry::Mapped(files) = &entry.files[0] else {
             panic!("{:?}", entry.files)
         };
@@ -1373,7 +1369,7 @@ version: 3
 programs:
   go:
     url: https://dl.example/go
-    versionUrl: https://example/VERSION
+    latest: https://example/VERSION
     asset: "{url}/go{version}.{target}"
     member: "go/"
     bin: ["bin/go{exe}", "bin/gofmt{exe}"]

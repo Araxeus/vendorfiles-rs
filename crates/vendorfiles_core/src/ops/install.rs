@@ -459,10 +459,7 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         Source::Url(source) => RawDependency {
             version: entry.version.filter(|v| !v.is_empty()),
             url: Some(source.url.clone()),
-            version_url: source.version_url.clone(),
-            version_regex: source.version_regex.clone(),
-            version_selector: source.version_selector.clone(),
-            version_json_pointer: source.version_json_pointer.clone(),
+            latest: crate::model::Latest::of(source),
             ..entry
         },
     }
@@ -1863,7 +1860,7 @@ mod tests {
             dir.path(),
             &tool_config(&json!({
                 "url": format!("{base}/dl/{{tag}}"),
-                "versionUrl": format!("{base}/latest"),
+                "latest": format!("{base}/latest"),
                 "files": [{ "{url}": "tool.bin" }],
             })),
         )

@@ -50,18 +50,10 @@ pub struct Program {
     /// Where a program that is not on GitHub downloads from. Its assets reference it as `{url}`.
     #[serde(default)]
     pub url: Option<String>,
-    /// Where the latest version of a `url` program comes from: a page, or a `.git` repository.
-    #[serde(rename = "versionUrl", default)]
-    pub version_url: Option<String>,
-    /// Picks the version out of the `versionUrl` answer.
-    #[serde(rename = "versionRegex", default)]
-    pub version_regex: Option<String>,
-    /// Picks one element of an HTML `versionUrl` page, whose text holds the version.
-    #[serde(rename = "versionSelector", default)]
-    pub version_selector: Option<String>,
-    /// Points at the value of a JSON `versionUrl` answer that holds the version, or a list of them.
-    #[serde(rename = "versionJsonPointer", default)]
-    pub version_json_pointer: Option<String>,
+    /// Where the latest version of a `url` program comes from: a page or a `.git` repository,
+    /// and how to read the version out of a page.
+    #[serde(default)]
+    pub latest: Option<crate::model::Latest>,
     /// Which tags count, for repositories that publish more than one train of releases.
     ///
     /// `bitwarden/sdk` tags `bws-v2.1.0` alongside `rust-v2.1.0` and `python-v2.1.0`, so without
@@ -585,8 +577,8 @@ nope: 1
             serde_json::json!({ "url": "https://x.io", "targets": targets }),
             serde_json::json!({ "repository": "https://github.com/a/b", "targets": targets }),
             serde_json::json!({
-                "url": "https://x.io", "versionUrl": "https://x.io/changes",
-                "versionSelector": "h2", "targets": targets,
+                "url": "https://x.io",
+                "latest": { "url": "https://x.io/changes", "selector": "h2" }, "targets": targets,
             }),
         ] {
             let document = doc(valid);
@@ -603,7 +595,7 @@ nope: 1
             }),
             serde_json::json!({ "url": "https://x.io", "releaseRegex": "^v", "targets": targets }),
             serde_json::json!({
-                "repository": "https://github.com/a/b", "versionUrl": "https://x.io",
+                "repository": "https://github.com/a/b", "latest": "https://x.io",
                 "targets": targets,
             }),
         ] {

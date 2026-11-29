@@ -1,7 +1,7 @@
 //! Versions and requests for dependencies that download from a plain URL.
 //!
-//! A `versionUrl` ending in `.git` names a git repository, and its latest tag is the version.
-//! Any other `versionUrl` is a page whose body, selected element, JSON value or regex match is
+//! A `latest` URL ending in `.git` names a git repository, and its latest tag is the version.
+//! Any other `latest` URL is a page whose body, selected element, JSON value or regex match is
 //! the version.
 //!
 //! Every request here goes through the plain HTTP client, so a GitHub token never reaches
@@ -61,9 +61,9 @@ pub fn is_git_url(version_url: &str) -> bool {
         .is_some_and(|end| end.eq_ignore_ascii_case(".git"))
 }
 
-/// The latest version of `source`, or `None` when it has no `versionUrl`.
+/// The latest version of `source`, or `None` when it has no `latest`.
 ///
-/// `{url}` in the `versionUrl` expands to the `url`, so a download can hold its own version.
+/// `{url}` in the `latest` URL expands to the `url`, so a download can hold its own version.
 ///
 /// # Errors
 ///
@@ -134,7 +134,7 @@ async fn look_up(
         let response = send(http.get(version_url)).await.map_err(refused)?;
 
         // A redirect can carry the version in its target, like `/latest` to `/v1.2.3/tool.zip`.
-        // Without one, the URL is the configured `versionUrl` and says nothing new.
+        // Without one, the URL is the configured `latest` URL and says nothing new.
         let redirected = reqwest::Url::parse(version_url).ok().as_ref() != Some(response.url());
         if redirected
             && source.version_selector.is_none()
@@ -609,7 +609,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "{base}/o/r.git has no release tag, only package tags like 'astro@5.0.0'; set versionRegex to pick one"
+                "{base}/o/r.git has no release tag, only package tags like 'astro@5.0.0'; set latest.regex to pick one"
             )
         );
     }
