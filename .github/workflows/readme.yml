@@ -13,6 +13,9 @@ on:
     paths: *sources
 
 env:
+  # Line numbers only: backtraces keep file and line, and the cached target is about 40% smaller.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -26,6 +29,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: README examples
         run: cargo run -p xtask -- readme --check

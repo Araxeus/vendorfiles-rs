@@ -17,6 +17,9 @@ on:
     paths: *code
 
 env:
+  # Line numbers only: backtraces keep file and line, and the cached target is about 40% smaller.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: short
 
@@ -38,6 +41,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal && rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cargo check
         run: cargo check --workspace --all-targets
@@ -65,6 +71,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           key: x86_64-unknown-linux-musl
 
       - name: Install musl toolchain
@@ -95,6 +103,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Rustfmt check
         run: cargo fmt --all --check
@@ -124,6 +135,9 @@ jobs:
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install clippy-sarif
         run: cargo install clippy-sarif sarif-fmt
