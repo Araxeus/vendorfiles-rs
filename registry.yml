@@ -42,7 +42,8 @@
 #
 # `member` is the path inside the asset. Leave it out when the asset *is* the executable, and add
 # `as` when its name is not the command you would type (`ox-macos` -> `ox`). An asset that names a
-# member must be a container the extractor reads: zip, tar, gz, tar.gz/tgz, tar.xz, 7z, crx or xpi.
+# member must be a container the extractor reads: zip, tar, 7z, rar, crx, xpi, deb, rpm, or gz, xz,
+# bz2, zst or br, alone or around a tar. A deb or rpm member is a path like `usr/bin/gh`.
 #
 # A `member` may also name more than one file, for a program whose executable cannot run alone.
 # The forms name their outputs differently, because they mean different things. One member is the
@@ -70,8 +71,8 @@
 # releases. `path` vendors a file from the repository instead of a release, with `hashVersionFile`
 # to track it by commit; it takes no `targets`, being the same everywhere.
 #
-# A program that is not released on GitHub sets `url` instead of `repository`, and `versionUrl` for
-# where its latest version comes from. `versionRegex`, `versionSelector` and `versionJsonPointer`
+# A program that is not released on GitHub sets `url` instead of `repository`, and `latest` for
+# where its latest version comes from. `latest.regex`, `latest.selector` and `latest.json`
 # pick the version out of a page. Its assets are URLs, usually `{url}` or `{url}/...`, and it takes
 # no `path`, `releaseRegex` or `hashVersionFile`. The README section "Downloading from other sites"
 # explains each key. A `url` program needs `version: 3` below, so older builds say to update rather

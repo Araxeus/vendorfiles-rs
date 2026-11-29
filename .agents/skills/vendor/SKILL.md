@@ -32,6 +32,7 @@ vendor search disk            # names, aliases and description words
 vendor add rg fd              # rg is an alias of ripgrep
 vendor add fd@v10.2.0         # pin a version
 vendor add rg --dry-run       # print the entry, change nothing
+vendor add nerd-font:FiraCode/Mono  # one variant of a program that ships several
 ```
 
 `vendor add` writes an ordinary config entry, so editing it later works like any other entry.
@@ -71,18 +72,20 @@ vendorDependencies:
   takes a folder.
 - Add `vendorFolder` to choose where files land. Files go to `./vendor/<name>/` by default.
 
-A program off GitHub sets `url` instead of `repository`, plus `versionUrl` for where its latest
+A program off GitHub sets `url` instead of `repository`, plus `latest` for where its latest
 version comes from:
 
 ```yaml
   kubectl:
     url: https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe
-    versionUrl: https://dl.k8s.io/release/stable.txt
+    latest: https://dl.k8s.io/release/stable.txt
     files: kubectl.exe
 ```
 
-`versionRegex`, `versionSelector` and `versionJsonPointer` pick the version out of a page, HTML
-element or JSON answer. The README section "Downloading from other sites" explains each.
+`latest` also takes an object, `{ url, regex, selector, json }`, whose `regex`, `selector` or
+`json` picks the version out of a page, HTML element or JSON answer. Named groups in `regex` and
+`latest.find` lookups read more values, like a file name or a checksum, into `{name}`
+placeholders. The README section "Downloading from other sites" explains each.
 
 ## 4. Other keys
 
@@ -93,7 +96,10 @@ element or JSON answer. The README section "Downloading from other sites" explai
 | `hashVersionFile: true` | Tracks a repository file's commits instead of releases |
 | `releaseRegex` | Which release tags count as the latest |
 | `bin` | Files inside a tree to run as commands, linked at the top of the folder |
-| `installer: true` | On Windows, runs the download as a silent installer instead of keeping it |
+| `install: installer` | On Windows, runs the download as a silent installer instead of keeping it |
+| `install: font` | Installs the files as fonts for the current user, with no admin |
+| `install: package` | On Linux, hands a `.deb` or `.rpm` to apt, dnf or zypper through `sudo` |
+| `shortcut` | Start-menu or `.desktop` shortcuts: `true` for each `bin` command, or paths |
 | `default` | Values for every dependency that doesn't set them |
 | `vendorConfig.vendorFolder` | The base folder for every dependency |
 

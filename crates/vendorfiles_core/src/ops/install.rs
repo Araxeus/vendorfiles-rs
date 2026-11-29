@@ -32,7 +32,7 @@ use crate::ops::{OpResult, Session};
 use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
-use crate::template::{expand_url, is_release_path, replace_version, strip_release_prefix};
+use crate::template::{is_release_path, replace_version, strip_release_prefix};
 use crate::ui;
 use crate::url_source::{self, UrlSource};
 
@@ -58,6 +58,7 @@ pub struct Prepared {
     pub options: InstallOptions,
     pub folder: PathBuf,
     pub lockfile_path: PathBuf,
+    config_path: PathBuf,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -103,7 +104,15 @@ impl Session {
                 .linked_to(&dependency.link()),
         );
         progress.status("resolving version");
-        let version = match self.decide_version(&dependency, &options).await {
+        let mut dependency = dependency;
+        let decided = match self.decide_version(&dependency, &options).await {
+            Ok(version) => self
+                .attach_values(&mut dependency, &version)
+                .await
+                .map(|()| version),
+            Err(error) => Err(error),
+        };
+        let version = match decided {
             Ok(version) => version,
             // Reported as this dependency's failure rather than handed straight out by `?`. The
             // version lookup is the first request an install makes and the one a bad token trips
@@ -174,7 +183,7 @@ impl Session {
     ) -> Prepared {
         let folder = self
             .workspace
-            .dependency_folder(dependency.vendor_folder.as_deref(), &dependency.name);
+            .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
         let needs_update = options.force
             || (!options.show_outdated_only && self.entry_change(&dependency, &version).any())
@@ -196,6 +205,7 @@ impl Session {
             options,
             folder,
             lockfile_path,
+            config_path: self.workspace.file.settings.path.clone(),
             version,
             needs_update,
             previous,
@@ -220,15 +230,15 @@ impl Session {
             dependency,
             options,
             lockfile_path,
+            config_path,
             version,
             needs_update,
             progress,
             folder,
             previous,
-            refused_installer: _,
             staging,
             plan,
-            blocked: _,
+            ..
         } = prepared;
 
         if options.show_outdated_only {
@@ -249,26 +259,24 @@ impl Session {
         // Installers run here, one at a time in config order, while later downloads go on.
         // Two installers at once fight over the Windows Installer lock, and a UAC prompt is
         // easier to answer when it is the only one.
-        let installed = match &staging {
-            Some(staging) => {
-                progress.committing("running installer");
-                Some(
-                    run_installer(
-                        &dependency,
-                        &version,
-                        options.force,
-                        self.workspace.config.relaunch_programs,
-                        staging.path(),
-                        previous.as_ref(),
-                        &progress,
-                    )
-                    .await
-                    .map_err(|error| blame(&progress, error))?,
+        let installed = if let Some(staging) = staging {
+            progress.committing("running installer");
+            Some(
+                run_installer(
+                    &dependency,
+                    &version,
+                    options.force,
+                    &self.workspace,
+                    staging.path(),
+                    previous.as_ref(),
+                    &progress,
                 )
-            }
-            None => None,
+                .await
+                .map_err(|error| blame(&progress, error))?,
+            )
+        } else {
+            None
         };
-        drop(staging);
 
         // The lock entry is written last because it marks the install complete.
         let old_version = dependency.version.clone();
@@ -277,42 +285,42 @@ impl Session {
             .await
             .map_err(|error| blame(&progress, error))?;
 
+        let files = lock_files(installed.is_some(), plan.as_ref(), &dependency, &version);
+        let shortcuts = settle(
+            &dependency,
+            &config_path,
+            &folder,
+            &files,
+            installed.is_some(),
+        )
+        .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
-        let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
-            save_path(
-                lockfile_path.parent().unwrap_or_else(|| Path::new(".")),
-                self.workspace
-                    .file
-                    .settings
-                    .path
-                    .parent()
-                    .unwrap_or_else(|| Path::new(".")),
-                &folder,
-            )
-        });
+        let single_lock = self.workspace.config.single_lockfile.is_some();
+        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        let save_path = single_lock.then(|| save_path(lock_dir, config_dir, &folder));
         write_lockfile(
             &dependency.name,
             VendorLock {
                 repository: (!dependency.is_url()).then(|| dependency.repository.clone()),
                 url: dependency.is_url().then(|| dependency.repository.clone()),
                 version: version.clone(),
-                files: match (&installed, &plan) {
-                    (Some(_), _) => LockFiles::new(),
-                    (None, Some(plan)) => plan.files.clone(),
-                    (None, None) => config_files_to_lock_files(&dependency.files, &version),
-                },
+                files,
                 blobs: plan.map(Planned::into_blobs).unwrap_or_default(),
                 bin: link_files(&dependency, installed.is_some()),
                 installed,
                 save_path,
                 pending: false,
+                values: found_values(&dependency),
+                shortcut_targets: crate::shortcuts::targets(&dependency.shortcuts),
+                shortcuts,
             },
             &lockfile_path,
         )
         .await
         .map_err(|error| blame(&progress, error))?;
 
-        if self.workspace.config.single_lockfile.is_some() {
+        if single_lock {
             retire_folder_entry(&dependency.name, &folder, &lockfile_path).await;
         }
 
@@ -443,10 +451,15 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         vendor_folder: dependency.vendor_folder.clone(),
         release_regex: dependency.release_regex.clone(),
         locked: dependency.locked.then_some(true),
-        installer: dependency
-            .installer
-            .as_ref()
-            .map(installer::InstallerOptions::as_key),
+        shortcut: dependency.shortcut.clone(),
+        install: if dependency.fonts {
+            Some(serde_json::Value::String("font".to_owned()))
+        } else {
+            dependency
+                .installer
+                .as_ref()
+                .map(installer::InstallerOptions::as_key)
+        },
         alias: (!dependency.aliases.is_empty())
             .then(|| crate::model::Aliases(dependency.aliases.clone())),
         ..RawDependency::default()
@@ -459,10 +472,7 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
         Source::Url(source) => RawDependency {
             version: entry.version.filter(|v| !v.is_empty()),
             url: Some(source.url.clone()),
-            version_url: source.version_url.clone(),
-            version_regex: source.version_regex.clone(),
-            version_selector: source.version_selector.clone(),
-            version_json_pointer: source.version_json_pointer.clone(),
+            latest: crate::model::Latest::of(source),
             ..entry
         },
     }
@@ -599,6 +609,29 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .as_ref()
         .map(Planned::kept_outputs)
         .unwrap_or_default();
+    // The old shortcuts go with the old files, and the install writes the new ones.
+    if let Some(previous) = prepared.previous.as_ref() {
+        crate::shortcuts::remove(
+            &prepared.dependency.name,
+            &prepared.config_path,
+            &previous.shortcuts,
+        );
+    }
+    // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
+    // They are where the lock says, which a moved folder makes differ from the new one.
+    if prepared.dependency.fonts
+        && let Some(previous) = prepared.previous.as_ref()
+    {
+        let lock_dir = prepared
+            .lockfile_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let folder = saved_folder(lock_dir, previous).unwrap_or_else(|| prepared.folder.clone());
+        crate::fonts::unregister(
+            &prepared.dependency.name,
+            &anchored(&folder, &previous.files),
+        );
+    }
     let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
     let cleared = match marked {
         Ok(()) => {
@@ -645,7 +678,7 @@ async fn run_installer(
     dependency: &Dependency,
     version: &str,
     reinstall: bool,
-    relaunch: bool,
+    workspace: &crate::config::Workspace,
     staging: &Path,
     previous: Option<&VendorLock>,
     progress: &progress::Dependency,
@@ -653,7 +686,11 @@ async fn run_installer(
     let Some(mut options) = dependency.installer.clone() else {
         unreachable!("only an installer dependency is staged");
     };
-    options.relaunch = Some(options.relaunch.unwrap_or(relaunch));
+    options.relaunch = Some(
+        options
+            .relaunch
+            .unwrap_or(workspace.config.relaunch_programs),
+    );
     // Validation guarantees exactly one file.
     let file = flat_files(&config_files_to_lock_files(&dependency.files, version))
         .into_iter()
@@ -683,13 +720,23 @@ async fn run_installer(
         progress.note(format!(
             "{} is already installed at this version, so its installer did not run",
             installed
-                .display_name
+                .package
                 .as_deref()
+                .filter(|_| installed.kind == installer::InstallerKind::Package)
+                .or(installed.display_name.as_deref())
                 .unwrap_or(&dependency.name)
         ));
         return Ok(outcome.installed);
     }
+    if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
+        installer::package::record(&workspace.file.settings.path, &dependency.name, installed)
+            .await?;
+    }
     progress.note(match (&installed.display_name, &installed.package) {
+        // A package names the manager that installed it.
+        (Some(manager), Some(package)) if installed.kind == installer::InstallerKind::Package => {
+            format!("Installed the {package} package with {manager}")
+        }
         (Some(display), _) => format!("Ran the {} installer for {display}", installed.kind),
         (None, Some(package)) => format!("Installed the {package} package"),
         (None, None) => format!("Ran the {} installer", installed.kind),
@@ -1113,6 +1160,54 @@ async fn download_urls(
     Ok(())
 }
 
+/// The files an install records: none for an installer, else what it planned or declared.
+fn lock_files(
+    installed: bool,
+    plan: Option<&Planned>,
+    dependency: &Dependency,
+    version: &str,
+) -> LockFiles {
+    match plan {
+        _ if installed => LockFiles::new(),
+        Some(plan) => plan.files.clone(),
+        None => config_files_to_lock_files(&dependency.files, version),
+    }
+}
+
+/// Makes a dependency's files usable once they are in place: fonts are registered, and menu
+/// shortcuts written. Returns the shortcuts' paths. An installer makes its own shortcuts.
+fn settle(
+    dependency: &Dependency,
+    config_path: &Path,
+    folder: &Path,
+    files: &LockFiles,
+    installer: bool,
+) -> Result<Vec<String>> {
+    if dependency.fonts {
+        crate::fonts::register(&dependency.name, folder, &anchored(folder, files))?;
+    }
+    if installer {
+        return Ok(Vec::new());
+    }
+    crate::shortcuts::write(&dependency.name, config_path, folder, &dependency.shortcuts)
+}
+
+/// The files of `files`, each anchored at `folder`.
+fn anchored(folder: &Path, files: &LockFiles) -> Vec<PathBuf> {
+    flat_files(files)
+        .iter()
+        .map(|file| anchor(folder, file))
+        .collect()
+}
+
+/// The values a `url` dependency's lookup found, which its lock entry keeps.
+fn found_values(dependency: &Dependency) -> indexmap::IndexMap<String, String> {
+    match &dependency.source {
+        Source::Url(source) => source.values.clone(),
+        Source::GitHub(_) => indexmap::IndexMap::new(),
+    }
+}
+
 /// Downloads one file of a `url` dependency, extracting it when the target names archive
 /// members.
 async fn download_url_file(
@@ -1124,7 +1219,10 @@ async fn download_url_file(
     spec: &FileSpec,
     progress: &progress::Dependency,
 ) -> Result<Vec<PathBuf>> {
-    let url = replace_version(&expand_url(&spec.input, &source.url), version);
+    let url = source.download_url(&spec.input, version);
+    let checksum = source
+        .checksum()
+        .filter(|_| source.is_url_download(&spec.input, version));
     let response =
         url_source::fetch(http, &url)
             .await
@@ -1141,6 +1239,12 @@ async fn download_url_file(
         };
         let save_path = anchor(folder, replace_version(output, version).as_str());
         save(response, &save_path, progress).await?;
+        if let Some(checksum) = &checksum
+            && let Err(error) = url_source::verify(&save_path, checksum, &spec.input).await
+        {
+            let _ = tokio::fs::remove_file(&save_path).await;
+            return Err(error);
+        }
         return Ok(vec![save_path]);
     };
 
@@ -1155,7 +1259,15 @@ async fn download_url_file(
     // After redirects, so `/latest` saves under the versioned name it points at.
     let name = archive_name(response.url().as_str());
     progress.status(format!("downloading {name}"));
-    save_and_extract(response, &name, &wanted, temp.path(), progress).await?;
+    save_and_extract(
+        response,
+        &name,
+        &wanted,
+        temp.path(),
+        checksum.as_ref(),
+        progress,
+    )
+    .await?;
     place_members(&temp.path().join("extracted"), &pairs, version, folder).await
 }
 
@@ -1289,7 +1401,7 @@ async fn download_and_extract(
     // back: what happens next is a download, and the line has to say so.
     progress.status(format!("downloading {asset}"));
     let response = fetch_asset(github, dependency, repo, asset, version).await?;
-    save_and_extract(response, asset, wanted, temp, progress).await
+    save_and_extract(response, asset, wanted, temp, None, progress).await
 }
 
 /// Saves an archive into `temp` under `archive_name` and extracts the wanted members into
@@ -1299,6 +1411,7 @@ async fn save_and_extract(
     archive_name: &str,
     wanted: &[String],
     temp: &Path,
+    checksum: Option<&url_source::Checksum>,
     progress: &progress::Dependency,
 ) -> Result<()> {
     // Saved under the archive's own name: a lone `.gz` or `.xz` extracts to its name minus the
@@ -1313,6 +1426,9 @@ async fn save_and_extract(
     save(response, &archive_path, progress)
         .await
         .map_err(|source| cannot_extract(archive_name, source))?;
+    if let Some(checksum) = checksum {
+        url_source::verify(&archive_path, checksum, archive_name).await?;
+    }
 
     let extract_target = temp.join("extracted");
     let wanted = wanted.to_vec();
@@ -1863,7 +1979,7 @@ mod tests {
             dir.path(),
             &tool_config(&json!({
                 "url": format!("{base}/dl/{{tag}}"),
-                "versionUrl": format!("{base}/latest"),
+                "latest": format!("{base}/latest"),
                 "files": [{ "{url}": "tool.bin" }],
             })),
         )
@@ -2113,5 +2229,88 @@ mod tests {
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         let written = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
         assert!(!written.contains("\"version\""), "{written}");
+    }
+
+    /// The sha256 of `bytes`, in lowercase hex.
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest as _;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .fold(String::new(), |mut hex, byte| {
+                use std::fmt::Write as _;
+                let _ = write!(hex, "{byte:02x}");
+                hex
+            })
+    }
+
+    /// A tool whose latest page names its file and publishes its digest, as GIMP's does.
+    fn found_tool(base: &str) -> serde_json::Value {
+        json!({
+            "url": format!("{base}/dl/{{file}}"),
+            "latest": {
+                "url": format!("{base}/latest.json"),
+                "json": "version",
+                "find": { "file": { "json": "file" }, "sha256": { "json": "sha256" } },
+            },
+            "files": [{ "{url}": "tool.bin" }],
+        })
+    }
+
+    #[tokio::test]
+    async fn found_values_pick_the_download_and_stay_in_the_lock() {
+        let page = format!(
+            r#"{{"version":"1.2.3","file":"tool-1.2.3-2.bin","sha256":"{}"}}"#,
+            sha256_hex(b"tool bytes")
+        );
+        let (base, requests) = serve_counted(vec![
+            route("/latest.json", 200, "", page.as_bytes()),
+            route("/dl/tool-1.2.3-2.bin", 200, "", b"tool bytes"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = session(dir.path(), &tool_config(&found_tool(&base))).await;
+        sync(&mut first, true, false).await.unwrap();
+
+        assert_eq!(
+            std::fs::read(dir.path().join("vendor/tool/tool.bin")).unwrap(),
+            b"tool bytes"
+        );
+        let lock = read_lockfile(&dir.path().join("vendor/tool/vendor-lock.json"))
+            .await
+            .unwrap();
+        assert_eq!(lock["tool"].version, "1.2.3");
+        assert_eq!(lock["tool"].values["file"], "tool-1.2.3-2.bin");
+        // One lookup for the version and its values, then the download.
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // A plain sync at the recorded version takes the values from the lock, asking nothing.
+        std::fs::remove_file(dir.path().join("vendor/tool/tool.bin")).unwrap();
+        let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+        let mut again = session(dir.path(), &config).await;
+        sync(&mut again, false, false).await.unwrap();
+        assert!(dir.path().join("vendor/tool/tool.bin").exists());
+        assert_eq!(requests.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_download_that_misses_its_published_digest_is_removed() {
+        let page = format!(
+            r#"{{"version":"1.2.3","file":"tool.bin","sha256":"{}"}}"#,
+            sha256_hex(b"other bytes")
+        );
+        let base = serve(vec![
+            route("/latest.json", 200, "", page.as_bytes()),
+            route("/dl/tool.bin", 200, "", b"tool bytes"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(dir.path(), &tool_config(&found_tool(&base))).await;
+        let error = sync(&mut session, true, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("does not match its published sha256"),
+            "{error}"
+        );
+        assert!(!dir.path().join("vendor/tool/tool.bin").exists());
     }
 }

@@ -8,7 +8,9 @@ use globset::{GlobBuilder, GlobMatcher};
 
 use crate::error::VendorError;
 use crate::model::{FileEntry, FileTarget};
-use crate::template::{is_release_path, joined_version, replace_version, version_token};
+use crate::template::{
+    is_release_path, joined_version, leading_version, replace_version, version_token,
+};
 
 /// Characters that end the literal part of a glob pattern.
 const GLOB_META: &[char] = &['*', '?', '[', '{', '\\'];
@@ -434,6 +436,14 @@ fn expand(template: &str, source: &str, relative: &str, version: &str) -> Result
             joined if joined.starts_with("version:") => {
                 out.push_str(&joined_version(version, &joined["version:".len()..]));
             }
+            counted
+                if counted.strip_prefix("version.").is_some_and(|count| {
+                    !count.is_empty() && count.chars().all(|c| c.is_ascii_digit())
+                }) =>
+            {
+                let count = counted["version.".len()..].parse().unwrap_or(usize::MAX);
+                out.push_str(&leading_version(version, count));
+            }
             "tag" => out.push_str(version),
             other => return Err(format!("uses an unknown placeholder {{{other}}}")),
         }
@@ -552,6 +562,17 @@ mod tests {
             selection.output("skills/a.md", "v1.2.3").unwrap(),
             "1_2_3-123"
         );
+    }
+
+    #[test]
+    fn a_version_count_keeps_the_leading_parts() {
+        let selection = glob("**", "Blender{version.2}-{filename}");
+        assert_eq!(
+            selection.output("x/a.zip", "v5.3.0").unwrap(),
+            "Blender5.3-a.zip"
+        );
+        let unknown = glob("**", "{version.x}");
+        assert!(unknown.output("a", "1.2").is_err());
     }
 
     #[test]

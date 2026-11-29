@@ -37,6 +37,13 @@ pub fn run() -> Result<()> {
         "cargo",
         &["check", "--workspace", "--all-targets"],
     )?;
+    // Without the default `rar` feature, which is the build that needs no C++ compiler.
+    sh::run(
+        &root,
+        "Checking without rar",
+        "cargo",
+        &["check", "--package", "vendorfiles", "--no-default-features"],
+    )?;
     sh::run(&root, "Formatting", "cargo", &["fmt", "--all", "--check"])?;
     sh::run(&root, "Linting", "cargo", CLIPPY)?;
     sh::run(&root, "Testing", "cargo", &["test", "--workspace"])?;

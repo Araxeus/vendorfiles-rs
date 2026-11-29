@@ -133,8 +133,11 @@ impl Session {
         });
 
         let mut prepared = Vec::with_capacity(plans.len());
-        for (plan, version) in plans.into_iter().zip(versions) {
+        for (mut plan, version) in plans.into_iter().zip(versions) {
             let version = version.inspect_err(|error| plan.progress.failed(&error.brief()))?;
+            self.attach_values(&mut plan.dependency, &version)
+                .await
+                .inspect_err(|error| plan.progress.failed(&error.brief()))?;
             prepared.push(
                 self.prepare(plan.dependency, plan.options, version, plan.progress)
                     .await,

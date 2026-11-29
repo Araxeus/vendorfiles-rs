@@ -43,10 +43,15 @@ async fn resolve_source(
     //
     // A name the registry knows but cannot install here fails outright. Searching GitHub for it
     // would find the same project, with no files to take from it.
+    // `name:variant/flavor` names a registry program, though it may hold a `/`.
+    let variant = source.contains(':') && !source.contains("://");
+    if variant && files_given {
+        bail!("'{source}' takes its files from the program registry, so it can't take --files");
+    }
     let bare_name = !files_given
         && known.is_none()
         && !is_github_url(source)
-        && !is_owner_repo_shorthand(source);
+        && (variant || !is_owner_repo_shorthand(source));
     let (listed, unlisted) = if bare_name {
         look_up_registry(source, refresh).await?
     } else {
@@ -58,6 +63,11 @@ async fn resolve_source(
         Some(known.repository.to_owned())
     } else if let Some(listed) = listed.as_ref() {
         listed.repository.clone()
+    } else if variant {
+        bail!(
+            "'{source}' names a variant, but {} {unlisted}",
+            source.split(':').next().unwrap_or(source)
+        );
     } else if is_github_url(source) {
         Some(source.to_owned())
     } else if is_owner_repo_shorthand(source) {
@@ -101,10 +111,14 @@ async fn look_up_registry(
             }
             Ok((entry, NOT_LISTED))
         }
-        Err(error) => Err(match instead(&registry, source) {
-            Some(others) => anyhow::anyhow!("{error} - try {others} instead"),
-            None => error.into(),
-        }),
+        // Only a program this host can't run has others to suggest instead.
+        Err(error @ VendorError::RegistryUnsupportedHost { .. }) => {
+            Err(match instead(&registry, source) {
+                Some(others) => anyhow::anyhow!("{error} - try {others} instead"),
+                None => error.into(),
+            })
+        }
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -258,15 +272,7 @@ async fn install(
 
     let name = name.filter(|n| !n.is_empty());
     let named = name.is_some();
-    let name = match name {
-        Some(name) => name,
-        // A registry entry names itself, so `vendor add rg` keys the entry `ripgrep` - the
-        // canonical name, not the alias that was typed.
-        None => match listed.as_ref() {
-            Some(listed) => listed.name.clone(),
-            None => owner_and_name_from_repo_url(&repository)?.name,
-        },
-    };
+    let name = entry_name(&session.workspace, name, listed.as_ref(), &repository)?;
     refuse_an_alias(&session.workspace, &name)?;
 
     // `add` never repoints an entry, so a name holding another repository, or any `url`, is a
@@ -312,7 +318,8 @@ async fn install(
         });
     }
 
-    let files = chosen_files(files, &existing, known.as_ref(), listed.as_ref());
+    let own = session.workspace.dependencies.contains_key(&name);
+    let files = chosen_files(files, &existing, own, known.as_ref(), listed.as_ref());
     if files.as_ref().is_none_or(Vec::is_empty) {
         // A searched repository is a guess, so say how it was reached before asking for files.
         if let Some(why) = searched {
@@ -402,6 +409,7 @@ async fn install_listed_url(
     // An entry already in the config keeps what it says. The registry fills the rest.
     let existing = existing.unwrap_or_default();
     let installer = listed_installer(&listed);
+    let listed_shortcut = listed.shortcut.clone();
     let aliases = std::mem::take(&mut listed.aliases);
     let kept_files = existing.files.clone().filter(|files| !files.is_empty());
     // `bin` names files inside the registry's layout, so it comes with the registry's files.
@@ -410,22 +418,18 @@ async fn install_listed_url(
     } else {
         Some(std::mem::take(&mut listed.bin)).filter(|bin| !bin.is_empty())
     };
+    let shortcut = existing
+        .shortcut
+        .clone()
+        .or_else(|| listed_shortcut.filter(|_| kept_files.is_none()));
     let files = kept_files.unwrap_or(listed.files);
     let mut entry = RawDependency {
         url: Some(url),
-        version_url: existing.version_url.clone().or(listed.version_url),
-        version_regex: existing.version_regex.clone().or(listed.version_regex),
-        version_selector: existing
-            .version_selector
-            .clone()
-            .or(listed.version_selector),
-        version_json_pointer: existing
-            .version_json_pointer
-            .clone()
-            .or(listed.version_json_pointer),
+        latest: existing.latest.clone().or(listed.latest),
         files: Some(files),
         bin,
-        installer: existing.installer.clone().or(installer),
+        shortcut,
+        install: existing.install.clone().or(installer),
         ..existing
     };
     if new {
@@ -545,11 +549,27 @@ fn same_repository(a: &str, b: &str) -> bool {
 fn chosen_files(
     given: Option<Vec<String>>,
     existing: &RawDependency,
+    own: bool,
     known: Option<&known::Known>,
     listed: Option<&registry::Entry>,
 ) -> Option<Vec<FileEntry>> {
     if let Some(given) = given {
         return Some(given.into_iter().map(FileEntry::Simple).collect());
+    }
+    // A variant adds its files to the ones the entry already has, so one entry holds them all.
+    // Only an entry kept under this very name: a neighbour's files belong to the neighbour.
+    if let (Some(listed), Some(files), true) = (
+        listed.filter(|listed| listed.variant.is_some()),
+        &existing.files,
+        own,
+    ) {
+        let mut files = files.clone();
+        for file in &listed.files {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+        }
+        return Some(files);
     }
     existing
         .files
@@ -591,8 +611,12 @@ fn fill_from_source(
         if entry.hash_version_file.is_none() && listed.hash_version_file == Some(true) {
             entry.hash_version_file = Some(HashVersionFile::Flag(true));
         }
-        if entry.installer.is_none() {
-            entry.installer = listed_installer(listed);
+        if entry.install.is_none() {
+            entry.install = listed_installer(listed);
+        }
+        // A shortcut names files inside the registry's layout, so it comes with its files.
+        if entry.shortcut.is_none() && entry.files.as_ref() == Some(&listed.files) {
+            entry.shortcut.clone_from(&listed.shortcut);
         }
         // A program that works in one place only, like an agent skill, names its folder. It
         // outranks `default`, which can't know that, and the entry is new, so nothing else set it.
@@ -618,13 +642,51 @@ fn new_aliases(workspace: &Workspace, name: &str, offered: Vec<String>) -> Optio
     (!aliases.is_empty()).then_some(Aliases(aliases))
 }
 
-/// A registry entry's `installer`, as the config writes it.
+/// A registry entry's installer, as the config's `install` key writes it.
 fn listed_installer(listed: &registry::Entry) -> Option<serde_json::Value> {
     listed
-        .installer
+        .install
         .as_ref()
-        .and_then(vendorfiles_core::installer::InstallerKey::options)
-        .map(|options| options.as_key())
+        .map(vendorfiles_core::installer::InstallKey::as_value)
+}
+
+/// The key an entry takes: `-n`, else the entry a variant joins, else the registry's name, else the
+/// repository's.
+fn entry_name(
+    workspace: &Workspace,
+    name: Option<String>,
+    listed: Option<&registry::Entry>,
+    repository: &str,
+) -> Result<String> {
+    if let Some(name) = name {
+        return Ok(name);
+    }
+    if let Some(home) = listed
+        .filter(|listed| listed.variant.is_some())
+        .and_then(|_| variant_home(workspace, repository))
+    {
+        return Ok(home);
+    }
+    // A registry entry names itself, so `vendor add rg` keys the entry `ripgrep` - the canonical
+    // name, not the alias that was typed.
+    Ok(match listed {
+        Some(listed) => listed.name.clone(),
+        None => owner_and_name_from_repo_url(repository)?.name,
+    })
+}
+
+/// The key of the entry that already holds `repository`'s variants, whatever it is named.
+pub(super) fn variant_home(workspace: &Workspace, repository: &str) -> Option<String> {
+    workspace
+        .dependencies
+        .iter()
+        .find(|(_, entry)| {
+            entry
+                .repository
+                .as_deref()
+                .is_some_and(|held| same_repository(held, repository))
+        })
+        .map(|(name, _)| name.clone())
 }
 
 /// An entry under a different name that already vendors the same repository.
@@ -689,7 +751,7 @@ fn report_entry(
 
     let folder = session
         .workspace
-        .dependency_folder(entry.vendor_folder.as_deref(), name);
+        .dependency_folder(entry.folder_key(), name);
     let mut wrapper = serde_json::Map::new();
     wrapper.insert(
         name.to_owned(),

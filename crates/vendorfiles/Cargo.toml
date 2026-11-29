@@ -12,6 +12,11 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["rar"]
+# Reads `.rar` archives. Needs a C++ compiler to build.
+rar = ["vendorfiles_core/rar"]
+
 [[bin]]
 name = "vendor"
 path = "src/main.rs"

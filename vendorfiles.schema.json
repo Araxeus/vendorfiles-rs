@@ -71,29 +71,51 @@
             "https://codeberg.org/forgejo/forgejo/releases/download/{tag}"
           ]
         },
-        "versionUrl": {
-          "type": "string",
-          "description": "Where a url dependency's latest version comes from. A URL ending in .git gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. {url} expands to the url value, for a download that holds its own version. Without one, the dependency installs once",
-          "pattern": "^(https?://|[{]url[}])",
-          "examples": [
-            "https://filepilot.tech/download/latest",
-            "https://codeberg.org/forgejo/forgejo.git"
+        "latest": {
+          "description": "Where a url dependency's latest version comes from. A string is the page's URL. The object form adds how to read the version out of the page. Without one, the dependency installs once.",
+          "oneOf": [
+            { "$ref": "#/definitions/latestUrl" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": { "$ref": "#/definitions/latestUrl" },
+                "regex": {
+                  "type": "string",
+                  "description": "Picks the version out of what the page returns: the group named version, capture group 1, or the whole match. Other named groups fill placeholders of their names. For a .git URL or a json list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
+                  "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
+                },
+                "selector": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A CSS selector for the element of an HTML or XML page that holds the version. Its text is the version, or what regex searches. End it with ::attr(name) to read an attribute instead.",
+                  "examples": ["#latest", ".release h2", "Identity::attr(Version)"]
+                },
+                "json": {
+                  "type": "string",
+                  "description": "A JSON pointer, with the leading / optional, to the value of a JSON answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a * segment gathers a value from every entry.",
+                  "examples": ["data/0/version", "versions", "*/version"]
+                },
+                "find": {
+                  "type": "object",
+                  "description": "Other values to read beside the version, by name. Each fills the {name} placeholder in the url and in file URLs, and the lockfile keeps them. A lookup without a url reads the latest page. Values named sha256, sha512 or sha3_256 check the url download.",
+                  "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "url": { "$ref": "#/definitions/latestUrl" },
+                      "regex": { "type": "string", "minLength": 1, "description": "Picks the value out of the text: the group named value, capture group 1, or the whole match. When it matches more than once, the match with the highest numbers wins." },
+                      "selector": { "type": "string", "minLength": 1 },
+                      "json": { "type": "string" }
+                    },
+                    "not": { "required": ["selector", "json"] }
+                  }
+                }
+              },
+              "not": { "required": ["selector", "json"] }
+            }
           ]
-        },
-        "versionRegex": {
-          "type": "string",
-          "description": "Picks the version out of what versionUrl returns: capture group 1, or the whole match. For a .git versionUrl or a versionJsonPointer list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
-          "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
-        },
-        "versionSelector": {
-          "type": "string",
-          "description": "A CSS selector for the element of a versionUrl page that holds the version, as document.querySelector takes. The element's text is the version, or what versionRegex searches. End it with ::attr(name) to read an attribute instead",
-          "examples": ["#latest", ".release h2", "Identity::attr(Version)"]
-        },
-        "versionJsonPointer": {
-          "type": "string",
-          "description": "A JSON pointer, with the leading / optional, to the value of a JSON versionUrl answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a * segment gathers a value from every entry",
-          "examples": ["data/0/version", "versions", "*/version"]
         },
         "version": {
           "type": "string",
@@ -143,7 +165,8 @@
           "description": "When true, prevents this dependency from being updated by 'vendor update'. Useful for pinning specific versions",
           "default": false
         },
-        "installer": { "$ref": "#/definitions/installer" },
+        "install": { "$ref": "#/definitions/install" },
+        "shortcut": { "$ref": "#/definitions/shortcut" },
         "bin": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
@@ -179,10 +202,7 @@
           "not": {
             "anyOf": [
               { "required": ["url"] },
-              { "required": ["versionUrl"] },
-              { "required": ["versionRegex"] },
-              { "required": ["versionSelector"] },
-              { "required": ["versionJsonPointer"] }
+              { "required": ["latest"] }
             ]
           }
         },
@@ -192,7 +212,6 @@
           "not": {
             "anyOf": [
               { "required": ["repository"] },
-              { "required": ["versionSelector", "versionJsonPointer"] },
               {
                 "required": ["releaseRegex"],
                 "properties": { "releaseRegex": { "minLength": 1 } }
@@ -211,10 +230,11 @@
       "allOf": [{ "$ref": "#/definitions/vendorDependencyBase" }],
       "not": { "required": ["alias"] }
     },
-    "installer": {
-      "description": "Run the one downloaded file as an installer instead of keeping it: `true` detects the type from the file, a type names it, and the object adds arguments and a scope. Windows only for now.",
+    "install": {
+      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
       "oneOf": [
-        { "type": "boolean" },
+        { "const": "installer" },
+        { "const": "font" },
         { "$ref": "#/definitions/installerType" },
         {
           "type": "object",
@@ -238,9 +258,24 @@
         }
       ]
     },
+    "latestUrl": {
+      "type": "string",
+      "description": "Where the latest version comes from. A URL ending in .git gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. {url} expands to the url value, for a download that holds its own version.",
+      "pattern": "^(https?://|[{]url[}])",
+      "examples": ["https://filepilot.tech/download/latest", "https://codeberg.org/forgejo/forgejo.git"]
+    },
+    "shortcut": {
+      "description": "Menu shortcuts to the dependency's programs: a Start-menu entry on Windows, and a .desktop entry on Linux. `true` makes one per `bin` command, a path or a list makes one per file, named after it, and an object maps names to files. Paths are inside the dependency folder.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
+      ]
+    },
     "installerType": {
-      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, or another executable that runs with exactly the given args.",
-      "enum": ["nsis", "inno", "msi", "msix", "exe"]
+      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, another executable that runs with exactly the given args, or a Linux .deb or .rpm that the system's package manager installs.",
+      "enum": ["nsis", "inno", "msi", "msix", "exe", "package"]
     },
     "filesArray": {
       "type": "array",
@@ -258,7 +293,7 @@
       "oneOf": [
         {
           "type": "string",
-          "description": "Simple file path to download. A path ending in / takes a whole folder, and a path with * or ? is a glob pattern. Use {release}/ prefix for release assets (* or ? in an asset name must match exactly one asset, and needs a name to save it as), {version} for the version's numbers, {version:_} for them joined with _ (any joiner, or none) and {tag} for the whole version. For a url dependency, a name that is not a URL is where its url download is saved",
+          "description": "Simple file path to download. A path ending in / takes a whole folder, and a path with * or ? is a glob pattern. Use {release}/ prefix for release assets (* or ? in an asset name must match exactly one asset, and needs a name to save it as), {version} for the version's numbers, {version.2} for the first two of them, {version:_} for them joined with _ (any joiner, or none) and {tag} for the whole version. For a url dependency, a name that is not a URL is where its url download is saved",
           "examples": [
             "dist/coloris.min.js",
             "LICENSE",
@@ -270,7 +305,7 @@
         },
         {
           "type": "object",
-          "description": "File mapping object for renaming, moving, or extracting from archives. A folder or pattern maps to a destination: one ending in / keeps paths below the folder, anything else is a file name built from {path}, {filename}, {stem}, {ext}, {parent}, {version}, {version:<joiner>} and {tag}. A url dependency maps each URL, often {url}, to its output name. With no URL key, it maps members of the url download to names",
+          "description": "File mapping object for renaming, moving, or extracting from archives. A folder or pattern maps to a destination: one ending in / keeps paths below the folder, anything else is a file name built from {path}, {filename}, {stem}, {ext}, {parent}, {version}, {version.<count>}, {version:<joiner>} and {tag}. A url dependency maps each URL, often {url}, to its output name. With no URL key, it maps members of the url download to names",
           "additionalProperties": {
             "$ref": "#/definitions/fileMapping"
           },
@@ -352,8 +387,10 @@
       "vendorDependencies": {
         "FilePilot": {
           "url": "https://filepilot.tech/download/v{version}",
-          "versionUrl": "https://filepilot.tech/download/latest",
-          "versionRegex": "v(\\d+\\.\\d+\\.\\d+)",
+          "latest": {
+            "url": "https://filepilot.tech/download/latest",
+            "regex": "v(\\d+\\.\\d+\\.\\d+)"
+          },
           "files": [{ "{url}": "FPilot.exe" }]
         }
       }

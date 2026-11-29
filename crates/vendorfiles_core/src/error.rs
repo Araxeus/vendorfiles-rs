@@ -65,33 +65,53 @@ pub enum VendorError {
     #[error("config key 'vendorDependencies.{name}.url' is not a valid http(s) url")]
     InvalidUrlKey { name: String },
 
-    #[error("config key 'vendorDependencies.{name}.versionUrl' is not a valid http(s) url")]
+    #[error("config key 'vendorDependencies.{name}.latest' does not name a valid http(s) url")]
     InvalidVersionUrlKey { name: String },
 
-    #[error("config key 'vendorDependencies.{name}.versionRegex' must be a valid regex string")]
+    #[error("config key 'vendorDependencies.{name}.latest.regex' must be a valid regex string")]
     InvalidVersionRegexKey { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.versionSelector' must be a valid CSS selector, optionally ending in ::attr(name)"
+        "config key 'vendorDependencies.{name}.latest.selector' must be a valid CSS selector, optionally ending in ::attr(name)"
     )]
     InvalidVersionSelectorKey { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.{key}' needs a 'versionUrl' that isn't a .git URL"
+        "config key 'vendorDependencies.{name}.latest.{key}' needs a 'latest.url' that isn't a .git URL"
     )]
     KeyNeedsPage { name: String, key: &'static str },
 
-    #[error("config key 'vendorDependencies.{name}.versionRegex' needs a 'versionUrl' to read")]
+    #[error("config key 'vendorDependencies.{name}.latest.regex' needs a 'latest.url' to read")]
     RegexNeedsVersionUrl { name: String },
 
     #[error(
-        "config key 'vendorDependencies.{name}.versionUrl' can't hold {{version}} or {{tag}}, since it is what finds the version"
+        "config key 'vendorDependencies.{name}.latest' can't hold {{version}} or {{tag}}, since it is what finds the version"
     )]
     VersionUrlUsesVersion { name: String },
 
     /// A url-only key holding a list, map or number. YAML reads an unquoted `{url}` as a map.
     #[error("config key '{key}' must be a string. In YAML, quote a value that starts with '{{'")]
     KeyNotString { key: String },
+
+    /// A `latest` that is neither a URL nor an object of the keys it takes.
+    #[error("config key '{key}' must be a URL or {{ url, regex, selector, json, find }}")]
+    InvalidLatestKey { key: String },
+
+    /// A `latest.find` lookup that cannot work.
+    #[error("config key 'vendorDependencies.{name}.latest.find.{key}' {reason}")]
+    InvalidFindKey {
+        name: String,
+        key: String,
+        reason: String,
+    },
+
+    /// A `latest.find` that is not a map of lookups, or a lookup key it does not take.
+    #[error("config key '{key}' must be a map of lookups, each {{ url, regex, selector, json }}")]
+    InvalidLookupKey { key: String },
+
+    /// A key inside `latest` that it does not take.
+    #[error("config key '{key}' is unknown. 'latest' takes {{ url, regex, selector, json, find }}")]
+    UnknownLatestKey { key: String },
 
     #[error("config key 'vendorDependencies.{name}.alias' must be a name or a list of names")]
     InvalidAliasKey { name: String },
@@ -109,7 +129,7 @@ pub enum VendorError {
     },
 
     #[error(
-        "config keys 'vendorDependencies.{name}.versionSelector' and 'versionJsonPointer' can't both be set; keep one"
+        "config keys 'vendorDependencies.{name}.latest.selector' and 'latest.json' can't both be set; keep one"
     )]
     SelectorAndJsonPointer { name: String },
 
@@ -135,7 +155,7 @@ pub enum VendorError {
     UrlFilesShortForm { name: String },
 
     #[error(
-        "vendorDependencies.{name} uses {{version}} or {{tag}} but sets neither 'version' nor 'versionUrl'"
+        "vendorDependencies.{name} uses {{version}} or {{tag}} but sets neither 'version' nor 'latest'"
     )]
     UrlNeedsVersion { name: String },
 
@@ -203,14 +223,74 @@ pub enum VendorError {
     #[error("'{version}' looks like a version, not a source. Did you mean '{suggestion}'?")]
     VersionAsSource { version: String, suggestion: String },
 
+    /// A font dependency with a folder of its own, where this system finds no fonts.
+    #[error(
+        "vendorDependencies.{name} installs fonts, which this system reads only from the user font folder, so it can't set vendorFolder"
+    )]
+    FontFolderMoved { name: String },
+
+    /// A `shortcut` key of the wrong shape, or a target outside the dependency folder.
+    #[error(
+        "config key 'vendorDependencies.{name}.shortcut' must be true, a path, a list of paths, or a map of names to paths, each inside the dependency folder"
+    )]
+    InvalidShortcutKey { name: String },
+
+    /// A shortcut's path that holds a file vendor didn't write.
+    #[error(
+        "vendorDependencies.{name} would write the shortcut {path}, which holds a file that is not one of its shortcuts"
+    )]
+    ShortcutTaken { name: String, path: String },
+
+    /// A `shortcut` on a dependency that runs an installer, which makes its own.
+    #[error(
+        "vendorDependencies.{name} runs an installer, which makes its own shortcuts, so it can't set shortcut"
+    )]
+    ShortcutWithInstaller { name: String },
+
+    /// A shortcut the system would not take.
+    #[error("could not write the shortcut {path}: {reason}")]
+    ShortcutFailed { path: String, reason: String },
+
+    /// A font that Windows would not list or load.
+    #[error("could not install the font {font}: {reason}")]
+    FontRegistration { font: String, reason: String },
+
+    /// `name:variant` for a program that ships no variants.
+    #[error("'{name}' has no variants, so '{name}:{typed}' names nothing. Use '{name}'")]
+    NoVariants { name: String, typed: String },
+
+    /// A program that ships variants, named without one.
+    #[error("'{name}' needs a variant, like '{name}:{example}'")]
+    NeedsVariant { name: String, example: String },
+
+    /// A variant that is not a plain name.
+    #[error("'{name}:{typed}' does not name a variant. Use letters, digits, '-', '_' and '.'")]
+    InvalidVariant { name: String, typed: String },
+
+    /// A program with variants that is not on GitHub.
+    #[error("'{name}' has variants but downloads from a url. Variants name release assets")]
+    VariantsNeedRelease { name: String },
+
+    /// A bare variant of a program whose flavors have no default.
+    #[error("'{name}' needs a flavor too, like {known}")]
+    NeedsFlavor { name: String, known: String },
+
+    /// A flavor the program does not list.
+    #[error("'{name}' has no flavor '{flavor}'. It takes {known}")]
+    UnknownFlavor {
+        name: String,
+        flavor: String,
+        known: String,
+    },
+
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.installer' must be true, an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 
     #[error(
-        "vendorDependencies.{name} sets 'installer', so its files must name exactly one file to run (they name {count})"
+        "vendorDependencies.{name} runs an installer, so its files must name exactly one file to run (they name {count})"
     )]
     InstallerNeedsOneFile { name: String, count: usize },
 
@@ -236,6 +316,25 @@ pub enum VendorError {
 
     #[error("Running installers is only supported on Windows for now")]
     InstallersUnsupported,
+
+    #[error("Installing packages with the system's package manager works on Linux only")]
+    PackagesUnsupported,
+
+    #[error(
+        "vendorDependencies.{name} installs a package, which takes no args, scope or relaunch. Those drive a Windows installer"
+    )]
+    PackageOptions { name: String },
+
+    #[error("{file} is not a .deb or .rpm package vendor can install")]
+    NotAPackage { file: String },
+
+    #[error(
+        "No package manager for a .{format} is installed. A .deb needs apt-get, and an .rpm dnf or zypper"
+    )]
+    NoPackageManager { format: &'static str },
+
+    #[error("'{command}' failed: {reason}")]
+    PackageManagerFailed { command: String, reason: String },
 
     #[error(
         "{file} is not an installer vendor recognises (NSIS, Inno Setup, MSI or MSIX). Set 'installer.type' to say what it is"
@@ -291,11 +390,48 @@ pub enum VendorError {
     #[error("Could not find a version for {0}")]
     NoVersionFound(String),
 
-    /// A `versionUrl` answered, but nothing in the answer reads as a version.
+    /// A `latest` page answered, but nothing in the answer reads as a version.
     #[error("found no version at {url}")]
     NoVersionAt { url: String },
 
-    /// A `versionUrl` refused the request with a status other than 404.
+    /// The values a `url` dependency's URLs need are known for another version only.
+    #[error(
+        "{name} {version} needs values its 'latest' page shows only for the version it lists now, '{latest}'. Run 'vendor update {name}' to move to it"
+    )]
+    ValuesNotFound {
+        name: String,
+        version: String,
+        latest: String,
+    },
+
+    /// A download whose digest is not the one its `latest` page published.
+    #[error("{file} does not match its published {algorithm}: expected {expected}, got {actual}")]
+    ChecksumMismatch {
+        file: String,
+        algorithm: &'static str,
+        expected: String,
+        actual: String,
+    },
+
+    /// A `latest.regex` group named after a placeholder vendor fills itself.
+    #[error(
+        "config key 'vendorDependencies.{name}.latest.regex' names a group '{group}', which is a placeholder vendor fills itself"
+    )]
+    InvalidVersionRegexGroup { name: String, group: String },
+
+    /// A `latest.find` lookup whose request failed with something other than a 404.
+    #[error("looking up '{name}' at {url} failed: {source}")]
+    LookupFailed {
+        name: String,
+        url: String,
+        source: Box<Self>,
+    },
+
+    /// A `latest.find` lookup answered, but nothing in the answer reads as its value.
+    #[error("found no value for '{name}' at {url}")]
+    NoValueAt { name: String, url: String },
+
+    /// A `latest` page refused the request with a status other than 404.
     #[error("looking up the version at {url} failed: {source}")]
     VersionUrlRefused {
         url: String,
@@ -303,9 +439,9 @@ pub enum VendorError {
         source: Box<Self>,
     },
 
-    /// A `.git` `versionUrl` with no release tag, only package tags like a monorepo's `astro@5.0.0`.
+    /// A `.git` `latest` with no release tag, only package tags like a monorepo's `astro@5.0.0`.
     #[error(
-        "{url} has no release tag, only package tags like '{example}'; set versionRegex to pick one"
+        "{url} has no release tag, only package tags like '{example}'; set latest.regex to pick one"
     )]
     OnlyPackageTags { url: String, example: String },
 

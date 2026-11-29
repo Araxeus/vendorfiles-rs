@@ -120,7 +120,7 @@ export const RECIPES: Recipe[] = [
   {
     id: 'archive',
     group: 'machine',
-    label: 'Release archives',
+    label: 'Archives',
     config: `vendorDependencies:
   fzf:
     repository: https://github.com/junegunn/fzf
@@ -146,22 +146,44 @@ export const RECIPES: Recipe[] = [
     config: `vendorDependencies:
   FilePilot:
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: v(\\d+\\.\\d+\\.\\d+)
+    latest:
+      url: https://filepilot.tech/download/latest
+      regex: v(\\d+\\.\\d+\\.\\d+)
     files: FPilot.exe`,
     run: ['$ vendor sync', saved('vendor/FilePilot/FPilot.exe'), green('SUCCESS: Installed FilePilot')].join('\n'),
     why: 'Download from any site. vendor reads the latest version from a page, a redirect or JSON.',
     link: `${base}/configuration/other-sites/`,
   },
   {
+    id: 'fonts',
+    group: 'machine',
+    label: 'Fonts',
+    config: `# vendor add writes this entry.
+vendorDependencies:
+  nerd-font:
+    version: v3.5.1
+    repository: https://github.com/ryanoasis/nerd-fonts
+    files:
+      - '{release}/JetBrainsMono.tar.xz':
+          JetBrainsMonoNerdFontMono-*.ttf: ./
+    install: font`,
+    run: [
+      '$ vendor add nerd-font:JetBrainsMono/Mono',
+      cyan('INFO: Saved 16 files to ~/.local/share/fonts/nerd-font'),
+      green('SUCCESS: Installed nerd-font v3.5.1'),
+    ].join('\n'),
+    why: 'One registry entry covers every Nerd Font. vendor installs the family for you alone, with no admin rights.',
+    link: `${base}/configuration/fonts/`,
+  },
+  {
     id: 'installer',
     group: 'machine',
-    label: 'Windows installers',
+    label: 'Installers',
     config: `vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    installer: true`,
+    install: installer`,
     run: ['$ vendor sync', dim('# downloads the setup, runs it silently, then deletes it'), '', '$ vendor uninstall winmerge'].join('\n'),
     why: 'vendor runs NSIS, Inno, MSI and MSIX setups silently, and uninstalls them later.',
     link: `${base}/configuration/installers/`,

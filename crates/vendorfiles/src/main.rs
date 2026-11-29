@@ -93,7 +93,8 @@ async fn main() -> ExitCode {
 
     restore_terminal_on_interrupt();
 
-    match run::dispatch(parsed).await {
+    // Boxed, since the whole command runs inside it.
+    match Box::pin(run::dispatch(parsed)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let message = error.to_string();

@@ -120,8 +120,13 @@ and each command gets a link at the top of your vendor folder:
 
 `vendor update` replaces the folder's files, and deletes the ones the new release no longer has.
 
-An entry with `installer` runs it on Windows hosts only. Other hosts keep their files, so one entry
-can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
+An entry with `install: installer` runs it on Windows hosts only. Other hosts keep their files, so
+one entry can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
+
+`install: font` installs the files as fonts on every host. `shortcut` adds a menu entry, as in a
+config. Its paths are the files the entry writes, inside the tree for a `bin` entry, and `{exe}`
+works in them. `install: package` stays out of the registry, since a target names no
+distribution.
 
 CI downloads each entry's archive to check its members. For an archive too large to fetch on every
 run, put `# ci: skip-archive-check` on its own line just above the program's name. CI still checks
@@ -206,29 +211,49 @@ must be a folder under the home folder, and needs `version: 3`:
 
 ## Programs that aren't on GitHub releases
 
-A program that ships from its own site sets `url` instead of `repository`, and `versionUrl` for
+A program that ships from its own site sets `url` instead of `repository`, and `latest` for
 where its latest version comes from. Its assets are URLs, usually `{url}` or `{url}/...`:
 
 ```yaml
   filepilot:
     description: File manager for Windows
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: 'v(\d+\.\d+\.\d+)'
+    latest: { url: https://filepilot.tech/download/latest, regex: 'v(\d+\.\d+\.\d+)' }
     targets:
       windows-x86_64: { asset: "{url}", as: FPilot.exe }
 ```
 
-- `versionUrl` can be a page, a URL that redirects to a versioned file, or a `.git` repository
+- `latest` can be a page, a URL that redirects to a versioned file, or a `.git` repository
   whose newest tag is the version.
-- `versionRegex`, `versionSelector` and `versionJsonPointer` pick the version out of a page. The
+- `latest.regex`, `latest.selector` and `latest.json` pick the version out of a page. The
   README section "Downloading from other sites" explains each.
 - A `url` program takes no `path`, `releaseRegex`, `hashVersionFile` or `{release}/` assets.
 - The first `url` program raises `version` at the top of `registry.yml` to `3`. Older builds then
   say to update instead of failing on a key they don't know.
 
-CI checks it the same way as a GitHub program: it looks the version up through `versionUrl`, then
+CI checks it the same way as a GitHub program: it looks the version up through `latest`, then
 requests every host's asset.
+
+## Programs with variants
+
+A project that ships one archive per variant, like a font per archive, gets one entry instead of
+one per variant. `variants` names an example, and `{variant}` stands for whatever the user types
+after `name:`. `flavors` maps the part after `/` to `{flavor}`, with `""` for a bare variant:
+
+```yaml
+  nerd-font:
+    description: Nerd Fonts, one family per variant
+    repository: https://github.com/ryanoasis/nerd-fonts
+    variants:
+      example: JetBrainsMono
+      flavors: { "": NerdFont, Mono: NerdFontMono, Propo: NerdFontPropo }
+    asset: "{release}/{variant}.tar.xz"
+    member: ["{variant}{flavor}-*.ttf"]
+    install: font
+```
+
+`vendor add nerd-font:JetBrainsMono/Mono` then fetches `JetBrainsMono.tar.xz` and takes
+`JetBrainsMonoNerdFontMono-*.ttf`. A variant needs `version: 3`.
 
 ## Testing your entry
 

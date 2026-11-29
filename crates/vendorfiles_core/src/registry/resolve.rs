@@ -8,7 +8,7 @@ use indexmap::IndexMap;
 
 use super::schema::{Explicit, Member, Program, Target};
 use crate::error::{Result, VendorError};
-use crate::installer::InstallerKey;
+use crate::installer::InstallKey;
 use crate::model::{FileEntry, FileTarget};
 use crate::selection::{is_asset_pattern, is_member_selection};
 use crate::template::{is_http_url, replace_version};
@@ -44,16 +44,15 @@ fn executable_suffix(host: &str) -> &'static str {
 pub struct Entry {
     /// The canonical name, which becomes the config key.
     pub name: String,
+    /// The variant chosen, as typed after `name:`, for a program that ships variants.
+    pub variant: Option<String>,
     /// The program's other names, which a new config entry keeps.
     pub aliases: Vec<String>,
     /// The repository to install from, for a GitHub program.
     pub repository: Option<String>,
     /// The `url` to install from, for a program that is not on GitHub.
     pub url: Option<String>,
-    pub version_url: Option<String>,
-    pub version_regex: Option<String>,
-    pub version_selector: Option<String>,
-    pub version_json_pointer: Option<String>,
+    pub latest: Option<crate::model::Latest>,
     /// The `files` array to write.
     pub files: Vec<FileEntry>,
     /// Which tags count as releases, when the repository publishes several trains.
@@ -61,7 +60,9 @@ pub struct Entry {
     /// Whether to track a repository file by commit.
     pub hash_version_file: Option<bool>,
     /// How to run the download as an installer, for a program that ships one.
-    pub installer: Option<InstallerKey>,
+    pub install: Option<InstallKey>,
+    /// Menu shortcuts, as the config's `shortcut` takes them.
+    pub shortcut: Option<serde_json::Value>,
     /// The installed files to expose as commands, relative to the dependency folder.
     pub bin: Vec<String>,
     /// Where the files land, for a program that works in one place only.
@@ -179,14 +180,21 @@ pub fn for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
 
 /// The entry for one host's files: an installer on Windows, else the files, in a tree for `bin`.
 fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> Result<Entry> {
-    // Installers run on Windows only. Elsewhere the same entry keeps its files.
-    let installer = program.installer.clone().filter(|_| is_windows(host));
-    let runs_installer = installer.as_ref().and_then(InstallerKey::options).is_some();
+    // Installers run on Windows only and packages on Linux only. Elsewhere the same entry keeps
+    // its files. Fonts install everywhere.
+    let installer = program.install.clone().filter(|key| {
+        let package = key
+            .options()
+            .is_some_and(|options| options.kind == Some(crate::installer::InstallerKind::Package));
+        key.is_font() || (package && host.starts_with("linux")) || (!package && is_windows(host))
+    });
+    let runs_installer = installer.as_ref().and_then(InstallKey::options).is_some();
     let bin = program.bin_for(host);
-    let (files, bin) = if bin.is_empty() || runs_installer {
-        (files, Vec::new())
-    } else {
+    let tree = !(bin.is_empty() || runs_installer);
+    let (files, bin) = if tree {
         into_tree(name, host, files, bin)?
+    } else {
+        (files, Vec::new())
     };
     no_file_written_twice(name, host, &files)?;
     if runs_installer {
@@ -197,9 +205,34 @@ fn finish(name: &str, program: &Program, host: &str, files: Vec<FileEntry>) -> R
     }
 
     let mut entry = entry(name, program, files);
-    entry.installer = installer;
+    entry.install = installer;
     entry.bin = bin;
+    // A shortcut's paths are written as the program lays out its files: `{exe}` for the host,
+    // and inside the tree when there is one.
+    let tree = tree.then(|| tree_folder(name));
+    entry.shortcut = entry.shortcut.take().map(|value| {
+        map_strings(&value, &|path| {
+            let path = path.replace("{exe}", executable_suffix(host));
+            tree.as_ref()
+                .map_or_else(|| path.clone(), |tree| format!("{tree}{path}"))
+        })
+    });
     Ok(entry)
+}
+
+/// `value` with `fill` applied to every string in it.
+fn map_strings(value: &serde_json::Value, fill: &dyn Fn(&str) -> String) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(fill(text)),
+        serde_json::Value::Array(items) => {
+            items.iter().map(|item| map_strings(item, fill)).collect()
+        }
+        serde_json::Value::Object(map) => map
+            .iter()
+            .map(|(key, item)| (key.clone(), map_strings(item, fill)))
+            .collect(),
+        other => other.clone(),
+    }
 }
 
 /// The folder a program with `bin` keeps its tree in, inside the dependency folder.
@@ -267,17 +300,16 @@ fn into_tree(
 fn entry(name: &str, program: &Program, files: Vec<FileEntry>) -> Entry {
     Entry {
         name: name.to_owned(),
+        variant: None,
         aliases: program.aliases.clone(),
         repository: program.repository.clone(),
         url: program.url.clone(),
-        version_url: program.version_url.clone(),
-        version_regex: program.version_regex.clone(),
-        version_selector: program.version_selector.clone(),
-        version_json_pointer: program.version_json_pointer.clone(),
+        latest: program.latest.clone(),
         files,
         release_regex: program.release_regex.clone(),
         hash_version_file: program.hash_version_file,
-        installer: program.installer.clone(),
+        install: program.install.clone(),
+        shortcut: program.shortcut.clone(),
         bin: Vec::new(),
         vendor_folder: program.vendor_folder.clone(),
     }
@@ -304,6 +336,118 @@ fn check_vendor_folder(name: &str, program: &Program) -> Result<()> {
     })
 }
 
+/// [`for_host`], with a program's example variant chosen, as the registry checks resolve it.
+///
+/// # Errors
+///
+/// As [`for_host`] and [`Entry::choose_variant`].
+pub fn example_for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
+    let mut entry = for_host(name, program, host)?;
+    let example = program
+        .variants
+        .as_ref()
+        .map(|variants| variants.example.as_str());
+    entry.choose_variant(program.variants.as_ref(), example)?;
+    Ok(entry)
+}
+
+impl Entry {
+    /// Fills `{variant}` and `{flavor}` with the variant `typed` after the name, as
+    /// `variant/flavor`.
+    ///
+    /// # Errors
+    ///
+    /// A program with variants needs one, a program without them takes none, and a variant must
+    /// be a plain name with a flavor the program lists.
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "`{variant}` and `{flavor}` are registry placeholders"
+    )]
+    pub fn choose_variant(
+        &mut self,
+        variants: Option<&super::schema::Variants>,
+        typed: Option<&str>,
+    ) -> Result<()> {
+        let name = || self.name.clone();
+        let (variants, typed) = match (variants, typed) {
+            (None, None) => return Ok(()),
+            (None, Some(typed)) => {
+                return Err(VendorError::NoVariants {
+                    name: name(),
+                    typed: typed.to_owned(),
+                });
+            }
+            (Some(variants), None) => {
+                return Err(VendorError::NeedsVariant {
+                    name: name(),
+                    example: variants.example.clone(),
+                });
+            }
+            (Some(variants), Some(typed)) => (variants, typed),
+        };
+        // A variant names part of a release asset, so a program off GitHub takes none.
+        if self.url.is_some() {
+            return Err(VendorError::VariantsNeedRelease { name: name() });
+        }
+        let (variant, flavor) = typed.split_once('/').unwrap_or((typed, ""));
+        let plain = |text: &str| {
+            !text.is_empty()
+                && !text.starts_with('.')
+                && !text.contains("..")
+                && text
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        };
+        if !plain(variant) {
+            return Err(VendorError::InvalidVariant {
+                name: name(),
+                typed: typed.to_owned(),
+            });
+        }
+        let filled = match variants.flavors.get(flavor) {
+            Some(filled) => filled.as_str(),
+            None if flavor.is_empty() && variants.flavors.is_empty() => "",
+            None if flavor.is_empty() => {
+                return Err(VendorError::NeedsFlavor {
+                    name: name(),
+                    known: variants
+                        .flavors
+                        .keys()
+                        .map(|key| format!("'{variant}/{key}'"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                });
+            }
+            None => {
+                return Err(VendorError::UnknownFlavor {
+                    name: name(),
+                    flavor: flavor.to_owned(),
+                    known: variants
+                        .flavors
+                        .keys()
+                        .filter(|key| !key.is_empty())
+                        .map(|key| format!("'{variant}/{key}'"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                });
+            }
+        };
+        let fill = |text: &str| {
+            text.replace("{variant}", variant)
+                .replace("{flavor}", filled)
+        };
+        self.files = crate::model::map_file_strings(&self.files, &fill);
+        self.url = self.url.as_deref().map(fill);
+        self.bin = self.bin.iter().map(|bin| fill(bin)).collect();
+        self.shortcut = self
+            .shortcut
+            .as_ref()
+            .map(|value| map_strings(value, &fill));
+        self.variant = Some(typed.to_owned());
+        Ok(())
+    }
+}
+
 /// Refuses an installer program whose host downloads anything but the one file it runs.
 fn one_file_for_an_installer(name: &str, host: &str, files: &[FileEntry]) -> Result<()> {
     let count =
@@ -313,7 +457,7 @@ fn one_file_for_an_installer(name: &str, host: &str, files: &[FileEntry]) -> Res
     }
     Err(VendorError::RegistryInvalidEntry {
         name: name.to_owned(),
-        reason: format!("'installer' runs one downloaded file, but target '{host}' names {count}"),
+        reason: format!("an installer runs one downloaded file, but target '{host}' names {count}"),
     })
 }
 
@@ -699,8 +843,7 @@ mod tests {
 
     const URL_PROGRAM: &str = r#"
 url: https://x.io/dl/v{version}
-versionUrl: https://x.io/latest
-versionRegex: 'v(\d+\.\d+\.\d+)'
+latest: { url: https://x.io/latest, regex: 'v(\d+\.\d+\.\d+)' }
 asset: "{url}/tool-{target}{ext}"
 member: "tool{exe}"
 targets:
@@ -713,7 +856,7 @@ targets:
         let program = one_program(
             r#"
 repository: https://github.com/a/b
-installer: { type: inno, scope: user }
+install: { type: inno, scope: user }
 targets:
   windows-x86_64: { asset: "{release}/setup-{version}.exe" }
   windows-aarch64:
@@ -723,9 +866,9 @@ targets:
         );
         let entry = for_host("app", &program, "windows-x86_64").unwrap();
         let options = entry
-            .installer
+            .install
             .as_ref()
-            .and_then(crate::installer::InstallerKey::options)
+            .and_then(crate::installer::InstallKey::options)
             .unwrap();
         assert_eq!(options.kind, Some(crate::installer::InstallerKind::Inno));
         assert_eq!(options.scope, Some(crate::installer::Scope::User));
@@ -733,7 +876,7 @@ targets:
         let error = for_host("app", &program, "windows-aarch64").unwrap_err();
         assert!(
             error.to_string().contains(
-                "'installer' runs one downloaded file, but target 'windows-aarch64' names 2"
+                "an installer runs one downloaded file, but target 'windows-aarch64' names 2"
             ),
             "{error}"
         );
@@ -744,7 +887,10 @@ targets:
         let entry = for_host("tool", &one_program(URL_PROGRAM), "linux-x86_64").unwrap();
         assert_eq!(entry.repository, None);
         assert_eq!(entry.url.as_deref(), Some("https://x.io/dl/v{version}"));
-        assert_eq!(entry.version_url.as_deref(), Some("https://x.io/latest"));
+        assert_eq!(
+            entry.latest.and_then(|latest| latest.url).as_deref(),
+            Some("https://x.io/latest")
+        );
         let FileEntry::Mapped(files) = &entry.files[0] else {
             panic!("{:?}", entry.files)
         };
@@ -1373,11 +1519,11 @@ version: 3
 programs:
   go:
     url: https://dl.example/go
-    versionUrl: https://example/VERSION
+    latest: https://example/VERSION
     asset: "{url}/go{version}.{target}"
     member: "go/"
     bin: ["bin/go{exe}", "bin/gofmt{exe}"]
-    installer: true
+    install: installer
     targets:
       windows-x86_64:
         asset: "{url}/go{version}.windows-amd64.msi"
@@ -1393,14 +1539,66 @@ programs:
             [("go/".to_owned(), "libexec/go/".to_owned())]
         );
         assert_eq!(entry.bin, ["libexec/go/bin/go", "libexec/go/bin/gofmt"]);
-        assert_eq!(entry.installer, None, "installers run on Windows only");
+        assert_eq!(entry.install, None, "installers run on Windows only");
+    }
+
+    #[test]
+    fn a_shortcut_follows_the_tree_and_the_host() {
+        let program = one_program(
+            r#"
+repository: https://github.com/a/editor
+asset: "{release}/editor-{target}.zip"
+member: "editor/"
+bin: ["editor{exe}"]
+shortcut: { Editor: "editor{exe}" }
+targets:
+  windows-x86_64: windows
+  linux-x86_64: linux
+"#,
+        );
+        let windows = for_host("editor", &program, "windows-x86_64").unwrap();
+        assert_eq!(
+            windows.shortcut,
+            Some(serde_json::json!({ "Editor": "libexec/editor/editor.exe" }))
+        );
+        let linux = for_host("editor", &program, "linux-x86_64").unwrap();
+        assert_eq!(
+            linux.shortcut,
+            Some(serde_json::json!({ "Editor": "libexec/editor/editor" }))
+        );
+    }
+
+    #[test]
+    fn a_font_program_installs_fonts_on_every_host() {
+        let program = one_program(
+            r#"
+repository: https://github.com/ryanoasis/nerd-fonts
+asset: "{release}/JetBrainsMono.tar.xz"
+member: ["JetBrainsMonoNerdFont-*.ttf"]
+install: font
+targets:
+  linux-x86_64: x
+  windows-x86_64: x
+"#,
+        );
+        for host in ["linux-x86_64", "windows-x86_64"] {
+            let entry = for_host("nerd-font", &program, host).unwrap();
+            assert!(
+                entry
+                    .install
+                    .as_ref()
+                    .is_some_and(super::InstallKey::is_font),
+                "{host}"
+            );
+        }
+        assert_eq!(program.needs_version_3(), Some("installs fonts"));
     }
 
     #[test]
     fn a_windows_installer_takes_the_place_of_the_tree() {
         let document = program(TOOLCHAIN);
         let entry = for_host("go", &document.programs["go"], "windows-x86_64").unwrap();
-        assert!(entry.installer.is_some());
+        assert!(entry.install.is_some());
         assert_eq!(entry.bin, Vec::<String>::new());
         let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
             panic!("one asset");

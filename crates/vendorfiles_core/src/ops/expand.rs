@@ -20,7 +20,7 @@ use crate::ops::Session;
 use crate::ops::install::{Prepared, archive_name, cannot_extract, place_members, save};
 use crate::progress;
 use crate::selection::{ArchiveSelection, Matched, Member, Selection, Selections};
-use crate::template::{expand_url, replace_version, strip_release_prefix};
+use crate::template::{replace_version, strip_release_prefix};
 use crate::url_source;
 
 /// A dependency's folders and patterns, expanded against one version.
@@ -346,7 +346,7 @@ async fn fetch(
             (response, asset)
         }
         Source::Url(source) => {
-            let url = replace_version(&expand_url(&archive.key, &source.url), version);
+            let url = source.download_url(&archive.key, version);
             let response = url_source::fetch(github.http(), &url)
                 .await
                 .map_err(failed)?;
@@ -367,6 +367,13 @@ async fn fetch(
     save(response, &path, progress)
         .await
         .map_err(|source| cannot_extract(&name, source))?;
+    if let Source::Url(source) = &dependency.source
+        && let Some(checksum) = source
+            .checksum()
+            .filter(|_| source.is_url_download(&archive.key, version))
+    {
+        url_source::verify(&path, &checksum, &archive.key).await?;
+    }
     Ok(Fetched {
         key: archive.key.clone(),
         name,

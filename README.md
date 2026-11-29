@@ -134,6 +134,9 @@ vendorfiles is [on crates.io](https://crates.io/crates/vendorfiles):
 cargo install vendorfiles
 ```
 
+It builds RARLAB's `UnRAR` source to read `.rar` files, so it needs a C++ compiler. Add
+`--no-default-features` to build without RAR support.
+
 #### From source
 
 ```bash
@@ -355,13 +358,11 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `installer` | Run the downloaded file as an installer instead of keeping it ([details](#installers)) |
+| `install` | Run the download as an [installer](#installers) or a [Linux package](#linux-packages), or install it as [fonts](#fonts) |
 | `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
+| `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
-| `versionUrl` | `url` dependencies only. Where the latest version comes from |
-| `versionRegex` | `url` dependencies only. Picks the version out of what `versionUrl` returns |
-| `versionSelector` | `url` dependencies only. Picks the element of a `versionUrl` page that holds the version |
-| `versionJsonPointer` | `url` dependencies only. Picks the value of a JSON `versionUrl` answer that holds the version |
+| `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
 
 The first three are all most dependencies need.
 
@@ -645,7 +646,7 @@ Any other destination is a file name, built from these placeholders:
 | `{stem}` | `a.tar` |
 | `{ext}` | `gz` |
 | `{parent}` | `pdf` |
-| `{version}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
+| `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
 
 `{ext}` is empty for names like `Makefile` and `.bashrc`.
 
@@ -820,6 +821,13 @@ A part is a run of letters or digits, so `.`, `-` and `_` all separate parts:
 | `1.86.0` | `boost_{version:_}.tar.gz` | `boost_1_86_0.tar.gz` |
 | `3.12` | `python{version:}.zip` | `python312.zip` |
 
+`{version.<count>}` keeps the first `<count>` parts, for folders named after a release series:
+
+| Version | Template | Result |
+| --- | --- | --- |
+| `5.3.0` | `Blender{version.2}/blender-{version}.zip` | `Blender5.3/blender-5.3.0.zip` |
+| `3.2.8` | `gimp/v{version.2}/` | `gimp/v3.2/` |
+
 An asset name with `*` or `?` is a glob pattern, for projects whose asset names don't follow the
 tag. `{release}/WinMerge-*-x64-PerUser-Setup.exe` finds the setup whatever the version. A
 pattern must match exactly one asset in the release, and vendor stops with the matching names
@@ -889,8 +897,13 @@ files = [
 </details>
 <!-- /formats -->
 
-- The supported formats are zip, tar, gzip, xz, tar.gz, tar.xz, 7z and `.crx`/`.xpi`.
-  `vendor` detects the format from the file's contents, not its name.
+- The supported formats are zip, tar, 7z, rar and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
+  brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
+  detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
+  name marks it. A RAR split into parts isn't supported.
+- A `.deb` or `.rpm` package's members are the files it installs, named from the root without a
+  leading `/`, like `usr/bin/gh`. `vendor` copies them out and runs none of the package's
+  scripts. A program that needs other packages' libraries may not start.
 - Only the files you name are unpacked. Members can also be
   [folders and patterns](#inside-archives).
 - For a large `.zip`, only those files are downloaded, using HTTP range requests. The rest of the
@@ -1052,8 +1065,10 @@ URL, `files` is the name to save it under:
     "vendorDependencies": {
         "FilePilot": {
             "url": "https://filepilot.tech/download/v{version}",
-            "versionUrl": "https://filepilot.tech/download/latest",
-            "versionRegex": "v(\\d+\\.\\d+\\.\\d+)",
+            "latest": {
+                "url": "https://filepilot.tech/download/latest",
+                "regex": "v(\\d+\\.\\d+\\.\\d+)"
+            },
             "files": "FPilot.exe"
         }
     }
@@ -1069,8 +1084,9 @@ URL, `files` is the name to save it under:
 vendorDependencies:
   FilePilot:
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: v(\d+\.\d+\.\d+)
+    latest:
+      url: https://filepilot.tech/download/latest
+      regex: v(\d+\.\d+\.\d+)
     files: FPilot.exe
 ```
 
@@ -1082,9 +1098,11 @@ vendorDependencies:
 ```toml
 [vendorDependencies.FilePilot]
 url = 'https://filepilot.tech/download/v{version}'
-versionUrl = 'https://filepilot.tech/download/latest'
-versionRegex = 'v(\d+\.\d+\.\d+)'
 files = 'FPilot.exe'
+
+[vendorDependencies.FilePilot.latest]
+url = 'https://filepilot.tech/download/latest'
+regex = 'v(\d+\.\d+\.\d+)'
 ```
 
 </details>
@@ -1098,15 +1116,16 @@ files = 'FPilot.exe'
   file expands to the `url` value.
 - Map a URL to a list to extract members under their own paths, like
   `"files": { "{url}": ["bin/tool.exe"] }`.
-- `{version}` and `{version:<joiner>}` work as for releases. `{tag}` is the version exactly as
-  found, like `v1.2.3`.
+- `{version}`, `{version.<count>}` and `{version:<joiner>}` work as for releases. `{tag}` is the
+  version exactly as found, like `v1.2.3`.
 - `vendor` never sends your GitHub token to these sites.
 
 #### Finding the latest version
 
-`versionUrl` says where the latest version comes from:
+`latest` says where the latest version comes from. It is a URL, or an object whose `url` is the
+URL and whose `regex`, `selector` or `json` read the version out of the page:
 
-| `versionUrl` | The version is |
+| `latest` URL | The version is |
 | --- | --- |
 | A git repository ending in `.git` | Its newest tag |
 | Any other URL | Read from the page it returns |
@@ -1124,7 +1143,7 @@ A git repository works on any host that serves git over HTTPS, like Codeberg or 
     "vendorDependencies": {
         "forgejo": {
             "url": "https://codeberg.org/forgejo/forgejo/releases/download/{tag}",
-            "versionUrl": "https://codeberg.org/forgejo/forgejo.git",
+            "latest": "https://codeberg.org/forgejo/forgejo.git",
             "files": { "{url}/forgejo-{version}-linux-amd64": "forgejo" }
         }
     }
@@ -1140,7 +1159,7 @@ A git repository works on any host that serves git over HTTPS, like Codeberg or 
 vendorDependencies:
   forgejo:
     url: https://codeberg.org/forgejo/forgejo/releases/download/{tag}
-    versionUrl: https://codeberg.org/forgejo/forgejo.git
+    latest: https://codeberg.org/forgejo/forgejo.git
     files:
       '{url}/forgejo-{version}-linux-amd64': forgejo
 ```
@@ -1153,7 +1172,7 @@ vendorDependencies:
 ```toml
 [vendorDependencies.forgejo]
 url = 'https://codeberg.org/forgejo/forgejo/releases/download/{tag}'
-versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
+latest = 'https://codeberg.org/forgejo/forgejo.git'
 
 [vendorDependencies.forgejo.files]
 '{url}/forgejo-{version}-linux-amd64' = 'forgejo'
@@ -1165,7 +1184,7 @@ versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
 - Tags compare by number, so `v1.10.0` beats `v1.9.0`. `_` separates numbers too, as in
   `curl-8_10_0`. A dotted version beats a bare build number or date like `r1234` or
   `20240101`, but not a bare major like `v263` beside `v262.1`.
-- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `versionRegex` matches
+- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `latest.regex` matches
   them. Scoped tags like `@astrojs/react@4.0.0` hold a `/`, so they never count.
 - A tag is a prerelease, and is skipped, when its numbers are followed by a `-` (`v2.0.0-rc.1`),
   by `rc`, `cr`, `alpha`, `beta`, `pre` or `dev` (`go1.25rc1`), or by `a`, `b` or `m` and a digit
@@ -1173,34 +1192,34 @@ versionUrl = 'https://codeberg.org/forgejo/forgejo.git'
 - A `-` and digits alone, like ImageMagick's `7.1.1-41`, is a patch level when most tags look like
   that. It's a prerelease when plain releases outnumber it, or when releases often share its
   numbers, like npm's `v1.0.1-0` beside `v1.0.1`.
-- With `versionRegex`, only the tags it matches count, prereleases included. A stable release
+- With `latest.regex`, only the tags it matches count, prereleases included. A stable release
   still beats a prerelease of the same version.
-- A repository with several tag schemes needs a `versionRegex` to say which one is current.
-  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"versionRegex": "^go"`.
+- A repository with several tag schemes needs a `latest.regex` to say which one is current.
+  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"regex": "^go"`.
 
 #### Reading the version from a page
 
-A page can answer with just the version, like `v1.2.3`. For anything bigger, `versionSelector` and
-`versionRegex` pick the version out:
+A page can answer with just the version, like `v1.2.3`. For anything bigger, `latest.selector` and
+`latest.regex` pick the version out:
 
-| `versionSelector` | `versionRegex` | `vendor` reads |
+| `selector` | `regex` | `vendor` reads |
 | --- | --- | --- |
 | - | - | The whole response, which must be just the version |
 | - | Set | The URL after redirects, then the page |
 | Set | - | The text of the first element the selector matches |
 | Set | Set | That element's text, then its HTML |
 
-- `versionRegex` takes its first capture group, or the whole match when it has none.
+- `regex` takes its first capture group, or the whole match when it has none.
 - A version holds letters, digits and `.`, `_`, `+`, `-` or `@`, with at least one digit unless
   it's a full 40-character commit hash. Anything else, like a path or a JSON body, is refused.
-- `versionSelector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
+- `selector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
   the version in your browser, choose **Inspect**, then **Copy selector**.
 - End the selector with `::attr(name)` to read an attribute instead of the text. A VS Code
   extension's manifest holds `<Identity Version="6.3.5" />`, so `Identity::attr(Version)` gives
   `6.3.5`. This is Scrapy's syntax rather than CSS, so add it after copying a selector.
 - The example above follows `/download/latest` to a file named after the version. The
   [File Pilot starlog](https://filepilot.tech/starlog) works too. Its `.starlog-version` element
-  reads `Beta v0.8.5`, so `"versionSelector": ".starlog-version"` with the same `versionRegex`
+  reads `Beta v0.8.5`, so `"selector": ".starlog-version"` with the same `regex`
   gives `0.8.5`.
 - Searching the element's HTML finds a version kept in an attribute, like
   `<a href="/download/v1.2.3">`.
@@ -1208,7 +1227,7 @@ A page can answer with just the version, like `v1.2.3`. For anything bigger, `ve
 
 #### Reading the version from JSON
 
-An API that answers in JSON takes `versionJsonPointer`, a
+An API that answers in JSON takes `latest.json`, a
 [JSON pointer](https://datatracker.ietf.org/doc/html/rfc6901) to the value that holds the version.
 NuGet lists every version of a package:
 
@@ -1221,8 +1240,10 @@ NuGet lists every version of a package:
     "vendorDependencies": {
         "libclang": {
             "url": "https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}",
-            "versionUrl": "https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json",
-            "versionJsonPointer": "versions",
+            "latest": {
+                "url": "https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json",
+                "json": "versions"
+            },
             "files": { "runtimes/win-x64/native/libclang.dll": "libclang.dll" }
         }
     }
@@ -1238,8 +1259,9 @@ NuGet lists every version of a package:
 vendorDependencies:
   libclang:
     url: https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}
-    versionUrl: https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json
-    versionJsonPointer: versions
+    latest:
+      url: https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json
+      json: versions
     files:
       runtimes/win-x64/native/libclang.dll: libclang.dll
 ```
@@ -1252,8 +1274,10 @@ vendorDependencies:
 ```toml
 [vendorDependencies.libclang]
 url = 'https://www.nuget.org/api/v2/package/libclang.runtime.win-x64/{tag}'
-versionUrl = 'https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json'
-versionJsonPointer = 'versions'
+
+[vendorDependencies.libclang.latest]
+url = 'https://api.nuget.org/v3-flatcontainer/libclang.runtime.win-x64/index.json'
+json = 'versions'
 
 [vendorDependencies.libclang.files]
 'runtimes/win-x64/native/libclang.dll' = 'libclang.dll'
@@ -1264,15 +1288,165 @@ versionJsonPointer = 'versions'
 
 - `data/0/version` reads `data[0].version`. A leading `/`, as the standard writes it, is optional.
   An empty pointer, `""`, is the whole answer.
-- A string or number there is the version, or what `versionRegex` searches.
+- A string or number there is the version, or what `regex` searches.
 - A list holds versions, and the latest stable one wins. Versions compare like
-  [tags](#finding-the-latest-version), and with `versionRegex` only the versions it matches count.
-- A capture group in `versionRegex` takes the version out of each entry it matches. A GitHub
+  [tags](#finding-the-latest-version), and with `regex` only the versions it matches count.
+- A capture group in `regex` takes the version out of each entry it matches. A GitHub
   release lists asset names like `cpython-3.15.2+20261124-…tar.gz`, so `assets/*/name` with
   `cpython-(\d+\.\d+\.\d+\+\d+)-…` ranks the `3.15.2+20261124` part of each.
 - A `*` segment matches every entry of a list or object. Go's `https://go.dev/dl/?mode=json` is a
   list of releases, so `*/version` ranks the `version` of each.
-- `versionJsonPointer` and `versionSelector` can't both be set.
+- `json` and `selector` can't both be set.
+
+#### Reading other values from the page
+
+Some download URLs hold more than the version, like a year folder or a rebuild number. Values
+read beside the version fill placeholders of their own names in `url` and in file URLs.
+
+A named group in `latest.regex` is one such value. sqlite's download page lists each file with its
+version and SHA3 hash, so one regex gives all three. A group named `version` is the version:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "sqlite": {
+            "url": "https://www.sqlite.org/{path}",
+            "latest": {
+                "url": "https://www.sqlite.org/download.html",
+                "regex": "PRODUCT,(?<version>[\\d.]+),(?<path>\\d{4}/sqlite-tools-win-x64-\\d+\\.zip),\\d+,(?<sha3_256>\\w+)"
+            },
+            "files": { "{url}": ["sqlite3.exe"] }
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  sqlite:
+    url: https://www.sqlite.org/{path}
+    latest:
+      url: https://www.sqlite.org/download.html
+      regex: PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip),\d+,(?<sha3_256>\w+)
+    files:
+      '{url}':
+        - sqlite3.exe
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.sqlite]
+url = 'https://www.sqlite.org/{path}'
+
+[vendorDependencies.sqlite.latest]
+url = 'https://www.sqlite.org/download.html'
+regex = 'PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip),\d+,(?<sha3_256>\w+)'
+
+[vendorDependencies.sqlite.files]
+'{url}' = ['sqlite3.exe']
+```
+
+</details>
+<!-- /formats -->
+
+`latest.find` reads values by name, each with its own `regex`, `selector` or `json`. A lookup
+without a `url` reads the `latest` page, so GIMP's version list gives the installer's file name
+and digest in one request:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "gimp": {
+            "url": "https://download.gimp.org/gimp/v{version.2}/windows/{file}",
+            "latest": {
+                "url": "https://www.gimp.org/gimp_versions.json",
+                "json": "STABLE/0/version",
+                "find": {
+                    "file": { "json": "STABLE/0/windows/0/filename" },
+                    "sha256": { "json": "STABLE/0/windows/0/sha256" }
+                }
+            },
+            "files": "gimp-setup.exe",
+            "install": "installer"
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  gimp:
+    url: https://download.gimp.org/gimp/v{version.2}/windows/{file}
+    latest:
+      url: https://www.gimp.org/gimp_versions.json
+      json: STABLE/0/version
+      find:
+        file:
+          json: STABLE/0/windows/0/filename
+        sha256:
+          json: STABLE/0/windows/0/sha256
+    files: gimp-setup.exe
+    install: installer
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.gimp]
+url = 'https://download.gimp.org/gimp/v{version.2}/windows/{file}'
+files = 'gimp-setup.exe'
+install = 'installer'
+
+[vendorDependencies.gimp.latest]
+url = 'https://www.gimp.org/gimp_versions.json'
+json = 'STABLE/0/version'
+
+[vendorDependencies.gimp.latest.find.file]
+json = 'STABLE/0/windows/0/filename'
+
+[vendorDependencies.gimp.latest.find.sha256]
+json = 'STABLE/0/windows/0/sha256'
+```
+
+</details>
+<!-- /formats -->
+
+- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version and the
+  values found before it, like `https://download.blender.org/release/Blender{version.2}/`.
+- `regex` takes the group named `value`, its first group, or the whole match. When it matches more
+  than once, the match with the highest numbers wins, so `-setup-2.exe` beats `-setup-1.exe`.
+  Every run of digits counts, so pin the rest of the name in the pattern.
+- Values fill URLs only, never the names files are saved under. Each is one line, with no spaces
+  or `..`. A value nothing uses is dropped, and one a URL uses but the page lacks fails the lookup.
+- A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
+  match is deleted and the install fails.
+- The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value
+  at the same version, like a rebuilt installer, counts as an update.
 
 ### Locking a dependency
 
@@ -1342,7 +1516,7 @@ downloads its files if they're missing.
     "vendorDependencies": {
         "kubectl": {
             "url": "https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe",
-            "versionUrl": "https://dl.k8s.io/release/stable.txt",
+            "latest": "https://dl.k8s.io/release/stable.txt",
             "files": "kubectl.exe",
             "alias": ["k8s", "kc"]
         }
@@ -1359,7 +1533,7 @@ downloads its files if they're missing.
 vendorDependencies:
   kubectl:
     url: https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe
-    versionUrl: https://dl.k8s.io/release/stable.txt
+    latest: https://dl.k8s.io/release/stable.txt
     files: kubectl.exe
     alias:
       - k8s
@@ -1374,7 +1548,7 @@ vendorDependencies:
 ```toml
 [vendorDependencies.kubectl]
 url = 'https://dl.k8s.io/release/{tag}/bin/windows/amd64/kubectl.exe'
-versionUrl = 'https://dl.k8s.io/release/stable.txt'
+latest = 'https://dl.k8s.io/release/stable.txt'
 files = 'kubectl.exe'
 alias = ['k8s', 'kc']
 ```
@@ -1402,8 +1576,10 @@ folder on your `PATH` then holds the commands, not the tree:
         "go": {
             "version": "1.27.4",
             "url": "https://dl.google.com/go",
-            "versionUrl": "https://go.dev/VERSION?m=text",
-            "versionRegex": "^go(\\d+\\.\\d+\\.\\d+)",
+            "latest": {
+                "url": "https://go.dev/VERSION?m=text",
+                "regex": "^go(\\d+\\.\\d+\\.\\d+)"
+            },
             "files": [
                 {
                     "{url}/go{version}.linux-amd64.tar.gz": {
@@ -1427,8 +1603,9 @@ vendorDependencies:
   go:
     version: 1.27.4
     url: https://dl.google.com/go
-    versionUrl: https://go.dev/VERSION?m=text
-    versionRegex: ^go(\d+\.\d+\.\d+)
+    latest:
+      url: https://go.dev/VERSION?m=text
+      regex: ^go(\d+\.\d+\.\d+)
     files:
       - '{url}/go{version}.linux-amd64.tar.gz':
           go/: libexec/go/
@@ -1446,10 +1623,12 @@ vendorDependencies:
 [vendorDependencies.go]
 version = '1.27.4'
 url = 'https://dl.google.com/go'
-versionUrl = 'https://go.dev/VERSION?m=text'
-versionRegex = '^go(\d+\.\d+\.\d+)'
 files = [{ '{url}/go{version}.linux-amd64.tar.gz' = { 'go/' = 'libexec/go/' } }]
 bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
+
+[vendorDependencies.go.latest]
+url = 'https://go.dev/VERSION?m=text'
+regex = '^go(\d+\.\d+\.\d+)'
 ```
 
 </details>
@@ -1463,15 +1642,32 @@ bin = ['libexec/go/bin/go', 'libexec/go/bin/gofmt']
 - A link never replaces a file vendor didn't write.
 - `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
   back a missing one.
-- A dependency with `installer` has nothing to link.
+- A dependency that runs an installer has nothing to link.
 
 [Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
 you and keep the folder in `libexec/<name>/`.
 
+#### Menu shortcuts
+
+`shortcut` adds a program to your menu: a Start-menu entry in a `vendor` folder on Windows, and a
+`.desktop` entry in `~/.local/share/applications` on Linux. macOS has no menu for a bare program,
+so it gets none.
+
+| Value | Shortcuts |
+| --- | --- |
+| `true` | One per `bin` command |
+| `"app/App.exe"` or a list of paths | One per file, named after it |
+| `{ "My App": "app/App.exe" }` | One per name |
+
+Paths are inside the dependency folder. The lockfile records each shortcut, so `vendor update` and
+`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write. One you
+delete stays deleted until `vendor sync --force`. A dependency that runs an installer can't set
+`shortcut`, since the installer makes its own.
+
 ### Installers
 
-On Windows, vendor can run an installer instead of keeping the file. Set `installer: true` on a
-dependency whose `files` names exactly one download, the setup program:
+On Windows, vendor can run an installer instead of keeping the file. Set `install: installer` on
+a dependency whose `files` names exactly one download, the setup program:
 
 <!-- formats -->
 <details open>
@@ -1483,7 +1679,7 @@ dependency whose `files` names exactly one download, the setup program:
         "winmerge": {
             "repository": "https://github.com/WinMerge/winmerge",
             "files": "{release}/WinMerge-{version}-x64-PerUser-Setup.exe",
-            "installer": true
+            "install": "installer"
         }
     }
 }
@@ -1499,7 +1695,7 @@ vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    installer: true
+    install: installer
 ```
 
 </details>
@@ -1511,7 +1707,7 @@ vendorDependencies:
 [vendorDependencies.winmerge]
 repository = 'https://github.com/WinMerge/winmerge'
 files = '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-installer = true
+install = 'installer'
 ```
 
 </details>
@@ -1536,7 +1732,7 @@ vendor detects the installer's type from the file:
 | `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
 | `exe` | anything else | none, so give the switches in `args` |
 
-`installer` also takes a type name, like `installer: inno`, or an object:
+`install` also takes an installer type, like `install: inno`, or an object:
 
 | Key | What it holds |
 | --- | --- |
@@ -1569,6 +1765,97 @@ finds by searching, like one in a project you cloned, needs `--allow-installers`
 
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
+
+#### Linux packages
+
+On Linux, `install: package` hands a `.deb` or `.rpm` to the system's package manager instead of
+extracting it. The manager installs the package's dependencies and runs its setup scripts, which
+extracting the files can't do:
+
+| Package | Manager | Installs with | Removes with |
+| --- | --- | --- | --- |
+| `.deb` | apt | `apt-get install -y ./file.deb` | `apt-get remove -y <name>` |
+| `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
+
+- It needs root, so vendor runs the manager through `sudo`, which may ask for your password.
+- The lockfile records the package's name, read from the package itself. `vendor uninstall`
+  removes packages this workspace installed on the current machine, using a separate local record.
+  A package removed by hand is installed again by the next `vendor sync`.
+- A package already installed at the downloaded build's full package version and architecture
+  is recorded in the lockfile without running the manager or claiming ownership.
+- Registry entries leave it out, since their targets name an OS and not a distribution. Set it in
+  your own config, where you know which manager your system has. On another system, vendor stops
+  and names the manager it needs.
+- Some packages add their own repository, like Chrome or VS Code. The system then updates them as
+  well as vendor.
+
+### Fonts
+
+`install: font` installs a dependency's fonts for you alone, with no admin rights. Its files land
+in a folder named after it inside your font folder, instead of the vendor folder:
+
+| OS | Folder | Then |
+| --- | --- | --- |
+| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\<name>\` | Each font is listed under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` and loaded, so running programs see it |
+| Linux | `~/.local/share/fonts/<name>/` | `fc-cache` refreshes the font cache |
+| macOS | `~/Library/Fonts/<name>/` | - |
+
+A Nerd Font release holds each font as one archive, so a pattern picks the family you want:
+
+<!-- formats -->
+<details open>
+<summary>JSON</summary>
+
+```json
+{
+    "vendorDependencies": {
+        "nerd-font": {
+            "repository": "https://github.com/ryanoasis/nerd-fonts",
+            "files": { "{release}/JetBrainsMono.tar.xz": ["JetBrainsMonoNerdFont-*.ttf"] },
+            "install": "font"
+        }
+    }
+}
+```
+
+</details>
+
+<details>
+<summary>YAML</summary>
+
+```yml
+vendorDependencies:
+  nerd-font:
+    repository: https://github.com/ryanoasis/nerd-fonts
+    files:
+      '{release}/JetBrainsMono.tar.xz':
+        - JetBrainsMonoNerdFont-*.ttf
+    install: font
+```
+
+</details>
+
+<details>
+<summary>TOML</summary>
+
+```toml
+[vendorDependencies.nerd-font]
+repository = 'https://github.com/ryanoasis/nerd-fonts'
+install = 'font'
+
+[vendorDependencies.nerd-font.files]
+'{release}/JetBrainsMono.tar.xz' = ['JetBrainsMonoNerdFont-*.ttf']
+```
+
+</details>
+<!-- /formats -->
+
+- `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
+- `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
+  font's file open.
+- On Windows a `vendorFolder` of the dependency's own still decides where the files go. Linux and
+  macOS read fonts only from their font folder, so there it's an error. A `vendorFolder` in the
+  `default` block doesn't apply to fonts.
 
 ### Default options
 
@@ -1892,6 +2179,20 @@ GitHub. `vendor add ripgreb` asks whether you meant `ripgrep`.
 
 Every program the registry knows is listed under
 [Programs you can add by name](#programs-you-can-add-by-name).
+
+### Programs with variants
+
+Some programs ship many variants from one release, like Nerd Fonts with one archive per font.
+Name the variant after a `:`, and a flavor after a `/` when the program lists flavors:
+
+```sh
+vendor add nerd-font:JetBrainsMono
+vendor add nerd-font:FiraCode/Mono
+```
+
+Each variant joins the same config entry, so `nerd-font` holds both fonts. `vendor remove
+nerd-font:FiraCode/Mono` takes one out and leaves the rest, and `vendor remove nerd-font` takes
+them all.
 
 ### Adding to the registry
 
@@ -2315,3 +2616,13 @@ section that has none.
 ## License
 
 MIT
+
+A build with the default `rar` feature includes RARLAB's UnRAR source, through the `unrar_sys`
+crate, under its own license:
+
+> UnRAR source code may be used in any software to handle RAR archives without limitations free
+> of charge, but cannot be used to develop RAR (WinRAR) compatible archiver and to re-create RAR
+> compression algorithm, which is proprietary. Distribution of modified UnRAR source code in
+> separate form or as a part of other software is permitted, provided that full text of this
+> paragraph, starting from "UnRAR source code" words, is included in license, or in
+> documentation if license is not available, and in source code comments of resulting package.

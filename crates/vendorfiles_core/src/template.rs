@@ -1,6 +1,7 @@
 //! String templating and URL helpers.
 //!
-//! `{version}`, `{version:<joiner>}`, `{tag}` and `{url}` substitution replaces every occurrence. `{vendorFolder}` and
+//! `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` and `{url}` substitution
+//! replaces every occurrence. `{vendorFolder}` and
 //! `{release}/` replace the **first** occurrence only, because the reference implementation uses
 //! JavaScript's `String.prototype.replace` with a string pattern.
 
@@ -27,9 +28,10 @@ static REPO_PATH: LazyLock<Regex> =
 static DOTTED_NUMBERS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\d+(?:\.\d+)+").expect("valid regex"));
 
-/// `{version}`, or `{version:<joiner>}` with the joiner captured.
+/// `{version}`, `{version.<count>}` with the count captured, or `{version:<joiner>}` with the
+/// joiner captured.
 static VERSION_PLACEHOLDER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{version(?::([^{}]*))?\}").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\{version(?:\.(\d+)|:([^{}]*))?\}").expect("valid regex"));
 
 static OWNER_REPO_SHORTHAND: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^/]+/[^/]+$").expect("valid regex"));
@@ -108,18 +110,55 @@ pub fn joined_version(version: &str, joiner: &str) -> String {
         .join(joiner)
 }
 
-/// Replaces every `{version}` placeholder in `path` with the version's numbers, every
-/// `{version:<joiner>}` with them rejoined, and every `{tag}` with the version unchanged.
+/// The value substituted for `{version.<count>}`: [`version_token`] up to the end of its
+/// `count`th part, or all of it when it has fewer.
+///
+/// Parts are runs of letters or digits, as for [`joined_version`], and the separators between
+/// them stay as written. `5.3.0` with a count of 2 gives `5.3`, the form a `Blender5.3/` folder
+/// takes, and `10-1-0-26` gives `10-1`.
+#[must_use]
+pub fn leading_version(version: &str, count: usize) -> String {
+    let token = version_token(version);
+    let mut parts = 0;
+    let mut in_part = false;
+    for (at, c) in token.char_indices() {
+        let alphanumeric = c.is_alphanumeric();
+        if in_part && !alphanumeric {
+            parts += 1;
+            if parts == count.max(1) {
+                return token[..at].to_owned();
+            }
+        }
+        in_part = alphanumeric;
+    }
+    token.to_owned()
+}
+
+/// Replaces every version placeholder in `path`.
+///
+/// `{version}` takes the version's numbers, `{version.<count>}` its first parts,
+/// `{version:<joiner>}` its parts rejoined, and `{tag}` the version unchanged.
 #[must_use]
 pub fn replace_version(path: &str, version: &str) -> String {
     VERSION_PLACEHOLDER
         .replace_all(path, |caps: &regex::Captures<'_>| {
-            caps.get(1).map_or_else(
+            if let Some(count) = caps.get(1) {
+                return leading_version(version, count.as_str().parse().unwrap_or(usize::MAX));
+            }
+            caps.get(2).map_or_else(
                 || version_token(version).to_owned(),
                 |joiner| joined_version(version, joiner.as_str()),
             )
         })
         .replace("{tag}", version)
+}
+
+/// Replaces each `{name}` placeholder in `text` with the value found under that name.
+#[must_use]
+pub fn replace_values(text: &str, values: &indexmap::IndexMap<String, String>) -> String {
+    values.iter().fold(text.to_owned(), |text, (name, value)| {
+        text.replace(&format!("{{{name}}}"), value)
+    })
 }
 
 /// Replaces every `{url}` placeholder in `input`.
@@ -146,7 +185,8 @@ pub fn browsable_url(url: &str) -> Cow<'_, str> {
     })
 }
 
-/// Whether `s` holds a `{version}`, `{version:<joiner>}` or `{tag}` placeholder.
+/// Whether `s` holds a `{version}`, `{version.<count>}`, `{version:<joiner>}` or `{tag}`
+/// placeholder.
 #[must_use]
 pub fn uses_version(s: &str) -> bool {
     VERSION_PLACEHOLDER.is_match(s) || s.contains("{tag}")
@@ -249,6 +289,24 @@ mod tests {
                 .to_string(),
             "Invalid GitHub URL: nope"
         );
+    }
+
+    #[test]
+    fn a_count_keeps_the_leading_parts_of_the_version() {
+        // Blender's folders hold `major.minor`, and GIMP's `v` and the same.
+        assert_eq!(
+            replace_version("Blender{version.2}/blender-{version}.zip", "v5.3.0"),
+            "Blender5.3/blender-5.3.0.zip"
+        );
+        assert_eq!(replace_version("{version.1}", "26.06"), "26");
+        // More parts than the version has gives all of them, and zero counts as one.
+        assert_eq!(replace_version("{version.9}", "1.2"), "1.2");
+        assert_eq!(replace_version("{version.0}", "1.2"), "1");
+        assert!(uses_version("v{version.2}/"));
+        // A joiner may hold a dot, which keeps `{version:.}` a joiner.
+        assert_eq!(replace_version("{version:.}", "10-1"), "10.1");
+        // Parts are counted as `{version:<joiner>}` counts them, and keep their separators.
+        assert_eq!(replace_version("{version.2}", "10-1-0-26"), "10-1");
     }
 
     #[test]

@@ -59,14 +59,29 @@ impl Session {
 
         let folder = self
             .workspace
-            .dependency_folder(dependency.vendor_folder.as_deref(), name);
+            .dependency_folder(dependency.folder_key(), name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
 
         let single = self.workspace.config.single_lockfile.is_some();
         let lockfile = read_lockfile(&lockfile_path).await.ok();
         let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single).await;
-        if !keep {
-            if let Some(installed) = owned.installed.clone() {
+        if let Some(installed) = owned.installed.clone() {
+            if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
+                let recorded = installer::package::uninstall_owned(
+                    &self.workspace.file.settings.path,
+                    name,
+                    installed,
+                    keep,
+                )
+                .await
+                .inspect_err(|error| progress.failed(&error.brief()))?;
+                if !keep && !recorded {
+                    progress.note(
+                        "Leaving the system package installed because this workspace has no local ownership record"
+                            .to_owned(),
+                    );
+                }
+            } else if !keep {
                 progress.status("running uninstaller");
                 let program = name.to_owned();
                 tokio::task::spawn_blocking(move || installer::uninstall(&program, &installed))
@@ -75,10 +90,26 @@ impl Session {
                     .and_then(|outcome| outcome)
                     .inspect_err(|error| progress.failed(&error.brief()))?;
             }
+        }
+        if !keep {
+            if let Some(locked) = lockfile.as_ref().and_then(|lockfile| lockfile.get(name)) {
+                crate::shortcuts::remove(
+                    name,
+                    &self.workspace.file.settings.path,
+                    &locked.shortcuts,
+                );
+            }
+            let fonts = dependency.installs_fonts();
+            if fonts {
+                crate::fonts::unregister(name, &owned.paths());
+            }
             owned
                 .delete()
                 .await
                 .inspect_err(|error| progress.failed(&error.brief()))?;
+            if fonts {
+                crate::fonts::refresh(&folder);
+            }
         }
 
         if single {
@@ -160,6 +191,19 @@ impl Owned {
             declared_files: declared,
             installed: locked.and_then(|entry| entry.installed),
         }
+    }
+
+    /// Every owned file, anchored at its folder.
+    fn paths(&self) -> Vec<std::path::PathBuf> {
+        let locked = self
+            .locked_files
+            .iter()
+            .map(|file| crate::fsx::anchor(&self.locked_folder, file));
+        let declared = self
+            .declared_files
+            .iter()
+            .map(|file| crate::fsx::anchor(&self.folder, file));
+        locked.chain(declared).collect()
     }
 
     /// Deletes every owned file, stopping at the first one that refuses to go.

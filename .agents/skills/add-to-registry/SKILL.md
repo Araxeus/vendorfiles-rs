@@ -31,17 +31,18 @@ gh release list -R owner/repo --limit 10
 A program off GitHub releases has no release to view, so find a GET request that names the latest
 version. Many sites have one, so look before scraping a page. Prefer the first that exists:
 
-| The site answers with | `versionUrl` takes | Example |
+| The site answers with | `latest` takes | Example |
 | --- | --- | --- |
-| Just the version, as plain text | Nothing else | `kubectl`'s `stable.txt`, `helm`'s `helm-latest-version` |
-| JSON with a version field | `versionJsonPointer` to that field | `terraform`'s `current_version` |
-| JSON with a list of versions | `versionJsonPointer` to the list, and the latest stable one wins | `libclang`'s `versions` |
-| JSON with versions inside objects or arrays | `versionJsonPointer` with a `*` segment, like `*/version` | Go's `go.dev/dl/?mode=json` |
-| XML with a version field | `versionSelector`, with `::attr(name)` for an attribute | A VS Code manifest's `Identity::attr(Version)` |
-| A redirect to a file named after the version | `versionRegex` on the redirected URL | `file-pilot`, `curl` |
-| Only an HTML page | `versionSelector` or `versionRegex` | `wiztree`'s download page |
+| Just the version, as plain text | Only the URL | `kubectl`'s `stable.txt`, `helm`'s `helm-latest-version` |
+| JSON with a version field | `json` pointing at that field | `terraform`'s `current_version` |
+| JSON with a list of versions | `json` pointing at the list, and the latest stable one wins | `libclang`'s `versions` |
+| JSON with versions inside objects or arrays | `json` with a `*` segment, like `*/version` | Go's `go.dev/dl/?mode=json` |
+| XML with a version field | `selector`, with `::attr(name)` for an attribute | A VS Code manifest's `Identity::attr(Version)` |
+| A redirect to a file named after the version | `regex` on the redirected URL | `file-pilot`, `curl` |
+| A download URL with parts no template builds, like a year folder or a rebuild number | Named groups in `regex`, or `find` lookups | sqlite, GIMP in the README section "Reading other values from the page" |
+| Only an HTML page | `selector` or `regex` | `wiztree`'s download page |
 
-Fetch the `versionUrl` and check that it gives the version you expect, then request each host's
+Fetch the `latest` URL and check that it gives the version you expect, then request each host's
 asset URL to confirm it exists. The README section "Downloading from other sites" explains each key.
 
 Download archives into a new scratch folder and list them from Git Bash with `unzip -l` or `tar tf`.
@@ -51,7 +52,7 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | What you find | What to do |
 | --- | --- |
 | Only a source tarball | Look for a builds repo with `gh repo list <org>` and point `repository` there, as `tmux` does with `tmux/tmux-builds` |
-| Binaries only on the project's own site | Write a `url` program with `url` and `versionUrl`, as `file-pilot` and `kubectl` do. The header and `docs/add_to_registry.md` explain the keys |
+| Binaries only on the project's own site | Write a `url` program with `url` and `latest`, as `file-pilot` and `kubectl` do. The header and `docs/add_to_registry.md` explain the keys |
 | Several kinds of tag in the release list | Add an anchored `releaseRegex`, as `biome` does, because "latest" can land on a tag with no binaries |
 | A rolling release marked pre-release (`preview`, `nightly`) | Leave it, because "latest" skips pre-releases. A regex takes the newest match of any kind, so anchor it |
 | A rolling release not marked pre-release (neovim's `stable`) | Add an anchored `releaseRegex`, because nothing else excludes it |
@@ -59,7 +60,8 @@ leading `./` in a listing stays out of `member`, because paths compare normalize
 | Asset names that drop or swap the dots | `{version:<joiner>}` rejoins the parts: 7-Zip's `26.06` with `7z{version:}-x64.exe` gives `7z2606-x64.exe` |
 | Asset names that carry a version the tag doesn't | A glob such as `{release}/tool-*-x64-setup.exe`, with `as`. It must match exactly one asset |
 | A tag with no dotted numbers | `{version}` is the tag minus leading `v`s: `v3.7c` gives `3.7c` |
-| Only a Windows installer | Write an `installer` entry, as described below |
+| One archive per variant, like a font each | One entry with `variants`, as `docs/add_to_registry.md` describes |
+| Only a Windows installer | Write an entry with `install: installer`, as described below |
 | A Linux AppImage | A bare file with `as`, since its name carries the version |
 | Both gnu and musl Linux builds | Use gnu, as `fd` and `bat` do. Use musl where gnu is missing |
 
@@ -71,15 +73,15 @@ builds, such as 32-bit, riscv64 or FreeBSD.
 
 ### Installers
 
-`installer: true` runs the one downloaded file silently on Windows instead of keeping it. Prefer a
-portable build when upstream ships one, because an installer changes the machine.
+`install: installer` runs the one downloaded file silently on Windows instead of keeping it.
+Prefer a portable build when upstream ships one, because an installer changes the machine.
 
 - List only programs that do not update themselves, because vendor records the version it installed.
 - The installer runs on Windows hosts only. Other hosts keep their files, so list them when upstream
   ships a portable build there, like a Linux AppImage or tarball. macOS usually ships only a
   `.dmg`, which vendor can't open, so say so in the comment.
 - Each host names exactly one file, the installer itself. One `member` may pick it out of an archive.
-- `true` detects the installer's type. Name the type, or give `{ type, args, scope }`, only when
+- `installer` detects the installer's type. Name the type, or give `{ type, args, scope }`, only when
   detection or the default switches fail. The README section "Installers" lists the types.
 - Note in the comment when a per-user build installs without admin, as `winmerge` does.
 
@@ -98,7 +100,7 @@ command, such as `nvim --headless --clean` or `rg needle`.
 - A tree also needs `bin`, listing its commands relative to the folder `member` takes, like
   `bin/go{exe}`. vendor links them at the top of the vendor folder and keeps the tree in
   `libexec/<name>/`. Expose the commands people type, not every file in `bin/`.
-- When upstream ships a Windows installer for a tree program, set `installer` and give Windows
+- When upstream ships a Windows installer for a tree program, set `install` and give Windows
   hosts the setup. It runs on Windows only, and other hosts keep the tree.
 - Mark an archive of a gigabyte or more with `# ci: skip-archive-check` on its own line just
   above the program's name, because the live test would download it on every run. Check its
@@ -118,25 +120,24 @@ each claim in it.
 
 ### Programs that aren't on GitHub releases
 
-A program that ships from its own site sets `url` instead of `repository`, and `versionUrl` for
+A program that ships from its own site sets `url` instead of `repository`, and `latest` for
 where its latest version comes from. Its assets are URLs, usually `{url}` or `{url}/...`:
 
 ```yaml
   filepilot:
     description: File manager for Windows
     url: https://filepilot.tech/download/v{version}
-    versionUrl: https://filepilot.tech/download/latest
-    versionRegex: 'v(\d+\.\d+\.\d+)'
+    latest: { url: https://filepilot.tech/download/latest, regex: 'v(\d+\.\d+\.\d+)' }
     targets:
       windows-x86_64: { asset: "{url}", as: FPilot.exe }
 ```
 
 Find the version source first. A `/download/latest` link that redirects to a versioned file, a
-page with the version in one element (`versionSelector`), a JSON API (`versionJsonPointer`), or a
+page with the version in one element (`latest.selector`), a JSON API (`latest.json`), or a
 `.git` repository of tags all work.
-Confirm it with `curl -sIL <versionUrl>`. A `url` program needs `version: 3` at the top of
+Confirm it with `curl -sIL <latest url>`. A `url` program needs `version: 3` at the top of
 `registry.yml`, and the parser refuses it otherwise. CI checks it like any entry: it resolves the version
-through `versionUrl`, then requests every host's asset.
+through `latest`, then requests every host's asset.
 
 ### Descriptions
 
@@ -177,7 +178,7 @@ cargo test
 GITHUB_TOKEN=$(gh auth token) cargo test -p vendorfiles_core --lib registry -- --ignored
 ```
 
-Installing an `installer` entry runs it on this machine for real, with a UAC prompt when it needs
+Installing an entry that runs an installer runs it on this machine for real, with a UAC prompt when it needs
 admin. Ask the maintainer before running `add` without `--dry-run`, and remove it afterwards with
 `./target/debug/vendor -c <scratch> uninstall <name>`, which runs its uninstaller.
 

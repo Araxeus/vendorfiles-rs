@@ -938,7 +938,7 @@ fn list_adds_a_type_column_only_when_a_dependency_runs_an_installer() {
         r#"{ "vendorDependencies": {
             "fd": { "version": "v10.0.0", "repository": "https://github.com/sharkdp/fd", "files": ["fd"] },
             "qbittorrent": { "version": "release-5.3.1", "repository": "https://github.com/qbittorrent/qBittorrent",
-                "files": ["{release}/qbittorrent_{version}_x64_setup.exe"], "installer": true }
+                "files": ["{release}/qbittorrent_{version}_x64_setup.exe"], "install": "installer" }
         } }"#,
     );
     let expected = "\u{1b}[36mNAME         VERSION        TYPE       SOURCE\u{1b}[0m
@@ -1543,7 +1543,7 @@ programs:
     aliases: [ut]
     description: "A program served from its own website"
     url: https://x.io/dl/v{version}
-    versionUrl: https://x.io/latest
+    latest: https://x.io/latest
     targets:
       windows-x86_64: { asset: "{url}/urltool.exe", as: urltool.exe }
       windows-aarch64: { asset: "{url}/urltool.exe", as: urltool.exe }
@@ -1570,7 +1570,7 @@ programs:
   setuptool:
     description: "A desktop program that ships a setup"
     repository: https://github.com/example/setuptool
-    installer: true
+    install: installer
     targets:
       windows-x86_64: { asset: "{release}/setuptool-setup.exe" }
 "#,
@@ -1727,7 +1727,7 @@ fn add_writes_a_url_entry_for_a_url_program() {
         stderr(&out)
     );
     assert!(
-        printed.contains(r#""versionUrl": "https://x.io/latest""#),
+        printed.contains(r#""latest": "https://x.io/latest""#),
         "{printed}"
     );
     assert!(!printed.contains("repository"), "{printed}");
@@ -2376,7 +2376,7 @@ fn outdated_leaves_stale_lock_entries_alone() {
 /// that gets past the gate fails at the download and nothing is ever executed.
 const INSTALLER_CONFIG: &str = r#"{"vendorDependencies":{"tool":{
     "url":"http://127.0.0.1:9/setup.exe","version":"1",
-    "files":{"{url}":"setup.exe"},"installer":true
+    "files":{"{url}":"setup.exe"},"install":"installer"
 }}}"#;
 
 const REFUSED: &str = "is not your global config, so vendor will not run it";
@@ -2410,7 +2410,7 @@ fn an_installer_entry_must_name_exactly_one_file() {
     let dir = project(
         r#"{"vendorDependencies":{"tool":{
             "url":"http://127.0.0.1:9","version":"1",
-            "files":{"{url}/a.exe":"a.exe","{url}/b.exe":"b.exe"},"installer":true
+            "files":{"{url}/a.exe":"a.exe","{url}/b.exe":"b.exe"},"install":"installer"
         }}}"#,
     );
     let out = vendor(dir.path(), &["sync"]);

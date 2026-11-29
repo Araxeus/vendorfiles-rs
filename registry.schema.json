@@ -46,24 +46,51 @@
           "type": "string",
           "pattern": "^https?://"
         },
-        "versionUrl": {
-          "description": "Where the latest version of a `url` program comes from. A URL ending in `.git` gives the repository's newest tag. Any other URL is a page, or a redirect to a versioned file. `{url}` expands to the `url` value.",
-          "type": "string",
-          "pattern": "^(https?://|[{]url[}])"
-        },
-        "versionRegex": {
-          "description": "Picks the version out of the `versionUrl` answer: capture group 1, or the whole match. For a `.git` `versionUrl` or a `versionJsonPointer` list, only the versions it matches count.",
-          "type": "string",
-          "minLength": 1
-        },
-        "versionSelector": {
-          "description": "A CSS selector for the element of a `versionUrl` page that holds the version. Its text is the version, or what `versionRegex` searches. End it with `::attr(name)` to read an attribute instead.",
-          "type": "string",
-          "minLength": 1
-        },
-        "versionJsonPointer": {
-          "description": "A JSON pointer, with the leading `/` optional, to the value of a JSON `versionUrl` answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a `*` segment gathers a value from every entry.",
-          "type": "string"
+        "latest": {
+          "description": "Where a url dependency's latest version comes from. A string is the page's URL. The object form adds how to read the version out of the page. Without one, the dependency installs once.",
+          "oneOf": [
+            { "$ref": "#/$defs/latestUrl" },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "url": { "$ref": "#/$defs/latestUrl" },
+                "regex": {
+                  "type": "string",
+                  "description": "Picks the version out of what the page returns: the group named `version`, capture group 1, or the whole match. Other named groups fill placeholders of their names. For a `.git` URL or a `json` list, only the versions it matches count. Use double escaping (\\\\d) in JSON",
+                  "examples": ["v(\\d+\\.\\d+\\.\\d+)", "^v\\d+"]
+                },
+                "selector": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "A CSS selector for the element of an HTML or XML page that holds the version. Its text is the version, or what `regex` searches. End it with `::attr(name)` to read an attribute instead.",
+                  "examples": ["#latest", ".release h2", "Identity::attr(Version)"]
+                },
+                "json": {
+                  "type": "string",
+                  "description": "A JSON pointer, with the leading `/` optional, to the value of a JSON answer that holds the version. A string is read like a page. A list of versions gives the latest stable one, and a `*` segment gathers a value from every entry.",
+                  "examples": ["data/0/version", "versions", "*/version"]
+                },
+                "find": {
+                  "type": "object",
+                  "description": "Other values to read beside the version, by name. Each fills the `{name}` placeholder in the `url` and in file URLs, and the lockfile keeps them. A lookup without a `url` reads the `latest` page. Values named `sha256`, `sha512` or `sha3_256` check the `url` download.",
+                  "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "url": { "$ref": "#/$defs/latestUrl" },
+                      "regex": { "type": "string", "minLength": 1, "description": "Picks the value out of the text: the group named `value`, capture group 1, or the whole match. When it matches more than once, the match with the highest numbers wins." },
+                      "selector": { "type": "string", "minLength": 1 },
+                      "json": { "type": "string" }
+                    },
+                    "not": { "required": ["selector", "json"] }
+                  }
+                }
+              },
+              "not": { "required": ["selector", "json"] }
+            }
+          ]
         },
         "releaseRegex": {
           "description": "Which tags count, for a repository publishing several trains of releases. `bitwarden/sdk` tags `bws-v2.1.0` alongside `rust-v2.1.0`, and only the first carries binaries.",
@@ -80,7 +107,7 @@
           "type": "boolean"
         },
         "asset": {
-          "description": "The asset pattern shared by every target, for projects naming assets by target triple. Placeholders: {release}, {version}, {version:<joiner>}, {tag}, {url}, {target}, {ext}, {exe}. `*` and `?` make it a glob pattern that must match exactly one asset. A `url` program's asset is a URL, usually `{url}` or `{url}/...`.",
+          "description": "The asset pattern shared by every target, for projects naming assets by target triple. Placeholders: {release}, {version}, {version.<count>}, {version:<joiner>}, {tag}, {url}, {target}, {ext}, {exe}. `*` and `?` make it a glob pattern that must match exactly one asset. A `url` program's asset is a URL, usually `{url}` or `{url}/...`.",
           "type": "string",
           "minLength": 1
         },
@@ -97,13 +124,28 @@
           "additionalProperties": { "$ref": "#/$defs/target" },
           "minProperties": 1
         },
-        "installer": { "$ref": "#/$defs/installer" },
+        "install": { "$ref": "#/$defs/install" },
+        "shortcut": { "$ref": "#/$defs/shortcut" },
         "bin": {
           "description": "For a program that needs its whole tree, like go or neovim: the files inside it to expose as commands, relative to the tree, like `bin/go{exe}`. The tree then lands in `libexec/<name>/`, and each command gets a link at the top of the dependency folder. Ignored on a Windows host that runs the installer.",
           "type": "array",
           "items": { "type": "string", "minLength": 1 },
           "minItems": 1,
           "uniqueItems": true
+        },
+        "variants": {
+          "description": "For a program that ships many variants from one release, like one archive per font. `vendor add <name>:<variant>/<flavor>` fills `{variant}` and `{flavor}` in its assets and members, and each variant added joins the same config entry.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["example"],
+          "properties": {
+            "example": { "type": "string", "minLength": 1, "description": "A variant to show in messages." },
+            "flavors": {
+              "type": "object",
+              "description": "What each flavor name fills `{flavor}` with. The empty name is what a bare variant takes.",
+              "additionalProperties": { "type": "string" }
+            }
+          }
         },
         "vendorFolder": {
           "description": "Where the files land, for files that work in one place only, like an agent skill. Must be a folder under the home folder, like `~/.claude/skills/<name>`. Needs `version: 3`.",
@@ -118,10 +160,7 @@
           "not": {
             "anyOf": [
               { "required": ["url"] },
-              { "required": ["versionUrl"] },
-              { "required": ["versionRegex"] },
-              { "required": ["versionSelector"] },
-              { "required": ["versionJsonPointer"] }
+              { "required": ["latest"] }
             ]
           }
         },
@@ -131,7 +170,6 @@
           "not": {
             "anyOf": [
               { "required": ["repository"] },
-              { "required": ["versionSelector", "versionJsonPointer"] },
               { "required": ["path"] },
               { "required": ["releaseRegex"] },
               { "required": ["hashVersionFile"] }
@@ -261,10 +299,11 @@
         }
       ]
     },
-    "installer": {
-      "description": "Run the one downloaded file as an installer instead of keeping it: `true` detects the type from the file, a type names it, and the object adds arguments and a scope. Windows only for now.",
+    "install": {
+      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
       "oneOf": [
-        { "type": "boolean" },
+        { "const": "installer" },
+        { "const": "font" },
         { "$ref": "#/$defs/installerType" },
         {
           "type": "object",
@@ -288,9 +327,24 @@
         }
       ]
     },
+    "latestUrl": {
+      "type": "string",
+      "description": "Where the latest version comes from. A URL ending in `.git` gives the repository's newest tag. Any other URL is a page whose body, selected element, JSON value or regex match is the version. `{url}` expands to the `url` value, for a download that holds its own version.",
+      "pattern": "^(https?://|[{]url[}])",
+      "examples": ["https://filepilot.tech/download/latest", "https://codeberg.org/forgejo/forgejo.git"]
+    },
+    "shortcut": {
+      "description": "Menu shortcuts to the dependency's programs: a Start-menu entry on Windows, and a .desktop entry on Linux. `true` makes one per `bin` command, a path or a list makes one per file, named after it, and an object maps names to files. Paths are inside the dependency folder.",
+      "oneOf": [
+        { "type": "boolean" },
+        { "type": "string", "minLength": 1 },
+        { "type": "array", "items": { "type": "string", "minLength": 1 }, "minItems": 1 },
+        { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } }
+      ]
+    },
     "installerType": {
-      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, or another executable that runs with exactly the given args.",
-      "enum": ["nsis", "inno", "msi", "msix", "exe"]
+      "description": "The installer technology: Nullsoft (NSIS), Inno Setup, Windows Installer, an MSIX package, another executable that runs with exactly the given args, or a Linux .deb or .rpm that the system's package manager installs.",
+      "enum": ["nsis", "inno", "msi", "msix", "exe", "package"]
     },
     "hostKey": {
       "description": "`{os}-{arch}` as `std::env::consts` reports them.",

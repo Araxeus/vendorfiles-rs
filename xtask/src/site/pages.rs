@@ -130,6 +130,12 @@ pub const PAGES: &[PageSpec] = &[
         "Run a program's Windows installer silently, and uninstall it again, instead of keeping the file.",
     ),
     page(
+        "configuration/fonts",
+        Some("Fonts"),
+        Start::Heading("Fonts"),
+        "Install a font for yourself, with no admin rights, and keep it up to date.",
+    ),
+    page(
         "configuration/defaults",
         Some("Defaults"),
         Start::Heading("Default options"),
@@ -227,6 +233,7 @@ pub const SIDEBAR: &[(&str, &[&str])] = &[
             "configuration/aliases",
             "configuration/bin",
             "configuration/installers",
+            "configuration/fonts",
             "configuration/defaults",
         ],
     ),

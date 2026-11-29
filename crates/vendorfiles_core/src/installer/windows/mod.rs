@@ -182,7 +182,7 @@ fn is_installed_release(
         InstallerKind::Msi => id.starts_with('{'),
         InstallerKind::Nsis => !id.ends_with("_is1") && !id.starts_with('{'),
         InstallerKind::Exe => true,
-        InstallerKind::Msix => false,
+        InstallerKind::Msix | InstallerKind::Package => false,
     };
     let scoped = match options.scope {
         Some(Scope::User) => !entry.is_machine_wide(),
@@ -320,7 +320,7 @@ fn installer_launch(path: &Path, kind: InstallerKind, options: &InstallerOptions
             // package would fail. A per-user one is asked for without admin.
             elevate = options.scope != Some(Scope::User);
         }
-        InstallerKind::Exe | InstallerKind::Msix => {}
+        InstallerKind::Exe | InstallerKind::Msix | InstallerKind::Package => {}
     }
     params.extend(options.args.iter().cloned());
     Launch {
@@ -553,7 +553,9 @@ fn uninstaller_launch(name: &str, kind: InstallerKind, entry: &arp::Entry) -> Re
     let silent = match kind {
         InstallerKind::Inno => INNO_UNINSTALL_SILENT,
         InstallerKind::Nsis => "/S",
-        InstallerKind::Msi | InstallerKind::Msix | InstallerKind::Exe => "",
+        InstallerKind::Msi | InstallerKind::Msix | InstallerKind::Exe | InstallerKind::Package => {
+            ""
+        }
     };
     if !silent.is_empty() {
         if !params.is_empty() {

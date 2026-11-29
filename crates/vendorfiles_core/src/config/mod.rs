@@ -11,7 +11,7 @@ use indexmap::IndexMap;
 
 use crate::error::{Result, VendorError};
 use crate::fsx::{anchor, expand_home, join_normalized, normalize, real_path};
-use crate::model::{DefaultOptions, RawDependency, VendorConfig};
+use crate::model::{DefaultOptions, Latest, RawDependency, VendorConfig};
 use crate::template::replace_vendor_folder;
 
 pub use document::ConfigDocument;
@@ -313,16 +313,8 @@ fn read_dependencies(
     }
 }
 
-/// The keys only `url` dependencies take. Each must be a string when set.
-const URL_KEYS: [&str; 5] = [
-    "url",
-    "versionUrl",
-    "versionRegex",
-    "versionSelector",
-    "versionJsonPointer",
-];
-
-/// Refuses a url-only key that holds anything but a string.
+/// Refuses a `url` that holds anything but a string, and a `latest` that is neither a string nor
+/// an object of strings under the keys it takes.
 ///
 /// The rest of the config is read leniently, as the reference reads it, so a wrong type counts as
 /// absent. Dropping one of these keys would silently turn a tracked dependency into one that
@@ -341,13 +333,65 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
         let Some(map) = block.as_object() else {
             continue;
         };
-        if let Some(key) = URL_KEYS.iter().find(|key| {
-            map.get(**key)
-                .is_some_and(|v| !v.is_null() && !v.is_string())
-        }) {
+        let not_string = |value: &serde_json::Value| !value.is_null() && !value.is_string();
+        if map.get("url").is_some_and(not_string) {
             return Err(VendorError::KeyNotString {
-                key: format!("{prefix}.{key}"),
+                key: format!("{prefix}.url"),
             });
+        }
+        match map.get("latest") {
+            None | Some(serde_json::Value::Null | serde_json::Value::String(_)) => {}
+            Some(serde_json::Value::Object(latest)) => {
+                for (key, value) in latest {
+                    if !Latest::KEYS.contains(&key.as_str()) {
+                        return Err(VendorError::UnknownLatestKey {
+                            key: format!("{prefix}.latest.{key}"),
+                        });
+                    }
+                    if key == "find" {
+                        check_find(&format!("{prefix}.latest.find"), value)?;
+                        continue;
+                    }
+                    // YAML reads an unquoted `latest: {url}` as a map whose `url` is null.
+                    if !value.is_string() {
+                        return Err(VendorError::KeyNotString {
+                            key: format!("{prefix}.latest.{key}"),
+                        });
+                    }
+                }
+                if latest.is_empty() {
+                    return Err(VendorError::InvalidLatestKey {
+                        key: format!("{prefix}.latest"),
+                    });
+                }
+            }
+            Some(_) => {
+                return Err(VendorError::InvalidLatestKey {
+                    key: format!("{prefix}.latest"),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a `latest.find` that is not a map of lookups, each a map of strings under the keys a
+/// lookup takes.
+fn check_find(prefix: &str, find: &serde_json::Value) -> Result<()> {
+    let invalid = |key: String| VendorError::InvalidLookupKey { key };
+    let lookups = find.as_object().ok_or_else(|| invalid(prefix.to_owned()))?;
+    for (name, lookup) in lookups {
+        let at = format!("{prefix}.{name}");
+        let fields = lookup.as_object().ok_or_else(|| invalid(at.clone()))?;
+        for (key, value) in fields {
+            if !Latest::LOOKUP_KEYS.contains(&key.as_str()) {
+                return Err(invalid(format!("{at}.{key}")));
+            }
+            if !value.is_string() {
+                return Err(VendorError::KeyNotString {
+                    key: format!("{at}.{key}"),
+                });
+            }
         }
     }
     Ok(())
@@ -385,6 +429,9 @@ pub fn dependency_folder(
     vendor_folder: Option<&str>,
     name: &str,
 ) -> PathBuf {
+    if vendor_folder == Some(crate::fonts::FONT_FOLDER) {
+        return join_normalized(&crate::fonts::user_folder(), &[name]);
+    }
     let base = config_path.parent().unwrap_or_else(|| Path::new("."));
     vendor_folder.map_or_else(
         || join_normalized(&anchor(base, &config.vendor_folder), &[name]),
@@ -420,8 +467,8 @@ mod tests {
             serde_json::json!({ "url": "https://x.io", "files": [{ "{url}": "a" }] }),
             serde_json::json!({ "repository": "https://github.com/a/b", "files": ["a"] }),
             serde_json::json!({
-                "url": "https://x.io/v{tag}", "versionUrl": "https://x.io/changes",
-                "versionRegex": "v(\\d+)", "versionSelector": "#latest",
+                "url": "https://x.io/v{tag}",
+                "latest": { "url": "https://x.io/changes", "regex": "v(\\d+)", "selector": "#latest" },
                 "hashVersionFile": false, "files": [{ "{url}": "a" }],
             }),
         ] {
@@ -436,7 +483,7 @@ mod tests {
                 "url": "https://x.io", "hashVersionFile": true, "files": [{ "{url}": "a" }],
             }),
             serde_json::json!({
-                "repository": "https://github.com/a/b", "versionSelector": "h2", "files": ["a"],
+                "repository": "https://github.com/a/b", "latest": { "selector": "h2" }, "files": ["a"],
             }),
         ] {
             assert!(!validator.is_valid(&config(invalid.clone())), "{invalid}");
@@ -475,26 +522,66 @@ mod tests {
                 .err()
         };
         assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":{"x":1}}}}"#).as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.url' must be a string. In YAML, quote a value that starts with '{'"
+            )
+        );
+        assert_eq!(
             message(
-                r#"{"vendorDependencies":{"a":{"url":"https://x.io","versionUrl":{"url":null}}}}"#
+                r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":{"x":1}}}}}"#
             )
             .as_deref(),
             Some(
-                "config key 'vendorDependencies.a.versionUrl' must be a string. In YAML, quote a value that starts with '{'"
+                "config key 'vendorDependencies.a.latest.url' must be a string. In YAML, quote a value that starts with '{'"
             )
         );
         assert_eq!(
-            message(r#"{"default":{"versionRegex":["v1"]}}"#).as_deref(),
+            message(r#"{"default":{"latest":["v1"]}}"#).as_deref(),
             Some(
-                "config key 'default.versionRegex' must be a string. In YAML, quote a value that starts with '{'"
+                "config key 'default.latest' must be a URL or { url, regex, selector, json, find }"
             )
         );
         assert_eq!(
-            message(
-                r#"{"vendorDependencies":{"a":{"url":"https://x.io","versionUrl":null,"locked":1}}}"#
-            ),
-            None
+            message(r#"{"default":{"latest":{"versionRegex":"v1"}}}"#).as_deref(),
+            Some(
+                "config key 'default.latest.versionRegex' is unknown. 'latest' takes { url, regex, selector, json, find }"
+            )
         );
+        // YAML's unquoted `latest: {url}` is a map holding a null.
+        assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":null}}}}"#)
+                .as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.latest.url' must be a string. In YAML, quote a value that starts with '{'"
+            )
+        );
+        assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{}}}}"#)
+                .as_deref(),
+            Some(
+                "config key 'vendorDependencies.a.latest' must be a URL or { url, regex, selector, json, find }"
+            )
+        );
+        assert_eq!(
+            message(r#"{"default":{"latest":{"find":{"f":{"jsonPointer":"/x"}}}}}"#).as_deref(),
+            Some(
+                "config key 'default.latest.find.f.jsonPointer' must be a map of lookups, each { url, regex, selector, json }"
+            )
+        );
+        assert_eq!(
+            message(r#"{"default":{"latest":{"find":{"f":{"json":null}}}}}"#).as_deref(),
+            Some(
+                "config key 'default.latest.find.f.json' must be a string. In YAML, quote a value that starts with '{'"
+            )
+        );
+        for fine in [
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":null,"locked":1}}}"#,
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":"https://x.io/v"}}}"#,
+            r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":{"url":"https://x.io/v","json":"/v"}}}}"#,
+        ] {
+            assert_eq!(message(fine), None, "{fine}");
+        }
     }
 
     #[test]

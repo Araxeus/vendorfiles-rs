@@ -12,7 +12,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor};
 use crate::model::{FileEntry, FileTarget, Placed};
 use crate::selection::{Matched, Member, Selections, is_selection};
-use crate::template::{basename, replace_version};
+use crate::template::replace_version;
 
 /// The `files` map of a single locked dependency: config input → what landed on disk.
 ///
@@ -57,6 +57,19 @@ pub struct VendorLock {
     /// that install may have written, so the next one can clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// The values `latest` found with this version. A `url` dependency's URLs use them.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub values: IndexMap<String, String>,
+    /// The menu shortcuts written, by file name in the user's menu folder.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shortcuts: Vec<String>,
+    /// Relative targets of the menu shortcuts, in the same order as their filenames.
+    #[serde(
+        default,
+        rename = "shortcutTargets",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub shortcut_targets: Vec<String>,
 }
 
 /// The `savePath` to record for `folder`, given the folder holding the lockfile.
@@ -128,24 +141,11 @@ fn replace_version_in_target(target: &FileTarget, version: &str) -> FileTarget {
 /// See [`expanded_lock`].
 #[must_use]
 pub fn config_files_to_lock_files(files: &[FileEntry], version: &str) -> LockFiles {
-    let mut out = LockFiles::new();
-    for entry in files {
-        match entry {
-            FileEntry::Simple(input) if is_selection(input) => {}
-            FileEntry::Simple(input) => {
-                out.insert(
-                    input.clone(),
-                    FileTarget::Rename(replace_version(&basename(input), version)),
-                );
-            }
-            FileEntry::Mapped(map) => {
-                for (input, target) in map.iter().filter(|(input, _)| !is_selection(input)) {
-                    out.insert(input.clone(), replace_version_in_target(target, version));
-                }
-            }
-        }
-    }
-    out
+    crate::model::flatten_files(files)
+        .into_iter()
+        .filter(|spec| !is_selection(&spec.input))
+        .map(|spec| (spec.input, replace_version_in_target(&spec.output, version)))
+        .collect()
 }
 
 /// A dependency's lock `files`, given what each selection matched.
@@ -544,6 +544,9 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
+            shortcut_targets: Vec::new(),
         };
 
         let error = write_lockfile("a", entry, &path).await.unwrap_err();
@@ -569,6 +572,9 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
+            shortcut_targets: Vec::new(),
         };
 
         mark_pending("a", &path, LockFiles::new()).await.unwrap();
@@ -596,6 +602,9 @@ mod tests {
                 installed: None,
                 save_path: None,
                 pending: false,
+                values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
+                shortcut_targets: Vec::new(),
             },
         );
         std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
@@ -624,6 +633,9 @@ mod tests {
             installed: None,
             save_path: None,
             pending: false,
+            values: indexmap::IndexMap::new(),
+            shortcuts: Vec::new(),
+            shortcut_targets: Vec::new(),
         };
         let mut folder_lock = Lockfile::new();
         folder_lock.insert("a".to_owned(), entry("1"));
@@ -665,6 +677,9 @@ mod tests {
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
+                values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
+                shortcut_targets: Vec::new(),
             },
         );
         std::fs::write(&shared, to_json(&lockfile).unwrap()).unwrap();
@@ -718,6 +733,9 @@ mod tests {
                 installed: None,
                 save_path: Some(".".to_owned()),
                 pending: false,
+                values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
+                shortcut_targets: Vec::new(),
             },
         );
         std::fs::write(folder.join("vendor-lock.json"), to_json(&earlier).unwrap()).unwrap();
@@ -844,6 +862,9 @@ mod tests {
                 installed: None,
                 save_path: None,
                 pending: false,
+                values: indexmap::IndexMap::new(),
+                shortcuts: Vec::new(),
+                shortcut_targets: Vec::new(),
             },
         );
         assert_eq!(

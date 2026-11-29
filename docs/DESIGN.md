@@ -36,10 +36,11 @@ vendorfiles-rs/
 │   │       │   └── yaml_emit.rs # block-style YAML matching the `yaml` npm package
 │   │       ├── lockfile.rs   # vendor-lock.json read/write, config→lock file mapping
 │   │       ├── fsx.rs        # delete-file-and-empty-parents, stream-to-file
-│   │       ├── archive.rs    # magic-byte sniffing + zip/tar/tar.gz/gz/crx extraction,
+│   │       ├── archive.rs    # magic-byte sniffing + zip/tar/7z/rar/crx and compressed streams,
 │   │       │                 # selective by member with a full-extraction fallback
+│   │       ├── archive/      # deb.rs, rpm.rs: the files a package installs
 │   │       ├── remote_zip.rs # HTTP-range reader: named members out of a remote ZIP
-│   │       ├── installer/    # `installer` dependencies: type detection, running, tracking
+│   │       ├── installer/    # installer dependencies: type detection, running, tracking
 │   │       │   ├── detect.rs # NSIS / Inno / MSI / MSIX by their bytes
 │   │       │   └── windows/  # silent switches, Apps & Features snapshots, the uninstallers
 │   │       │       └── shell.rs # ShellExecuteExW and process listing, the crate's only `unsafe`
@@ -646,8 +647,8 @@ code and the complete resulting file tree (including binary payloads). Covered:
    the entry's own repository and installs that one instead. A locked entry is refused, as
    `update` refuses it. The lockfile is written only alongside a config that describes the same
    install.
-25. **Installers.** A dependency with `installer` downloads its one file into a temporary folder,
-   runs it silently in `commit`, and deletes it. Running in `commit` is deliberate: commits are
+25. **Installers.** A dependency with `install: installer` downloads its one file into a temporary
+   folder, runs it silently in `commit`, and deletes it. Running in `commit` is deliberate: commits are
    already ordered and sequential, so installers run one at a time while later downloads carry
    on, and two never fight over the Windows Installer lock or raise UAC prompts at once. The lock
    entry keeps `files` empty and records an `installed` block instead. It holds the type and the
@@ -659,7 +660,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    An installer cannot replace a running program's files and often exits 0 regardless, leaving
    the old program under an updated Apps & Features entry. So before it runs, vendor looks for
    processes started from the existing install's folder. It refuses while one runs, unless
-   `vendorConfig.relaunchPrograms` or the entry's `installer.relaunch` says to relaunch. Then it
+   `vendorConfig.relaunchPrograms` or the entry's `install.relaunch` says to relaunch. Then it
    closes them through the Restart Manager and starts them again afterwards, even when the
    install fails. After it runs, a program whose file version is unchanged and is not the release
    fails the install. That file version only counts when it agreed with the entry's

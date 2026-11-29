@@ -34,6 +34,18 @@ pub struct Document {
     pub programs: IndexMap<String, Program>,
 }
 
+/// The variants a program ships: any name its release holds, each in the flavors listed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Variants {
+    /// A variant to show in messages, like `JetBrainsMono`.
+    pub example: String,
+    /// What each flavor name fills `{flavor}` with. The empty name is the one a bare variant
+    /// takes. Without any, `{flavor}` is empty.
+    #[serde(default)]
+    pub flavors: IndexMap<String, String>,
+}
+
 /// One installable program.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,18 +62,14 @@ pub struct Program {
     /// Where a program that is not on GitHub downloads from. Its assets reference it as `{url}`.
     #[serde(default)]
     pub url: Option<String>,
-    /// Where the latest version of a `url` program comes from: a page, or a `.git` repository.
-    #[serde(rename = "versionUrl", default)]
-    pub version_url: Option<String>,
-    /// Picks the version out of the `versionUrl` answer.
-    #[serde(rename = "versionRegex", default)]
-    pub version_regex: Option<String>,
-    /// Picks one element of an HTML `versionUrl` page, whose text holds the version.
-    #[serde(rename = "versionSelector", default)]
-    pub version_selector: Option<String>,
-    /// Points at the value of a JSON `versionUrl` answer that holds the version, or a list of them.
-    #[serde(rename = "versionJsonPointer", default)]
-    pub version_json_pointer: Option<String>,
+    /// For a program that ships many variants from one release, like one archive per font.
+    /// `vendor add name:variant/flavor` fills `{variant}` and `{flavor}` in its files.
+    #[serde(default)]
+    pub variants: Option<Variants>,
+    /// Where the latest version of a `url` program comes from: a page or a `.git` repository,
+    /// and how to read the version out of a page.
+    #[serde(default)]
+    pub latest: Option<crate::model::Latest>,
     /// Which tags count, for repositories that publish more than one train of releases.
     ///
     /// `bitwarden/sdk` tags `bws-v2.1.0` alongside `rust-v2.1.0` and `python-v2.1.0`, so without
@@ -95,7 +103,10 @@ pub struct Program {
     pub targets: IndexMap<String, Target>,
     /// Run the one downloaded file as an installer rather than keep it, on Windows hosts.
     #[serde(default)]
-    pub installer: Option<crate::installer::InstallerKey>,
+    pub install: Option<crate::installer::InstallKey>,
+    /// Menu shortcuts to the program, as the config's `shortcut` takes them.
+    #[serde(default)]
+    pub shortcut: Option<serde_json::Value>,
     /// For a program that needs its whole tree: the files inside it to expose as commands. The
     /// tree then lands in `libexec/<name>/` instead of the top of the dependency folder.
     #[serde(default)]
@@ -122,9 +133,9 @@ impl Program {
     /// Whether adding it runs an installer rather than keeping files.
     #[must_use]
     pub fn is_installer(&self) -> bool {
-        self.installer
+        self.install
             .as_ref()
-            .and_then(crate::installer::InstallerKey::options)
+            .and_then(crate::installer::InstallKey::options)
             .is_some()
     }
 
@@ -153,7 +164,17 @@ impl Program {
             .flatten();
         if self.url.is_some() {
             Some("downloads from a url")
-        } else if self.installer.is_some() {
+        } else if self.variants.is_some() {
+            Some("installs variants")
+        } else if self.shortcut.is_some() {
+            Some("makes shortcuts")
+        } else if self
+            .install
+            .as_ref()
+            .is_some_and(crate::installer::InstallKey::is_font)
+        {
+            Some("installs fonts")
+        } else if self.install.is_some() {
             Some("runs an installer")
         } else if !self.bin.is_empty() || explicit.clone().any(|one| one.bin.is_some()) {
             Some("links commands with bin")
@@ -585,8 +606,8 @@ nope: 1
             serde_json::json!({ "url": "https://x.io", "targets": targets }),
             serde_json::json!({ "repository": "https://github.com/a/b", "targets": targets }),
             serde_json::json!({
-                "url": "https://x.io", "versionUrl": "https://x.io/changes",
-                "versionSelector": "h2", "targets": targets,
+                "url": "https://x.io",
+                "latest": { "url": "https://x.io/changes", "selector": "h2" }, "targets": targets,
             }),
         ] {
             let document = doc(valid);
@@ -603,7 +624,7 @@ nope: 1
             }),
             serde_json::json!({ "url": "https://x.io", "releaseRegex": "^v", "targets": targets }),
             serde_json::json!({
-                "repository": "https://github.com/a/b", "versionUrl": "https://x.io",
+                "repository": "https://github.com/a/b", "latest": "https://x.io",
                 "targets": targets,
             }),
         ] {

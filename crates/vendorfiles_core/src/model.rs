@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::error::{Result, VendorError};
-use crate::installer::{InstallerKey, InstallerOptions};
+use crate::installer::{InstallKey, InstallerOptions};
 use crate::lockfile::{config_files_to_lock_files, flat_files};
 use crate::selection::{Selections, asset_matcher, is_asset_pattern, is_selection};
 use crate::template::{
@@ -21,7 +21,7 @@ use crate::template::{
     owner_and_name_from_repo_url, replace_version, strip_release_prefix, uses_version,
 };
 use crate::url_source::page::VersionSelector;
-use crate::url_source::{UrlSource, is_git_url};
+use crate::url_source::{Lookup, UrlSource, is_git_url};
 
 /// `owner`/`name` pair extracted from a GitHub repository URL.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -75,6 +75,40 @@ pub enum FileTarget {
     /// Lockfile only: each declared member of an archive, mapped to the members it matched and
     /// where each landed. Written for an archive whose members include a folder or pattern.
     Selected(IndexMap<String, Placed>),
+}
+
+/// `files` with `fill` applied to every path and name in them.
+#[must_use]
+pub fn map_file_strings(files: &[FileEntry], fill: &dyn Fn(&str) -> String) -> Vec<FileEntry> {
+    let map = |map: &IndexMap<String, String>| -> IndexMap<String, String> {
+        map.iter()
+            .map(|(from, to)| (fill(from), fill(to)))
+            .collect()
+    };
+    files
+        .iter()
+        .map(|entry| match entry {
+            FileEntry::Simple(path) => FileEntry::Simple(fill(path)),
+            FileEntry::Mapped(pairs) => FileEntry::Mapped(
+                pairs
+                    .iter()
+                    .map(|(input, target)| {
+                        let target = match target {
+                            FileTarget::Rename(output) => FileTarget::Rename(fill(output)),
+                            FileTarget::ExtractList(list) => {
+                                FileTarget::ExtractList(list.iter().map(|m| fill(m)).collect())
+                            }
+                            FileTarget::ExtractMap(pairs) => FileTarget::ExtractMap(map(pairs)),
+                            FileTarget::Selected(selected) => {
+                                FileTarget::Selected(selected.clone())
+                            }
+                        };
+                        (fill(input), target)
+                    })
+                    .collect(),
+            ),
+        })
+        .collect()
 }
 
 /// The members one declared archive member matched, each mapped to where it landed.
@@ -250,7 +284,8 @@ pub struct FileSpec {
     pub output: FileTarget,
 }
 
-/// Flattens a `files` array into ordered input→output pairs.
+/// Flattens a `files` array into ordered input→output pairs. Archive member maps for
+/// the same input are joined so several registry flavors can share a download.
 #[must_use]
 pub fn flatten_files(files: &[FileEntry]) -> Vec<FileSpec> {
     let mut out = Vec::with_capacity(files.len());
@@ -266,6 +301,24 @@ pub fn flatten_files(files: &[FileEntry]) -> Vec<FileSpec> {
             })),
         }
     }
+    let mut archives = IndexMap::<String, IndexMap<String, String>>::new();
+    for spec in &mut out {
+        if let FileTarget::ExtractMap(members) = &mut spec.output {
+            archives
+                .entry(spec.input.clone())
+                .or_default()
+                .extend(std::mem::take(members));
+        }
+    }
+    out.retain_mut(|spec| {
+        if let FileTarget::ExtractMap(members) = &mut spec.output {
+            let Some(combined) = archives.shift_remove(&spec.input) else {
+                return false;
+            };
+            *members = combined;
+        }
+        true
+    });
     out
 }
 
@@ -394,6 +447,250 @@ where
     })
 }
 
+/// Where a `url` dependency's latest version comes from, written as `latest`.
+///
+/// A string is the page's URL. The object form adds how to read the version out of the page:
+/// `regex` picks it out of text, `selector` picks the element that holds it, and `json` points at
+/// a JSON value. `find` reads other values beside the version, by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Latest {
+    pub url: Option<String>,
+    pub regex: Option<String>,
+    pub selector: Option<String>,
+    pub json: Option<String>,
+    pub find: IndexMap<String, Lookup>,
+}
+
+/// The fields `latest` takes in its object form.
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LatestFields {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    json: Option<String>,
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    find: IndexMap<String, Lookup>,
+}
+
+/// Placeholders vendor fills itself, which a found value may not take the name of.
+const RESERVED_VALUE_NAMES: [&str; 9] = [
+    "version",
+    "value",
+    "tag",
+    "url",
+    "release",
+    "vendorFolder",
+    "target",
+    "ext",
+    "exe",
+];
+
+impl Latest {
+    /// The keys the object form takes.
+    pub const KEYS: [&'static str; 5] = ["url", "regex", "selector", "json", "find"];
+
+    /// The keys a `find` lookup takes.
+    pub const LOOKUP_KEYS: [&'static str; 4] = ["url", "regex", "selector", "json"];
+
+    /// The `latest` a resolved source was read from, or `None` when it has none.
+    #[must_use]
+    pub fn of(source: &UrlSource) -> Option<Self> {
+        let latest = Self {
+            url: source.version_url.clone(),
+            regex: source.version_regex.clone(),
+            selector: source.version_selector.clone(),
+            json: source.version_json_pointer.clone(),
+            find: source.find.clone(),
+        };
+        (latest != Self::default()).then_some(latest)
+    }
+
+    /// Fills each unset key from `defaults`.
+    ///
+    /// `selector` and `json` are one choice, so a default fills them only when neither is set.
+    /// `find` gains each default lookup it doesn't name.
+    fn fill_from(&mut self, defaults: &Self) {
+        if self.url.is_none() {
+            self.url.clone_from(&defaults.url);
+        }
+        if self.regex.is_none() {
+            self.regex.clone_from(&defaults.regex);
+        }
+        if self.selector.is_none() && self.json.is_none() {
+            self.selector.clone_from(&defaults.selector);
+            self.json.clone_from(&defaults.json);
+        }
+        for (key, lookup) in &defaults.find {
+            self.find
+                .entry(key.clone())
+                .or_insert_with(|| lookup.clone());
+        }
+    }
+
+    /// Clears each key whose value `defaults` already supplies.
+    fn strip(&mut self, defaults: &Self) {
+        if self.url == defaults.url {
+            self.url = None;
+        }
+        if self.regex == defaults.regex {
+            self.regex = None;
+        }
+        if self.selector == defaults.selector && self.json == defaults.json {
+            self.selector = None;
+            self.json = None;
+        }
+        self.find
+            .retain(|key, lookup| defaults.find.get(key) != Some(lookup));
+    }
+
+    /// The source a `url` dependency downloads from, with this as where its version comes from.
+    #[must_use]
+    pub fn source(&self, url: String) -> UrlSource {
+        UrlSource {
+            url,
+            version_url: self.url.clone(),
+            version_regex: self.regex.clone().filter(|r| !r.is_empty()),
+            version_selector: self.selector.clone(),
+            version_json_pointer: self.json.clone(),
+            find: self.find.clone(),
+            ..UrlSource::default()
+        }
+    }
+}
+
+impl Serialize for Latest {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self {
+                url: Some(url),
+                regex: None,
+                selector: None,
+                json: None,
+                find,
+            } if find.is_empty() => url.serialize(serializer),
+            Self {
+                url,
+                regex,
+                selector,
+                json,
+                find,
+            } => LatestFields {
+                url: url.clone(),
+                regex: regex.clone(),
+                selector: selector.clone(),
+                json: json.clone(),
+                find: find.clone(),
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Latest {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Form {
+            Url(String),
+            Fields(LatestFields),
+        }
+
+        Ok(match Form::deserialize(deserializer)? {
+            Form::Url(url) => Self {
+                url: Some(url),
+                ..Self::default()
+            },
+            Form::Fields(fields) => Self {
+                url: fields.url,
+                regex: fields.regex,
+                selector: fields.selector,
+                json: fields.json,
+                find: fields.find,
+            },
+        })
+    }
+}
+
+/// Checks the `find` lookups of a `url` dependency's `latest`.
+#[expect(
+    clippy::literal_string_with_formatting_args,
+    reason = "`{url}` is a config placeholder"
+)]
+fn validate_find(name: &str, latest: &Latest, version_url: Option<&str>) -> Result<()> {
+    // A named group fills a placeholder too, so it may not take one vendor fills.
+    if let Some(group) = latest
+        .regex
+        .as_deref()
+        .and_then(|regex| fancy_regex::Regex::new(regex).ok())
+        .and_then(|regex| {
+            regex
+                .capture_names()
+                .flatten()
+                .find(|group| {
+                    !matches!(*group, "version" | "value") && RESERVED_VALUE_NAMES.contains(group)
+                })
+                .map(str::to_owned)
+        })
+    {
+        return Err(VendorError::InvalidVersionRegexGroup {
+            name: name.to_owned(),
+            group,
+        });
+    }
+    for (key, lookup) in &latest.find {
+        let refuse = |reason: &str| {
+            Err(VendorError::InvalidFindKey {
+                name: name.to_owned(),
+                key: key.clone(),
+                reason: reason.to_owned(),
+            })
+        };
+        let identifier = key.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !identifier {
+            return refuse("is not a placeholder name. Use letters, digits and _");
+        }
+        if RESERVED_VALUE_NAMES.contains(&key.as_str()) {
+            return refuse("is a placeholder vendor fills itself");
+        }
+        if let Some(url) = &lookup.url
+            && !is_http_url(url)
+            && !url.starts_with("{url}")
+        {
+            return refuse("has a url that is not http(s) and does not start with {url}");
+        }
+        if lookup.url.is_none() && version_url.is_none_or(is_git_url) {
+            return refuse("needs a url, because 'latest' reads no page it could search");
+        }
+        if lookup
+            .regex
+            .as_deref()
+            .is_some_and(|regex| fancy_regex::Regex::new(regex).is_err())
+        {
+            return refuse("has a regex that is not valid");
+        }
+        if lookup
+            .selector
+            .as_deref()
+            .is_some_and(|selector| VersionSelector::parse(selector).is_none())
+        {
+            return refuse("has a selector that is not valid");
+        }
+        if lookup.selector.is_some() && lookup.json.is_some() {
+            return refuse("sets both selector and json; keep one");
+        }
+    }
+    Ok(())
+}
+
 /// Options shared by every dependency via the `default` / `defaultVendorOptions` block.
 ///
 /// The reference merges *whatever keys are present*, so every dependency key is mirrored here.
@@ -403,18 +700,8 @@ pub struct DefaultOptions {
     pub repository: Option<String>,
     #[serde(default, deserialize_with = "de_lenient")]
     pub url: Option<String>,
-    #[serde(rename = "versionUrl", default, deserialize_with = "de_lenient")]
-    pub version_url: Option<String>,
-    #[serde(rename = "versionRegex", default, deserialize_with = "de_lenient")]
-    pub version_regex: Option<String>,
-    #[serde(rename = "versionSelector", default, deserialize_with = "de_lenient")]
-    pub version_selector: Option<String>,
-    #[serde(
-        rename = "versionJsonPointer",
-        default,
-        deserialize_with = "de_lenient"
-    )]
-    pub version_json_pointer: Option<String>,
+    #[serde(default, deserialize_with = "de_lenient")]
+    pub latest: Option<Latest>,
     #[serde(default, deserialize_with = "de_files")]
     pub files: Option<Vec<FileEntry>>,
     #[serde(default, deserialize_with = "de_lenient")]
@@ -459,34 +746,13 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub url: Option<String>,
+    /// Where a `url` dependency's latest version comes from.
     #[serde(
-        rename = "versionUrl",
         default,
         deserialize_with = "de_lenient",
         skip_serializing_if = "Option::is_none"
     )]
-    pub version_url: Option<String>,
-    #[serde(
-        rename = "versionRegex",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_regex: Option<String>,
-    #[serde(
-        rename = "versionSelector",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_selector: Option<String>,
-    #[serde(
-        rename = "versionJsonPointer",
-        default,
-        deserialize_with = "de_lenient",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub version_json_pointer: Option<String>,
+    pub latest: Option<Latest>,
     #[serde(
         default,
         deserialize_with = "de_files",
@@ -534,10 +800,11 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub locked: Option<bool>,
-    /// Runs the one downloaded file as an installer instead of keeping it. Kept as written and
-    /// checked by [`RawDependency::installer`], so a mistyped key fails rather than vanishing.
+    /// Where the downloaded files go instead of the vendor folder. `installer` runs the download
+    /// as an installer. Kept as written and checked by [`RawDependency::installer`], so a mistyped
+    /// key fails rather than vanishing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub installer: Option<serde_json::Value>,
+    pub install: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
     #[serde(
         default,
@@ -545,6 +812,10 @@ pub struct RawDependency {
         skip_serializing_if = "Option::is_none"
     )]
     pub alias: Option<Aliases>,
+    /// Menu shortcuts to the dependency's programs. Kept as written and checked by
+    /// [`RawDependency::shortcuts`], so a mistyped value fails rather than vanishing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcut: Option<serde_json::Value>,
 }
 
 /// One string or a list of them, as a list.
@@ -587,20 +858,61 @@ impl<'de> Deserialize<'de> for Aliases {
 }
 
 impl RawDependency {
-    /// What the `installer` key asks for, or `None` when it is absent or `false`.
+    /// The installer the `install` key runs, or `None` when it runs none.
     ///
     /// # Errors
     ///
     /// Returns [`VendorError::InvalidInstallerKey`] when the key holds anything else.
     pub fn installer(&self, name: &str) -> Result<Option<InstallerOptions>> {
-        let Some(value) = &self.installer else {
+        let Some(value) = &self.install else {
             return Ok(None);
         };
-        serde_json::from_value::<InstallerKey>(value.clone())
+        serde_json::from_value::<InstallKey>(value.clone())
             .map(|key| key.options())
             .map_err(|_| VendorError::InvalidInstallerKey {
                 name: name.to_owned(),
             })
+    }
+
+    /// The menu shortcuts `shortcut` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`VendorError::InvalidShortcutKey`] for a value of another shape.
+    pub fn shortcuts(&self, name: &str) -> Result<Vec<crate::shortcuts::Shortcut>> {
+        self.shortcut.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |value| crate::shortcuts::parse(name, value, self.bin.as_deref().unwrap_or_default()),
+        )
+    }
+
+    /// Whether `install: font` installs the files as fonts.
+    #[must_use]
+    pub fn installs_fonts(&self) -> bool {
+        self.install
+            .as_ref()
+            .and_then(|value| serde_json::from_value::<InstallKey>(value.clone()).ok())
+            .is_some_and(|key| key.is_font())
+    }
+
+    /// The `vendorFolder` that places this dependency: its own, else the user font folder for
+    /// fonts.
+    #[must_use]
+    pub fn folder_key(&self) -> Option<&str> {
+        self.vendor_folder
+            .as_deref()
+            .or_else(|| self.installs_fonts().then_some(crate::fonts::FONT_FOLDER))
+    }
+
+    /// Checks that fonts land where the system looks for them. Windows loads a font from any
+    /// folder, while Linux and macOS read only the user font folder.
+    fn validate_fonts(&self, name: &str) -> Result<()> {
+        if self.installs_fonts() && self.vendor_folder.is_some() && !cfg!(windows) {
+            return Err(VendorError::FontFolderMoved {
+                name: name.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     /// Checks that `bin` names files to link without replacing any the dependency writes.
@@ -608,6 +920,13 @@ impl RawDependency {
         let Some(bin) = self.bin.as_deref().filter(|bin| !bin.is_empty()) else {
             return Ok(());
         };
+        if self.installs_fonts() {
+            return Err(VendorError::InvalidBin {
+                name: name.to_owned(),
+                entry: bin[0].clone(),
+                reason: "has nothing to link, because fonts are not commands".to_owned(),
+            });
+        }
         if self.installer(name)?.is_some() {
             return Err(VendorError::InvalidBin {
                 name: name.to_owned(),
@@ -624,8 +943,15 @@ impl RawDependency {
 
     /// Checks that an installer entry downloads exactly one file, the one that runs.
     fn validate_installer(&self, name: &str, files: &[FileEntry]) -> Result<()> {
-        if self.installer(name)?.is_none() {
+        let Some(options) = self.installer(name)? else {
             return Ok(());
+        };
+        if options.kind == Some(crate::installer::InstallerKind::Package)
+            && (!options.args.is_empty() || options.scope.is_some() || options.relaunch.is_some())
+        {
+            return Err(VendorError::PackageOptions {
+                name: name.to_owned(),
+            });
         }
         let files = config_files_to_lock_files(files, "");
         let count = flat_files(&files).len();
@@ -657,15 +983,18 @@ impl RawDependency {
         if self.url.is_none() {
             fill!(repository, hash_version_file, release_regex);
         }
-        if self.repository.is_none() {
-            fill!(
-                version_url,
-                version_regex,
-                version_selector,
-                version_json_pointer
-            );
+        if self.repository.is_none()
+            && let Some(default) = &defaults.latest
+        {
+            self.latest
+                .get_or_insert_with(Latest::default)
+                .fill_from(default);
         }
-        fill!(files, version, vendor_folder, locked, name);
+        // Fonts go to the user font folder unless the dependency itself names another.
+        if !self.installs_fonts() {
+            fill!(vendor_folder);
+        }
+        fill!(files, version, locked, name);
         self.files = self.files.take().map(|files| self.url_files(files));
     }
 
@@ -702,21 +1031,25 @@ impl RawDependency {
                 }
             )+};
         }
+        if let (Some(latest), Some(default)) = (&mut self.latest, &defaults.latest) {
+            latest.strip(default);
+            if *latest == Latest::default() {
+                self.latest = None;
+            }
+        }
         clear_if_default!(
             repository,
             url,
-            version_url,
-            version_regex,
-            version_selector,
-            version_json_pointer,
             files,
             version,
             hash_version_file,
-            vendor_folder,
             release_regex,
             locked,
             name,
         );
+        if !self.installs_fonts() {
+            clear_if_default!(vendor_folder);
+        }
     }
 
     /// Validates the fields needed to sync a dependency.
@@ -726,6 +1059,12 @@ impl RawDependency {
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
         self.validate_bin(name)?;
+        if !self.shortcuts(name)?.is_empty() && self.installer(name)?.is_some() {
+            return Err(VendorError::ShortcutWithInstaller {
+                name: name.to_owned(),
+            });
+        }
+        self.validate_fonts(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
                 return Err(VendorError::RepositoryAndUrl {
@@ -783,16 +1122,10 @@ impl RawDependency {
                 name: name.to_owned(),
             });
         }
-        let url_only = [
-            ("versionUrl", &self.version_url),
-            ("versionRegex", &self.version_regex),
-            ("versionSelector", &self.version_selector),
-            ("versionJsonPointer", &self.version_json_pointer),
-        ];
-        if let Some((key, _)) = url_only.iter().find(|(_, value)| value.is_some()) {
+        if self.latest.is_some() {
             return Err(VendorError::KeyNeedsOtherMode {
                 name: name.to_owned(),
-                key,
+                key: "latest",
                 needs: "url",
             });
         }
@@ -821,35 +1154,36 @@ impl RawDependency {
                 });
             }
         }
+        let latest = self.latest.clone().unwrap_or_default();
         // `{url}` is expanded first, so the version can come from the downloaded file itself.
-        let version_url = self.version_url.as_deref().map(|v| expand_url(v, url));
+        let version_url = latest.url.as_deref().map(|v| expand_url(v, url));
         if version_url.as_deref().is_some_and(|v| !is_http_url(v)) {
             return Err(VendorError::InvalidVersionUrlKey { name: name() });
         }
         if version_url.as_deref().is_some_and(uses_version) {
             return Err(VendorError::VersionUrlUsesVersion { name: name() });
         }
-        if let Some(regex) = self.version_regex.as_deref()
+        if let Some(regex) = latest.regex.as_deref()
             && fancy_regex::Regex::new(regex).is_err()
         {
             return Err(VendorError::InvalidVersionRegexKey { name: name() });
         }
-        if self.version_regex.is_some() && version_url.is_none() {
+        if latest.regex.is_some() && version_url.is_none() {
             return Err(VendorError::RegexNeedsVersionUrl { name: name() });
         }
-        if self
-            .version_selector
+        if latest
+            .selector
             .as_deref()
             .is_some_and(|selector| VersionSelector::parse(selector).is_none())
         {
             return Err(VendorError::InvalidVersionSelectorKey { name: name() });
         }
-        if self.version_selector.is_some() && self.version_json_pointer.is_some() {
+        if latest.selector.is_some() && latest.json.is_some() {
             return Err(VendorError::SelectorAndJsonPointer { name: name() });
         }
         let page_only = [
-            ("versionSelector", self.version_selector.is_some()),
-            ("versionJsonPointer", self.version_json_pointer.is_some()),
+            ("selector", latest.selector.is_some()),
+            ("json", latest.json.is_some()),
         ];
         if let Some((key, _)) = page_only.iter().find(|(_, set)| *set)
             && version_url.as_deref().is_none_or(is_git_url)
@@ -857,8 +1191,10 @@ impl RawDependency {
             return Err(VendorError::KeyNeedsPage { name: name(), key });
         }
 
+        validate_find(&name(), &latest, version_url.as_deref())?;
+
         let versioned =
-            self.version.as_deref().is_some_and(|v| !v.is_empty()) || self.version_url.is_some();
+            self.version.as_deref().is_some_and(|v| !v.is_empty()) || latest.url.is_some();
         if mentions_version && !versioned {
             return Err(VendorError::UrlNeedsVersion { name: name() });
         }
@@ -965,14 +1301,14 @@ impl RawDependency {
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
                 .unwrap_or_else(|| url.clone());
-            let source = UrlSource {
-                url: url.clone(),
-                version_url: self.version_url.clone(),
-                version_regex: self.version_regex.clone().filter(|r| !r.is_empty()),
-                version_selector: self.version_selector.clone(),
-                version_json_pointer: self.version_json_pointer.clone(),
-            };
-            (Source::Url(source), url.clone(), host)
+            let mut source = self.latest.clone().unwrap_or_default().source(url.clone());
+            let inputs = self
+                .url_files(self.files.clone().unwrap_or_default())
+                .iter()
+                .flat_map(|entry| entry_inputs(entry).map(str::to_owned).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            source.wanted = Some(source.wanted_values(&inputs));
+            (Source::Url(Box::new(source)), url.clone(), host)
         } else {
             let repository = self
                 .repository
@@ -992,6 +1328,7 @@ impl RawDependency {
         };
 
         let installer = self.installer(&name)?;
+        let shortcuts = self.shortcuts(&name)?;
         Ok(Dependency {
             name,
             source,
@@ -1003,6 +1340,9 @@ impl RawDependency {
             release_regex: self.release_regex.clone().filter(|r| !r.is_empty()),
             locked: self.locked.unwrap_or(false),
             installer,
+            fonts: self.installs_fonts(),
+            shortcuts,
+            shortcut: self.shortcut.clone(),
             aliases: self.alias.clone().unwrap_or_default().0,
             bin: self.bin.clone().unwrap_or_default(),
         })
@@ -1015,7 +1355,7 @@ pub enum Source {
     /// Repository files and release assets.
     GitHub(Repository),
     /// Plain URLs.
-    Url(UrlSource),
+    Url(Box<UrlSource>),
 }
 
 /// A dependency with everything the install pipeline needs, owned outright.
@@ -1033,6 +1373,12 @@ pub struct Dependency {
     pub locked: bool,
     /// Run the downloaded file as an installer, with these options.
     pub installer: Option<InstallerOptions>,
+    /// Install the files as fonts, in the user font folder.
+    pub fonts: bool,
+    /// Menu shortcuts to write once the files are in place.
+    pub shortcuts: Vec<crate::shortcuts::Shortcut>,
+    /// The `shortcut` key as written, for writing the entry back.
+    pub shortcut: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
     pub aliases: Vec<String>,
     /// Installed files to expose as commands at the top of the dependency folder.
@@ -1040,6 +1386,15 @@ pub struct Dependency {
 }
 
 impl Dependency {
+    /// The `vendorFolder` that places this dependency: its own, else the user font folder for
+    /// fonts.
+    #[must_use]
+    pub fn folder_key(&self) -> Option<&str> {
+        self.vendor_folder
+            .as_deref()
+            .or_else(|| self.fonts.then_some(crate::fonts::FONT_FOLDER))
+    }
+
     /// The links `bin` writes into the dependency folder on this platform.
     #[must_use]
     pub fn links(&self) -> Vec<crate::bin_links::Link> {
@@ -1404,50 +1759,50 @@ mod tests {
             "config key 'vendorDependencies.Foo.url' is not a valid http(s) url"
         );
         assert_eq!(
-            err(r#"{"url":"https://x.io","versionUrl":"x","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionUrl' is not a valid http(s) url"
+            err(r#"{"url":"https://x.io","latest":"x","files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest' does not name a valid http(s) url"
         );
         assert_eq!(
-            err(r#"{"url":"https://x.io","versionRegex":"(","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionRegex' must be a valid regex string"
-        );
-        assert_eq!(
-            err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/v","versionSelector":"h2[","files":[{"{url}":"a"}]}"#
-            ),
-            "config key 'vendorDependencies.Foo.versionSelector' must be a valid CSS selector, optionally ending in ::attr(name)"
+            err(r#"{"url":"https://x.io","latest":{"regex":"("},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.regex' must be a valid regex string"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/r.git","versionSelector":"h2","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/v","selector":"h2["},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionSelector' needs a 'versionUrl' that isn't a .git URL"
-        );
-        assert_eq!(
-            err(r#"{"url":"https://x.io","versionSelector":"h2","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionSelector' needs a 'versionUrl' that isn't a .git URL"
+            "config key 'vendorDependencies.Foo.latest.selector' must be a valid CSS selector, optionally ending in ::attr(name)"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/r.git","versionJsonPointer":"/v","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/r.git","selector":"h2"},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionJsonPointer' needs a 'versionUrl' that isn't a .git URL"
+            "config key 'vendorDependencies.Foo.latest.selector' needs a 'latest.url' that isn't a .git URL"
+        );
+        assert_eq!(
+            err(r#"{"url":"https://x.io","latest":{"selector":"h2"},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.selector' needs a 'latest.url' that isn't a .git URL"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io","versionUrl":"https://x.io/v","versionSelector":"h2","versionJsonPointer":"/v","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/r.git","json":"/v"},"files":[{"{url}":"a"}]}"#
             ),
-            "config keys 'vendorDependencies.Foo.versionSelector' and 'versionJsonPointer' can't both be set; keep one"
-        );
-        assert_eq!(
-            err(r#"{"url":"https://x.io","versionRegex":"v(.+)","files":[{"{url}":"a"}]}"#),
-            "config key 'vendorDependencies.Foo.versionRegex' needs a 'versionUrl' to read"
+            "config key 'vendorDependencies.Foo.latest.json' needs a 'latest.url' that isn't a .git URL"
         );
         assert_eq!(
             err(
-                r#"{"url":"https://x.io/v{version}","version":"1.0.0","versionUrl":"{url}","files":[{"{url}":"a"}]}"#
+                r#"{"url":"https://x.io","latest":{"url":"https://x.io/v","selector":"h2","json":"/v"},"files":[{"{url}":"a"}]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionUrl' can't hold {version} or {tag}, since it is what finds the version"
+            "config keys 'vendorDependencies.Foo.latest.selector' and 'latest.json' can't both be set; keep one"
+        );
+        assert_eq!(
+            err(r#"{"url":"https://x.io","latest":{"regex":"v(.+)"},"files":[{"{url}":"a"}]}"#),
+            "config key 'vendorDependencies.Foo.latest.regex' needs a 'latest.url' to read"
+        );
+        assert_eq!(
+            err(
+                r#"{"url":"https://x.io/v{version}","version":"1.0.0","latest":"{url}","files":[{"{url}":"a"}]}"#
+            ),
+            "config key 'vendorDependencies.Foo.latest' can't hold {version} or {tag}, since it is what finds the version"
         );
         assert_eq!(
             err(r#"{"url":"https://x.io","hashVersionFile":true,"files":[{"{url}":"a"}]}"#),
@@ -1463,13 +1818,13 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"url":"https://x.io/v{version}","files":[{"{url}":"a"}]}"#),
-            "vendorDependencies.Foo uses {version} or {tag} but sets neither 'version' nor 'versionUrl'"
+            "vendorDependencies.Foo uses {version} or {tag} but sets neither 'version' nor 'latest'"
         );
     }
 
     #[test]
     fn an_installer_runs_exactly_one_file_and_its_key_is_checked() {
-        let base = r#""repository":"https://github.com/a/b","installer":true"#;
+        let base = r#""repository":"https://github.com/a/b","install":"installer""#;
         dep(&format!(r#"{{{base},"files":"{{release}}/setup.exe"}}"#))
             .validate("Foo")
             .unwrap();
@@ -1481,51 +1836,150 @@ mod tests {
         .unwrap();
         assert_eq!(
             err(&format!(r#"{{{base},"files":["a.exe","b.exe"]}}"#)),
-            "vendorDependencies.Foo sets 'installer', so its files must name exactly one file to run (they name 2)"
+            "vendorDependencies.Foo runs an installer, so its files must name exactly one file to run (they name 2)"
+        );
+        assert_eq!(
+            err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+        );
+        assert_eq!(
+            err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
+            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+        );
+    }
+
+    #[test]
+    fn a_named_group_no_url_uses_needs_no_values() {
+        // A config written before values existed may name its version group.
+        let entry = dep(
+            r#"{"url":"https://x.io/v{version}","latest":{"url":"https://x.io/v","regex":"v(?<ver>[0-9.]+)"},"files":[{"{url}":"a"}]}"#,
+        );
+        entry.validate("Foo").unwrap();
+        let super::Source::Url(source) = entry.resolve("Foo").unwrap().source else {
+            panic!("a url dependency");
+        };
+        assert_eq!(source.wanted.as_deref(), Some(&[][..]));
+        assert!(!source.finds_values());
+
+        assert_eq!(
+            err(
+                r#"{"url":"https://x.io/{tag}","latest":{"url":"https://x.io/v","regex":"(?<tag>v1)"},"files":[{"{url}":"a"}]}"#
+            ),
+            "config key 'vendorDependencies.Foo.latest.regex' names a group 'tag', which is a placeholder vendor fills itself"
+        );
+    }
+
+    #[test]
+    fn find_lookups_are_checked_and_written_back() {
+        let with_find = |find: &str, latest_url: &str| {
+            format!(
+                r#"{{"url":"https://x.io/{{file}}","latest":{{"url":"{latest_url}","find":{find}}},"files":[{{"{{url}}":"a"}}]}}"#
+            )
+        };
+        let page = "https://x.io/v.json";
+        dep(&with_find(r#"{"file":{"json":"/file"}}"#, page))
+            .validate("Foo")
+            .unwrap();
+        let cases = [
+            (
+                r#"{"my-file":{"json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.my-file' is not a placeholder name. Use letters, digits and _",
+            ),
+            (
+                r#"{"tag":{"json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.tag' is a placeholder vendor fills itself",
+            ),
+            (
+                r#"{"file":{"regex":"("}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' has a regex that is not valid",
+            ),
+            (
+                r#"{"file":{"selector":"a","json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' sets both selector and json; keep one",
+            ),
+            (
+                r#"{"file":{"json":"/f"}}"#,
+                "https://x.io/r.git",
+                "'vendorDependencies.Foo.latest.find.file' needs a url, because 'latest' reads no page it could search",
+            ),
+            (
+                r#"{"file":{"url":"ftp://x.io","json":"/f"}}"#,
+                page,
+                "'vendorDependencies.Foo.latest.find.file' has a url that is not http(s) and does not start with {url}",
+            ),
+        ];
+        for (find, latest_url, message) in cases {
+            assert_eq!(
+                err(&with_find(find, latest_url)),
+                format!("config key {message}")
+            );
+        }
+
+        // An entry with `find` writes back as the object form, with `find` kept.
+        let entry = dep(&with_find(r#"{"file":{"json":"/file"}}"#, page));
+        let written = entry.config_value().unwrap();
+        assert_eq!(written["latest"]["find"]["file"]["json"], "/file");
+        assert_eq!(written["latest"]["url"], page);
+    }
+
+    #[test]
+    fn a_font_dependency_lands_in_the_user_font_folder() {
+        let fonts =
+            dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font"}"#);
+        fonts.validate("Foo").unwrap();
+        assert_eq!(fonts.folder_key(), Some(crate::fonts::FONT_FOLDER));
+        assert!(fonts.resolve("Foo").unwrap().fonts);
+        let config = crate::model::VendorConfig::default();
+        assert_eq!(
+            crate::config::dependency_folder(
+                &config,
+                std::path::Path::new("/p/vendor.json"),
+                fonts.folder_key(),
+                "Foo"
+            ),
+            crate::fonts::user_folder().join("Foo")
         );
         assert_eq!(
             err(
-                r#"{"repository":"https://github.com/a/b","files":"a","installer":{"silent":true}}"#
+                r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font","bin":["a.ttf"]}"#
             ),
-            "config key 'vendorDependencies.Foo.installer' must be true, an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "vendorDependencies.Foo.bin: 'a.ttf' has nothing to link, because fonts are not commands"
         );
-        // `false` turns it off, so several files are fine again.
-        dep(r#"{"repository":"https://github.com/a/b","files":["a","b"],"installer":false}"#)
-            .validate("Foo")
-            .unwrap();
     }
 
     #[test]
     fn github_mode_refuses_url_only_keys() {
         assert_eq!(
-            err(
-                r#"{"repository":"https://github.com/a/b","versionUrl":"https://x.io","files":["a"]}"#
-            ),
-            "config key 'vendorDependencies.Foo.versionUrl' only applies to a 'url' dependency"
-        );
-        assert_eq!(
-            err(r#"{"repository":"https://github.com/a/b","versionSelector":"h2","files":["a"]}"#),
-            "config key 'vendorDependencies.Foo.versionSelector' only applies to a 'url' dependency"
+            err(r#"{"repository":"https://github.com/a/b","latest":"https://x.io","files":["a"]}"#),
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
         );
         assert_eq!(
             err(
-                r#"{"repository":"https://github.com/a/b","versionJsonPointer":"/v","files":["a"]}"#
+                r#"{"repository":"https://github.com/a/b","latest":{"selector":"h2"},"files":["a"]}"#
             ),
-            "config key 'vendorDependencies.Foo.versionJsonPointer' only applies to a 'url' dependency"
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
+        );
+        assert_eq!(
+            err(r#"{"repository":"https://github.com/a/b","latest":{"json":"/v"},"files":["a"]}"#),
+            "config key 'vendorDependencies.Foo.latest' only applies to a 'url' dependency"
         );
     }
 
     #[test]
     fn valid_url_dependencies_pass() {
         for ok in [
-            r#"{"url":"https://x.io/v{version}","versionUrl":"https://x.io/latest","files":[{"{url}":"tool.exe"}]}"#,
+            r#"{"url":"https://x.io/v{version}","latest":"https://x.io/latest","files":[{"{url}":"tool.exe"}]}"#,
             r#"{"url":"https://x.io/v{tag}","version":"v1.0.0","files":[{"{url}/a.zip":["a"]}]}"#,
             r#"{"url":"https://x.io","files":[{"https://cdn.x.io/b.js":"b.js","{url}/c.zip":{"c":"d"}}]}"#,
             r#"{"url":"https://x.io/tool.exe","files":{"{url}":"tool.exe"}}"#,
-            r#"{"url":"https://x.io/a.user.js","versionUrl":"{url}","versionRegex":"@version +([0-9.]+)","files":{"{url}":"a.js"}}"#,
-            r##"{"url":"https://x.io/v{tag}","versionUrl":"https://x.io/changes","versionSelector":"#latest","files":[{"{url}":"t"}]}"##,
-            r#"{"url":"https://x.io/{version}","versionUrl":"https://x.io/index.json","versionJsonPointer":"versions","files":[{"{url}":"t"}]}"#,
-            r#"{"url":"https://x.io/{version}","versionUrl":"https://x.io/list.json","versionJsonPointer":"","files":[{"{url}":"t"}]}"#,
+            r#"{"url":"https://x.io/a.user.js","latest":{"url":"{url}","regex":"@version +([0-9.]+)"},"files":{"{url}":"a.js"}}"#,
+            r##"{"url":"https://x.io/v{tag}","latest":{"url":"https://x.io/changes","selector":"#latest"},"files":[{"{url}":"t"}]}"##,
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/index.json","json":"versions"},"files":[{"{url}":"t"}]}"#,
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/list.json","json":""},"files":[{"{url}":"t"}]}"#,
         ] {
             dep(ok).validate("Foo").unwrap();
         }
@@ -1598,7 +2052,7 @@ mod tests {
 
     #[test]
     fn an_empty_version_regex_is_unset() {
-        let d = dep(r#"{"url":"https://x.io","versionRegex":"","files":[{"{url}":"a"}]}"#);
+        let d = dep(r#"{"url":"https://x.io","latest":{"regex":""},"files":[{"{url}":"a"}]}"#);
         let super::Source::Url(source) = d.resolve("tool").unwrap().source else {
             panic!("a url dependency")
         };
@@ -1608,7 +2062,7 @@ mod tests {
     #[test]
     fn defaults_fill_only_the_matching_mode() {
         let defaults: super::DefaultOptions = serde_json::from_str(
-            r#"{"repository":"https://github.com/a/b","releaseRegex":"^v","hashVersionFile":true,"versionUrl":"https://x.io/v"}"#,
+            r#"{"repository":"https://github.com/a/b","releaseRegex":"^v","hashVersionFile":true,"latest":"https://x.io/v"}"#,
         )
         .unwrap();
         let mut url_dep = dep(r#"{"url":"https://x.io","files":[{"{url}":"a"}]}"#);
@@ -1618,13 +2072,90 @@ mod tests {
                 && url_dep.release_regex.is_none()
                 && url_dep.hash_version_file.is_none()
         );
-        assert_eq!(url_dep.version_url.as_deref(), Some("https://x.io/v"));
+        assert_eq!(
+            url_dep
+                .latest
+                .as_ref()
+                .and_then(|latest| latest.url.as_deref()),
+            Some("https://x.io/v")
+        );
         url_dep.validate("Foo").unwrap();
 
         let mut gh_dep = dep(r#"{"files":["a"]}"#);
         gh_dep.apply_defaults(&defaults);
-        assert!(gh_dep.version_url.is_none());
+        assert!(gh_dep.latest.is_none());
         assert_eq!(gh_dep.repository.as_deref(), Some("https://github.com/a/b"));
+    }
+
+    #[test]
+    fn default_latest_fills_key_by_key() {
+        let defaults: super::DefaultOptions =
+            serde_json::from_str(r#"{"latest":{"regex":"v(.+)","selector":"h2"}}"#).unwrap();
+
+        let mut d = dep(
+            r#"{"url":"https://x.io/{version}","latest":"https://x.io/changes","files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let latest = d.latest.clone().unwrap();
+        assert_eq!(latest.url.as_deref(), Some("https://x.io/changes"));
+        assert_eq!(latest.regex.as_deref(), Some("v(.+)"));
+        assert_eq!(latest.selector.as_deref(), Some("h2"));
+        d.validate("Foo").unwrap();
+
+        d.strip_defaults(&defaults);
+        assert_eq!(
+            d.latest,
+            Some(super::Latest {
+                url: Some("https://x.io/changes".into()),
+                ..super::Latest::default()
+            })
+        );
+
+        let mut d = dep(
+            r#"{"url":"https://x.io/{version}","latest":{"url":"https://x.io/v.json","json":"/v"},"files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let latest = d.latest.clone().unwrap();
+        assert_eq!(latest.selector, None);
+        assert_eq!(latest.json.as_deref(), Some("/v"));
+        d.validate("Foo").unwrap();
+    }
+
+    #[test]
+    fn default_find_adds_the_lookups_a_dependency_lacks() {
+        let defaults: super::DefaultOptions = serde_json::from_str(
+            r#"{"latest":{"find":{"file":{"json":"/a"},"sum":{"json":"/s"}}}}"#,
+        )
+        .unwrap();
+        let mut d = dep(
+            r#"{"url":"https://x.io/{file}","latest":{"url":"https://x.io/v.json","find":{"file":{"json":"/b"}}},"files":[{"{url}":"a"}]}"#,
+        );
+        d.apply_defaults(&defaults);
+        let find = &d.latest.as_ref().unwrap().find;
+        assert_eq!(find["file"].json.as_deref(), Some("/b"));
+        assert_eq!(find["sum"].json.as_deref(), Some("/s"));
+
+        d.strip_defaults(&defaults);
+        let find = &d.latest.as_ref().unwrap().find;
+        assert_eq!(find.keys().collect::<Vec<_>>(), ["file"]);
+    }
+
+    #[test]
+    fn default_vendor_folder_skips_fonts() {
+        let defaults: super::DefaultOptions =
+            serde_json::from_str(r#"{"vendorFolder":"./third_party"}"#).unwrap();
+        let mut d =
+            dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font"}"#);
+        d.apply_defaults(&defaults);
+        assert_eq!(d.vendor_folder, None);
+        assert_eq!(d.folder_key(), Some(crate::fonts::FONT_FOLDER));
+        d.validate("Foo").unwrap();
+
+        let mut d = dep(
+            r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font","vendorFolder":"./third_party"}"#,
+        );
+        d.strip_defaults(&defaults);
+        assert_eq!(d.vendor_folder.as_deref(), Some("./third_party"));
     }
 
     #[test]

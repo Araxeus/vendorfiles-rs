@@ -181,6 +181,11 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 bail!(VendorError::NoPackageNames);
             }
             for name in names {
+                // `name:variant` removes one variant of a registry program.
+                if name.contains(':') {
+                    remove_variant(session, &name, keep).await?;
+                    continue;
+                }
                 let name = config_name(session, name);
                 session.uninstall(&name, keep).await?;
             }
@@ -207,6 +212,68 @@ fn config_name(session: &Session, typed: String) -> String {
         .workspace
         .dependency_name(&typed)
         .map_or(typed, str::to_owned)
+}
+
+/// Removes the variant `typed` names from the entry that holds it, and reinstalls what is left.
+/// The last variant goes with the whole entry.
+async fn remove_variant(session: &mut Session, typed: &str, keep: bool) -> Result<()> {
+    let registry = vendorfiles_core::registry::load(false).await?;
+    let program = typed.split(':').next().unwrap_or(typed);
+    let Some(listed) = registry.entry(typed)? else {
+        bail!("'{program}' is not in the program registry");
+    };
+    // The entry may have been renamed with `-n`, so it is found by its repository too.
+    let name = if session.workspace.dependencies.contains_key(&listed.name) {
+        listed.name.clone()
+    } else {
+        listed
+            .repository
+            .as_deref()
+            .and_then(|repository| install::variant_home(&session.workspace, repository))
+            .unwrap_or_else(|| listed.name.clone())
+    };
+    let entry = session
+        .workspace
+        .dependencies
+        .get(&name)
+        .cloned()
+        .ok_or_else(|| VendorError::NoDependencyNamed(name.clone()))?;
+    let held = entry.files.clone().unwrap_or_default();
+    let files: Vec<_> = held
+        .iter()
+        .filter(|file| !listed.files.contains(file))
+        .cloned()
+        .collect();
+    if files.len() == held.len() {
+        bail!("'{name}' holds no '{typed}'");
+    }
+    if files.is_empty() {
+        return Ok(session.uninstall(&name, keep).await?);
+    }
+    if keep {
+        bail!(
+            "--keep leaves a whole entry's files in place, so it can't take one variant out of '{name}'"
+        );
+    }
+    let value = vendorfiles_core::model::files_config_value(&files, entry.url.as_deref());
+    let mut entry = entry;
+    entry.files = Some(files);
+    session
+        .workspace
+        .dependencies
+        .insert(name.clone(), entry.clone());
+    // The files changed, so the install clears the old ones, unloading any fonts, and puts the
+    // rest back at the recorded version. The config changes once that has worked.
+    session
+        .install(entry.resolve(&name)?, InstallOptions::default())
+        .await?;
+    session
+        .workspace
+        .file
+        .document
+        .set_dependency_value(&name, "files", &value)?;
+    session.workspace.file.write().await?;
+    Ok(())
 }
 
 /// `vendor update <name>` - re-resolve one dependency to its latest version.

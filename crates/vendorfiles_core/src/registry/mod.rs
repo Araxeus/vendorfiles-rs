@@ -92,9 +92,15 @@ impl Registry {
     ///
     /// Propagates [`resolve::for_host`] when the name is known but this platform is not covered.
     pub fn entry(&self, name: &str) -> Result<Option<Entry>> {
+        // `name:variant`, for a program that ships variants.
+        let (name, variant) = name
+            .split_once(':')
+            .map_or((name, None), |(name, variant)| (name, Some(variant)));
         match self.find(name) {
             Some((canonical, program)) => {
-                resolve::for_host(canonical, program, &resolve::host()).map(Some)
+                let mut entry = resolve::for_host(canonical, program, &resolve::host())?;
+                entry.choose_variant(program.variants.as_ref(), variant)?;
+                Ok(Some(entry))
             }
             None => Ok(None),
         }
@@ -297,8 +303,8 @@ mod tests {
     use crate::model::FileEntry;
     use crate::ops::install::archive_name;
     use crate::selection::pick_asset;
-    use crate::template::{expand_url, is_http_url, replace_version, strip_release_prefix};
-    use crate::url_source::{UrlSource, fetch, latest_version};
+    use crate::template::{is_http_url, replace_version, strip_release_prefix};
+    use crate::url_source::{UrlSource, fetch, latest};
 
     const REGISTRY: &str = r#"
 version: 1
@@ -365,6 +371,51 @@ programs:
         // An absent `ETag` clears the old one rather than leaving a stale match behind.
         super::store(dir.path(), &file, &tag, "version: 1\n", None).await;
         assert!(!tag.exists());
+    }
+
+    #[test]
+    fn a_variant_fills_its_files_and_is_checked() {
+        let registry = Registry::parse(
+            r#"
+version: 3
+programs:
+  nerd-font:
+    repository: https://github.com/ryanoasis/nerd-fonts
+    variants:
+      example: JetBrainsMono
+      flavors: { "": NerdFont, Mono: NerdFontMono }
+    asset: "{release}/{variant}.tar.xz"
+    member: ["{variant}{flavor}-*.ttf"]
+    install: font
+    targets: { linux-x86_64: x, windows-x86_64: x, macos-aarch64: x, macos-x86_64: x, linux-aarch64: x, windows-aarch64: x }
+  plain:
+    repository: https://github.com/a/b
+    asset: "{release}/b"
+    targets: { linux-x86_64: x, windows-x86_64: x, macos-aarch64: x, macos-x86_64: x, linux-aarch64: x, windows-aarch64: x }
+"#,
+        )
+        .unwrap();
+        let entry = registry.entry("nerd-font:FiraCode/Mono").unwrap().unwrap();
+        assert_eq!(entry.name, "nerd-font");
+        assert_eq!(entry.variant.as_deref(), Some("FiraCode/Mono"));
+        let text = serde_json::to_string(&entry.files).unwrap();
+        assert!(text.contains("{release}/FiraCode.tar.xz"), "{text}");
+        assert!(text.contains("FiraCodeNerdFontMono-*.ttf"), "{text}");
+
+        let message = |name: &str| registry.entry(name).unwrap_err().to_string();
+        assert_eq!(
+            message("nerd-font"),
+            "'nerd-font' needs a variant, like 'nerd-font:JetBrainsMono'"
+        );
+        assert_eq!(
+            message("nerd-font:FiraCode/Bold"),
+            "'nerd-font' has no flavor 'Bold'. It takes 'FiraCode/Mono'"
+        );
+        assert!(message("nerd-font:../x").contains("does not name a variant"));
+        assert_eq!(
+            message("plain:x"),
+            "'plain' has no variants, so 'plain:x' names nothing. Use 'plain'"
+        );
     }
 
     #[test]
@@ -470,7 +521,7 @@ programs:
                 continue;
             }
             for host in program.targets.keys() {
-                let entry = super::resolve::for_host(canonical, program, host)
+                let entry = super::resolve::example_for_host(canonical, program, host)
                     .unwrap_or_else(|error| panic!("{canonical} for {host}: {error}"));
                 let named = assets(&entry);
                 assert!(
@@ -488,13 +539,13 @@ programs:
                         "{canonical} for {host}: host placeholders should be expanded, found {asset}"
                     );
                     // An entry that names a member is extracted, so the asset has to be a
-                    // container `archive::sniff` recognises. This is what catches a `.tar.xz`
+                    // container the extractor reads. This is what catches a `.tar.xz`
                     // release, which looks reasonable and cannot be opened. A URL often has no
                     // extension at all, so a `url` program is left to the live members check.
                     if !on_the_web && matches!(target, crate::model::FileTarget::ExtractMap(_)) {
-                        const CONTAINERS: [&str; 10] = [
-                            ".zip", ".tar.gz", ".tgz", ".tar", ".gz", ".tar.xz", ".xz", ".7z",
-                            ".crx", ".xpi",
+                        const CONTAINERS: [&str; 18] = [
+                            ".zip", ".tar", ".tgz", ".gz", ".txz", ".xz", ".tbz", ".tbz2", ".bz2",
+                            ".tzst", ".zst", ".br", ".7z", ".rar", ".crx", ".xpi", ".deb", ".rpm",
                         ];
                         assert!(
                             CONTAINERS.iter().any(|ext| asset.ends_with(ext)),
@@ -572,7 +623,7 @@ programs:
             let published: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
 
             for host in program.targets.keys() {
-                let entry = match super::resolve::for_host(canonical, program, host) {
+                let entry = match super::resolve::example_for_host(canonical, program, host) {
                     Ok(entry) => entry,
                     Err(error) => {
                         problems.push(format!("{canonical} for {host}: {error}"));
@@ -613,22 +664,25 @@ programs:
         println!("verified {checked} asset names against live releases");
     }
 
-    /// The version a `url` program resolves to, as an install would resolve it.
+    /// The version a `url` program resolves to, as an install would resolve it, with its source
+    /// holding the values found alongside.
     async fn url_version(
         github: &crate::GitHubClient,
         canonical: &str,
         program: &super::schema::Program,
         problems: &mut Vec<String>,
-    ) -> Option<String> {
-        let source = UrlSource {
-            url: program.url.clone().unwrap_or_default(),
-            version_url: program.version_url.clone(),
-            version_regex: program.version_regex.clone(),
-            version_selector: program.version_selector.clone(),
-            version_json_pointer: program.version_json_pointer.clone(),
-        };
-        match latest_version(github.http(), &source).await {
-            Ok(version) => Some(version.unwrap_or_default()),
+    ) -> Option<(String, UrlSource)> {
+        let mut source = program
+            .latest
+            .clone()
+            .unwrap_or_default()
+            .source(program.url.clone().unwrap_or_default());
+        match latest(github.http(), &source).await {
+            Ok(found) => {
+                let found = found.unwrap_or_default();
+                source.values = found.values;
+                Some((found.version, source))
+            }
             Err(error) => {
                 problems.push(format!("{canonical}: no usable version ({error})"));
                 None
@@ -645,13 +699,13 @@ programs:
         program: &super::schema::Program,
         problems: &mut Vec<String>,
     ) -> usize {
-        let Some(version) = url_version(github, canonical, program, problems).await else {
+        let Some((version, source)) = url_version(github, canonical, program, problems).await
+        else {
             return 0;
         };
-        let url = program.url.as_deref().unwrap_or_default();
         let mut checked = 0;
         for host in program.targets.keys() {
-            let entry = match super::resolve::for_host(canonical, program, host) {
+            let entry = match super::resolve::example_for_host(canonical, program, host) {
                 Ok(entry) => entry,
                 Err(error) => {
                     problems.push(format!("{canonical} for {host}: {error}"));
@@ -659,7 +713,7 @@ programs:
                 }
             };
             for (asset, _) in assets(&entry) {
-                let wanted = replace_version(&expand_url(asset, url), &version);
+                let wanted = source.download_url(asset, &version);
                 match fetch(github.http(), &wanted).await {
                     Ok(_) => checked += 1,
                     Err(error) => {
@@ -680,6 +734,7 @@ programs:
         github: &crate::GitHubClient,
         program: &super::schema::Program,
         repo: Option<&crate::Repository>,
+        source: &UrlSource,
         asset: &str,
         tag: &str,
     ) -> (String, crate::Result<reqwest::Response>) {
@@ -698,10 +753,7 @@ programs:
                 .await;
             return (asset_name, response);
         }
-        let url = replace_version(
-            &expand_url(asset, program.url.as_deref().unwrap_or_default()),
-            tag,
-        );
+        let url = source.download_url(asset, tag);
         // Named after where the URL lands, as the install path names it.
         let response = fetch(github.http(), &url).await;
         let landed = response.as_ref().map_or(url.as_str(), |r| r.url().as_str());
@@ -726,7 +778,7 @@ programs:
         hosts.sort_by_key(|host| *host != local_host);
 
         for host in hosts {
-            let entry = match super::resolve::for_host(canonical, program, host) {
+            let entry = match super::resolve::example_for_host(canonical, program, host) {
                 Ok(entry) => entry,
                 Err(error) => {
                     problems.push(format!("{canonical} for {host}: {error}"));
@@ -842,6 +894,7 @@ programs:
                 .repository
                 .as_deref()
                 .map(|repository| owner_and_name_from_repo_url(repository).expect("a GitHub URL"));
+            let mut source = UrlSource::default();
             let tag = match &repo {
                 Some(repo) => match github
                     .latest_release(repo, program.release_regex.as_deref())
@@ -854,14 +907,17 @@ programs:
                     }
                 },
                 None => match url_version(&github, canonical, program, &mut problems).await {
-                    Some(version) => version,
+                    Some((version, found)) => {
+                        source = found;
+                        version
+                    }
                     None => continue,
                 },
             };
 
             for (asset, wanted_members) in archives {
                 let (asset_name, response) =
-                    fetch_archive(&github, program, repo.as_ref(), &asset, &tag).await;
+                    fetch_archive(&github, program, repo.as_ref(), &source, &asset, &tag).await;
                 let response = match response {
                     Ok(response) => response,
                     Err(error) => {
@@ -946,7 +1002,7 @@ programs:
     fn bin_installer_and_folder_members_need_version_3() {
         for (key, said) in [
             ("bin: [bin/t]", "bin"),
-            ("installer: true", "installer"),
+            ("install: installer", "installer"),
             ("member: 't/'", "folder"),
         ] {
             let text = format!(

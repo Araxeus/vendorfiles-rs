@@ -13,25 +13,35 @@ use sevenz_rust2::EntryDecision;
 use crate::error::{Result, VendorError};
 use crate::fsx::join_normalized;
 
+mod deb;
+mod rpm;
+
 /// Archive containers this tool understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveKind {
     Zip,
     /// A Chrome extension: a signed header followed by a ZIP.
     Crx,
-    /// Gzip: a `.tar.gz` if the decompressed stream is a tar, otherwise a single file.
-    Gzip,
-    /// Xz: likewise a `.tar.xz`, or a single compressed file.
-    Xz,
+    /// A compressed stream: a tarball if it decompresses to a tar, otherwise a single file.
+    Compressed(Compression),
     Tar,
     /// 7z: files packed into blocks, where a solid archive packs many files into one.
     SevenZip,
+    /// RAR, version 4 or 5.
+    Rar,
+    /// A Debian package. Its members are the files its `data.tar` installs.
+    Deb,
+    /// An RPM package. Its members are the files its payload installs.
+    Rpm,
 }
 
 const TAR_MAGIC_OFFSET: usize = 257;
 const TAR_HEADER_LEN: usize = 512;
 const TAR_CHECKSUM_OFFSET: usize = 148;
 const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
+const ZSTD_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
+/// RAR 4 follows this with `0x00`, and RAR 5 with `0x01 0x00`.
+const RAR_MAGIC: &[u8] = b"Rar!\x1a\x07";
 
 /// The 7z attribute bit that says the high 16 bits hold a Unix mode.
 const SEVEN_ZIP_UNIX_EXTENSION: u32 = 0x8000;
@@ -50,16 +60,33 @@ pub fn sniff(header: &[u8]) -> Option<ArchiveKind> {
         return Some(ArchiveKind::Crx);
     }
     if header.starts_with(&[0x1f, 0x8b]) {
-        return Some(ArchiveKind::Gzip);
+        return Some(ArchiveKind::Compressed(Compression::Gzip));
     }
     if header.starts_with(&[0xfd, b'7', b'z', b'X', b'Z', 0x00]) {
-        return Some(ArchiveKind::Xz);
+        return Some(ArchiveKind::Compressed(Compression::Xz));
     }
     if header.starts_with(SEVEN_ZIP_MAGIC) {
         return Some(ArchiveKind::SevenZip);
     }
+    if header.starts_with(ZSTD_MAGIC) {
+        return Some(ArchiveKind::Compressed(Compression::Zstd));
+    }
+    if header.starts_with(RAR_MAGIC) {
+        return Some(ArchiveKind::Rar);
+    }
+    if deb::is_deb(header) {
+        return Some(ArchiveKind::Deb);
+    }
+    if rpm::is_rpm(header) {
+        return Some(ArchiveKind::Rpm);
+    }
+    // A tar opens with its first member's name, which could spell bzip2's printable magic.
     if is_tar(header) {
         return Some(ArchiveKind::Tar);
+    }
+    // `BZh` and a block size from 1 to 9.
+    if let [b'B', b'Z', b'h', b'1'..=b'9', ..] = header {
+        return Some(ArchiveKind::Compressed(Compression::Bzip2));
     }
     None
 }
@@ -106,9 +133,11 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
         Some(ArchiveKind::Zip) | None => unzip(file, dest),
         Some(ArchiveKind::Crx) => unzip_crx(archive, dest),
         Some(ArchiveKind::Tar) => untar(file, dest),
-        Some(ArchiveKind::Gzip) => uncompress(archive, Compression::Gzip, file, dest),
-        Some(ArchiveKind::Xz) => uncompress(archive, Compression::Xz, file, dest),
+        Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
+        Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
+        Some(ArchiveKind::Deb) => deb::extract(archive, dest),
+        Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, None),
     }
 }
 
@@ -155,13 +184,13 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
             unzip_selected(std::io::Cursor::new(&bytes[start..]), dest, &mut selection)?;
         }
         Some(ArchiveKind::Tar) => untar_selected(BufReader::new(file), dest, &mut selection)?,
-        Some(ArchiveKind::Gzip) => {
-            uncompress_selected(archive, Compression::Gzip, file, dest, &mut selection)?;
-        }
-        Some(ArchiveKind::Xz) => {
-            uncompress_selected(archive, Compression::Xz, file, dest, &mut selection)?;
+        Some(ArchiveKind::Compressed(compression)) => {
+            uncompress_selected(archive, compression, file, dest, &mut selection)?;
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
+        Some(ArchiveKind::Rar) => rar::extract(archive, dest, Some(&mut selection))?,
+        Some(ArchiveKind::Deb) => untar_selected(deb::data_tar(archive)?, dest, &mut selection)?,
+        Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, Some(&mut selection))?,
     }
 
     if selection.satisfied() {
@@ -322,7 +351,7 @@ fn uncompress_selected(
     dest: &Path,
     selection: &mut Selection,
 ) -> Result<()> {
-    let mut decoder = compression.decoder(file);
+    let mut decoder = compression.decoder(file)?;
     let head = read_head(&mut decoder)?;
 
     if is_tar(&head) {
@@ -341,12 +370,53 @@ fn uncompress_selected(
     Ok(())
 }
 
+/// A package's path relative to the root it installs to. Packages write `./usr/bin/tool`, and
+/// nfpm writes `/usr/bin/tool`.
+fn package_path(name: &str) -> &str {
+    let mut name = name;
+    loop {
+        let rest = name.trim_start_matches('/');
+        let rest = rest.strip_prefix("./").unwrap_or(rest);
+        if rest == name {
+            return name;
+        }
+        name = rest;
+    }
+}
+
+/// The name a Debian package installs as, from its control file.
+///
+/// # Errors
+///
+/// An error when the package can't be read or names no package.
+pub fn deb_package_name(archive: &Path) -> Result<String> {
+    deb::package_name(archive)
+}
+
+/// The name an RPM package installs as, from its header.
+///
+/// # Errors
+///
+/// An error when the package can't be read or names no package.
+pub fn rpm_package_name(archive: &Path) -> Result<String> {
+    rpm::package_name(archive)
+}
+
 /// Opens `archive` and identifies it, leaving the handle at the start.
+///
+/// The content decides, except for brotli, which has no magic bytes. A file the content does
+/// not identify is brotli when its name ends in `.br`.
 fn open_sniffed(archive: &Path) -> Result<(File, Option<ArchiveKind>)> {
     let mut file = File::open(archive)?;
     let header = read_head(&mut file)?;
     file.seek(SeekFrom::Start(0))?;
-    Ok((file, sniff(&header)))
+    let kind = sniff(&header).or_else(|| {
+        archive
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("br"))
+            .then_some(ArchiveKind::Compressed(Compression::Brotli))
+    });
+    Ok((file, kind))
 }
 
 /// Up to one tar header's worth of a stream's leading bytes, which is enough to identify it.
@@ -395,7 +465,7 @@ fn untar(file: File, dest: &Path) -> Result<()> {
 
 /// A compressed stream is a tarball when it decompresses to a tar; otherwise it is a lone file.
 fn uncompress(archive: &Path, compression: Compression, file: File, dest: &Path) -> Result<()> {
-    let mut decoder = compression.decoder(file);
+    let mut decoder = compression.decoder(file)?;
     let head = read_head(&mut decoder)?;
 
     if is_tar(&head) {
@@ -433,9 +503,11 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
             zip_names(std::io::Cursor::new(&bytes[start..]))
         }
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
-        Some(ArchiveKind::Gzip) => compressed_names(archive, Compression::Gzip, file),
-        Some(ArchiveKind::Xz) => compressed_names(archive, Compression::Xz, file),
+        Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
+        Some(ArchiveKind::Rar) => rar::names(archive),
+        Some(ArchiveKind::Deb) => deb::names(archive),
+        Some(ArchiveKind::Rpm) => rpm::names(archive),
     }
 }
 
@@ -445,7 +517,7 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
 /// file whose name needs none of the payload. A gzip CRC or an xz check sits in the trailer, so
 /// stopping early would let a damaged archive list cleanly here and fail at install time instead.
 fn compressed_names(archive: &Path, compression: Compression, file: File) -> Result<Vec<String>> {
-    let mut decoder = compression.decoder(file);
+    let mut decoder = compression.decoder(file)?;
     let head = read_head(&mut decoder)?;
 
     if !is_tar(&head) {
@@ -460,10 +532,14 @@ fn compressed_names(archive: &Path, compression: Compression, file: File) -> Res
 }
 
 /// The stream compressors a release wraps a tar, or a lone file, in.
-#[derive(Debug, Clone, Copy)]
-enum Compression {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Compression {
     Gzip,
     Xz,
+    Bzip2,
+    Zstd,
+    /// Brotli has no magic bytes, so only a `.br` name marks it.
+    Brotli,
 }
 
 impl Compression {
@@ -472,23 +548,33 @@ impl Compression {
         match self {
             Self::Gzip => ".gz",
             Self::Xz => ".xz",
+            Self::Bzip2 => ".bz2",
+            Self::Zstd => ".zst",
+            Self::Brotli => ".br",
         }
     }
 
-    /// A reader that decompresses `file`.
-    fn decoder(self, file: File) -> Decoder {
-        let file = BufReader::new(file);
-        match self {
-            Self::Gzip => Decoder {
-                // Every member, as `gunzip` reads them: a gzip may be several concatenated.
-                inner: Box::new(flate2::read::MultiGzDecoder::new(file)),
-                format: "gzip",
-            },
-            Self::Xz => Decoder {
-                inner: Box::new(lzma_rust2::XzReader::new(file, true)),
-                format: "xz",
-            },
-        }
+    /// A reader that decompresses `source`.
+    ///
+    /// Gzip, bzip2 and zstd read every concatenated stream, as their command-line tools do.
+    fn decoder(self, source: impl Read + 'static) -> std::io::Result<Decoder> {
+        let file = BufReader::new(source);
+        let (inner, format): (Box<dyn Read>, _) = match self {
+            Self::Gzip => (Box::new(flate2::read::MultiGzDecoder::new(file)), "gzip"),
+            Self::Xz => (Box::new(lzma_rust2::XzReader::new(file, true)), "xz"),
+            Self::Bzip2 => (Box::new(bzip2::read::MultiBzDecoder::new(file)), "bzip2"),
+            Self::Zstd => {
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
+                // Accepts the largest window, which `zstd --long=31` writes.
+                decoder.window_log_max(31)?;
+                (Box::new(decoder), "zstd")
+            }
+            Self::Brotli => (
+                Box::new(brotli_decompressor::Decompressor::new(file, 64 * 1024)),
+                "brotli",
+            ),
+        };
+        Ok(Decoder { inner, format })
     }
 }
 
@@ -680,6 +766,164 @@ fn seven_zip_error(error: &sevenz_rust2::Error) -> VendorError {
     VendorError::Http(format!("cannot read the 7z archive: {error}"))
 }
 
+/// RAR archives, read through RARLAB's `UnRAR` library, which opens them by path.
+#[cfg(feature = "rar")]
+mod rar {
+    use std::path::Path;
+
+    use unrar::error::{Code, UnrarError};
+
+    use super::{Selection, enclosed};
+    use crate::error::{Result, VendorError};
+
+    /// Extracts the regular files and folders of a RAR into `dest`, or only the members
+    /// `selection` asks for.
+    ///
+    /// Like 7z, symlinks and names that would escape `dest` are left out. A selective pass that
+    /// cannot finish stops early, so the full extraction runs instead.
+    pub(super) fn extract(
+        archive: &Path,
+        dest: &Path,
+        mut selection: Option<&mut Selection>,
+    ) -> Result<()> {
+        let mut cursor = unrar::Archive::new(archive)
+            .open_for_processing()
+            .map_err(error)?;
+        while let Some(entry) = cursor.read_header().map_err(error)? {
+            let header = entry.entry();
+            if header.is_split() {
+                return Err(split());
+            }
+            let name = entry_name(&header.filename);
+            let out = selection.as_deref().map_or_else(
+                || enclosed(&name).map(|relative| dest.join(relative)),
+                |wanted| {
+                    wanted
+                        .target(dest, &name)
+                        .filter(|_| enclosed(&name).is_some())
+                },
+            );
+            let Some(out) = out else {
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            };
+            if header.is_directory() {
+                if selection.is_none() {
+                    std::fs::create_dir_all(&out)?;
+                }
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            }
+            if let Some(parent) = out.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            // `UnRAR` writes the file at `dest` and its name, which is `out`. It checks the CRC,
+            // carries a Unix mode across, and finds a file reference's source the same way.
+            cursor = match entry.extract_with_base(dest) {
+                Ok(next) => next,
+                // A RAR 5 file reference (`rar -oi`) copies an earlier entry, which a selective
+                // pass may have skipped. On Linux the `unrar` crate names the output file
+                // instead of a base folder, so `UnRAR` cannot find the source at all.
+                Err(UnrarError {
+                    code: Code::EReference,
+                    ..
+                }) => {
+                    if selection.is_some() {
+                        return Ok(());
+                    }
+                    return Err(error(
+                        "it stores a file as a reference to another (`rar -oi`), whose source cannot be found",
+                    ));
+                }
+                Err(other) => return Err(error(other)),
+            };
+            // A symlink entry becomes a link, or nothing where links need privileges. Neither
+            // is a file, and the attributes cannot tell in advance on every platform.
+            match std::fs::symlink_metadata(&out) {
+                Ok(written) if written.is_file() => {}
+                Ok(_) => {
+                    std::fs::remove_file(&out)?;
+                    continue;
+                }
+                Err(_) => continue,
+            }
+            if let Some(wanted) = selection.as_deref_mut() {
+                wanted.claim(&out);
+                if wanted.satisfied() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The file paths a RAR holds, read from its headers alone.
+    ///
+    /// On Unix a Unix-made symlink is left out. Elsewhere the headers do not say, so extraction
+    /// is what leaves it out.
+    pub(super) fn names(archive: &Path) -> Result<Vec<String>> {
+        let listing = unrar::Archive::new(archive)
+            .open_for_listing()
+            .map_err(error)?;
+        let mut names = Vec::new();
+        for header in listing {
+            let header = header.map_err(error)?;
+            if header.is_split() {
+                return Err(split());
+            }
+            if header.is_file() && !is_symlink(header.file_attr) {
+                names.push(entry_name(&header.filename));
+            }
+        }
+        Ok(names)
+    }
+
+    /// An entry's path with `/` separators. `UnRAR` on Windows reports `\`.
+    fn entry_name(path: &Path) -> String {
+        let name = path.to_string_lossy();
+        if cfg!(windows) {
+            name.replace('\\', "/")
+        } else {
+            name.into_owned()
+        }
+    }
+
+    /// Whether an entry's attributes mark a symlink. `UnRAR` reports a Unix mode only on Unix,
+    /// for an archive made on Unix.
+    const fn is_symlink(attributes: u32) -> bool {
+        cfg!(unix) && attributes & super::S_IFMT == super::S_IFLNK
+    }
+
+    fn split() -> VendorError {
+        error("multi-volume archives are not supported")
+    }
+
+    fn error(error: impl std::fmt::Display) -> VendorError {
+        VendorError::Http(format!("cannot read the RAR archive: {error}"))
+    }
+}
+
+/// A build without the `rar` feature, which refuses RAR archives.
+#[cfg(not(feature = "rar"))]
+mod rar {
+    use std::path::Path;
+
+    use super::Selection;
+    use crate::error::{Result, VendorError};
+
+    pub(super) fn extract(_: &Path, _: &Path, _: Option<&mut Selection>) -> Result<()> {
+        Err(unsupported())
+    }
+
+    pub(super) fn names(_: &Path) -> Result<Vec<String>> {
+        Err(unsupported())
+    }
+
+    fn unsupported() -> VendorError {
+        VendorError::Http("this build of vendor cannot read RAR archives".to_owned())
+    }
+}
+
 /// Unwraps a CRX container and extracts the ZIP inside it.
 fn unzip_crx(archive: &Path, dest: &Path) -> Result<()> {
     let bytes = std::fs::read(archive)?;
@@ -711,14 +955,17 @@ pub fn crx_payload_offset(bytes: &[u8]) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchiveKind, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
+    use super::{ArchiveKind, Compression, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
     use std::io::Write;
 
     #[test]
     fn sniffing_recognises_the_supported_containers() {
         assert_eq!(sniff(b"PK\x03\x04rest"), Some(ArchiveKind::Zip));
         assert_eq!(sniff(b"Cr24\x02\0\0\0"), Some(ArchiveKind::Crx));
-        assert_eq!(sniff(&[0x1f, 0x8b, 0x08]), Some(ArchiveKind::Gzip));
+        assert_eq!(
+            sniff(&[0x1f, 0x8b, 0x08]),
+            Some(ArchiveKind::Compressed(Compression::Gzip))
+        );
         assert_eq!(sniff(b"not an archive"), None);
 
         let mut tar = vec![0u8; 512];
@@ -835,7 +1082,10 @@ mod tests {
         std::fs::write(&archive_path, &compressed).unwrap();
 
         // Sniffed from its magic bytes, like every other container.
-        assert_eq!(sniff(&compressed), Some(ArchiveKind::Xz));
+        assert_eq!(
+            sniff(&compressed),
+            Some(ArchiveKind::Compressed(Compression::Xz))
+        );
         let out = dir.path().join("out");
         extract(&archive_path, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("fresh")).unwrap(), "hi");
@@ -1589,5 +1839,277 @@ mod tests {
             extract_members(&archive, &picked, &["../evil.txt".to_owned()]).unwrap();
             assert!(!dir.path().join("evil.txt").exists());
         }
+    }
+
+    /// `input` compressed as `suffix` says: `bz2`, `zst` or `br`.
+    fn compress(suffix: &str, input: &[u8]) -> Vec<u8> {
+        match suffix {
+            "bz2" => {
+                let mut encoder =
+                    bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::fast());
+                encoder.write_all(input).unwrap();
+                encoder.finish().unwrap()
+            }
+            "zst" => zstd::stream::encode_all(input, 1).unwrap(),
+            "br" => {
+                let mut out = Vec::new();
+                {
+                    let mut encoder = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+                    encoder.write_all(input).unwrap();
+                }
+                out
+            }
+            other => panic!("no encoder for {other}"),
+        }
+    }
+
+    /// A tar holding each `(name, content)`.
+    fn tar_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut tarred = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tarred);
+            for (name, content) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(content.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, name, *content).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        tarred
+    }
+
+    #[test]
+    fn bzip2_and_zstd_are_sniffed_from_their_magic_bytes() {
+        assert_eq!(
+            sniff(&compress("bz2", b"x")),
+            Some(ArchiveKind::Compressed(Compression::Bzip2))
+        );
+        assert_eq!(
+            sniff(&compress("zst", b"x")),
+            Some(ArchiveKind::Compressed(Compression::Zstd))
+        );
+        // `BZh` needs a block size digit after it.
+        assert_eq!(sniff(b"BZhello"), None);
+        // A tar whose first member spells the bzip2 magic is still a tar.
+        assert_eq!(
+            sniff(&tar_of(&[("BZh9-notes.txt", b"hi")])),
+            Some(ArchiveKind::Tar)
+        );
+    }
+
+    #[test]
+    fn bzip2_zstd_and_brotli_tars_extract_list_and_select() {
+        let dir = tempfile::tempdir().unwrap();
+        let tarred = tar_of(&[("tool/bin/tool", b"hi"), ("tool/README", b"docs")]);
+        for suffix in ["bz2", "zst", "br"] {
+            let path = dir.path().join(format!("tool.tar.{suffix}"));
+            std::fs::write(&path, compress(suffix, &tarred)).unwrap();
+
+            assert_eq!(
+                super::members(&path).unwrap(),
+                ["tool/bin/tool", "tool/README"],
+                "{suffix}"
+            );
+
+            let all = dir.path().join(format!("all-{suffix}"));
+            extract(&path, &all).unwrap();
+            assert_eq!(std::fs::read(all.join("tool/README")).unwrap(), b"docs");
+
+            let picked = dir.path().join(format!("picked-{suffix}"));
+            super::extract_members(&path, &picked, &["tool/bin/tool".to_owned()]).unwrap();
+            assert_eq!(std::fs::read(picked.join("tool/bin/tool")).unwrap(), b"hi");
+            assert!(!picked.join("tool/README").exists(), "{suffix}");
+        }
+    }
+
+    #[test]
+    fn lone_bzip2_zstd_and_brotli_files_lose_their_suffix() {
+        // restic ships each Unix build as one bare `restic_<version>_<os>_<arch>.bz2`.
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in ["bz2", "zst", "br"] {
+            let path = dir.path().join(format!("restic_linux_amd64.{suffix}"));
+            std::fs::write(&path, compress(suffix, b"binary")).unwrap();
+
+            assert_eq!(super::members(&path).unwrap(), ["restic_linux_amd64"]);
+            let out = dir.path().join(format!("out-{suffix}"));
+            super::extract_members(&path, &out, &["restic_linux_amd64".to_owned()]).unwrap();
+            assert_eq!(
+                std::fs::read(out.join("restic_linux_amd64")).unwrap(),
+                b"binary"
+            );
+        }
+    }
+
+    #[test]
+    fn concatenated_bzip2_and_zstd_streams_read_to_the_end() {
+        // `pbzip2` and `zstd -T0` can write several streams back to back.
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in ["bz2", "zst"] {
+            let mut joined = compress(suffix, b"first ");
+            joined.extend(compress(suffix, b"second"));
+            let path = dir.path().join(format!("notes.txt.{suffix}"));
+            std::fs::write(&path, joined).unwrap();
+
+            let out = dir.path().join(format!("out-{suffix}"));
+            extract(&path, &out).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(out.join("notes.txt")).unwrap(),
+                "first second",
+                "{suffix}"
+            );
+        }
+    }
+
+    #[test]
+    fn brotli_is_recognised_by_name_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let brotli = compress("br", b"plain content");
+
+        let named = dir.path().join("notes.txt.br");
+        std::fs::write(&named, &brotli).unwrap();
+        assert_eq!(super::members(&named).unwrap(), ["notes.txt"]);
+
+        // The name marks brotli in any case, and the member keeps the name's case.
+        let shouted = dir.path().join("NOTES.TXT.BR");
+        std::fs::write(&shouted, &brotli).unwrap();
+        assert_eq!(super::members(&shouted).unwrap(), ["NOTES.TXT.BR"]);
+
+        // The same bytes under another name are not an archive vendor reads.
+        let unnamed = dir.path().join("notes.bin");
+        std::fs::write(&unnamed, &brotli).unwrap();
+        assert!(super::members(&unnamed).is_err());
+    }
+
+    #[test]
+    fn a_long_window_zstd_frame_extracts() {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
+        encoder.long_distance_matching(true).unwrap();
+        encoder.window_log(31).unwrap();
+        encoder.write_all(b"long range").unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt.zst");
+        std::fs::write(&path, compressed).unwrap();
+        assert_eq!(super::members(&path).unwrap(), ["notes.txt"]);
+    }
+
+    #[test]
+    fn a_damaged_zstd_stream_names_the_format_that_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut compressed = compress("zst", &vec![b'q'; 4096]);
+        compressed.truncate(compressed.len() - 4);
+        let path = dir.path().join("notes.txt.zst");
+        std::fs::write(&path, compressed).unwrap();
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot decompress the zstd data: "),
+            "{error}"
+        );
+    }
+
+    /// RAR test archives. `WinRAR` 7 made the RAR 5 pair from `tool/bin/tool` ("hi"),
+    /// `tool/README` ("docs") and an empty `tool/empty/`, once plain and once solid. RAR 4 comes
+    /// from the `unrar` crate's test data and holds `VERSION`.
+    #[cfg(feature = "rar")]
+    mod rar_fixtures {
+        pub const TOOL: &[u8] = include_bytes!("../tests/fixtures/rar/tool.rar");
+        pub const TOOL_SOLID: &[u8] = include_bytes!("../tests/fixtures/rar/tool_solid.rar");
+        pub const RAR4: &[u8] = include_bytes!("../tests/fixtures/rar/rar4.rar");
+        /// 4 KiB of random bytes, stored uncompressed as `blob.bin`.
+        pub const BLOB: &[u8] = include_bytes!("../tests/fixtures/rar/blob.rar");
+        /// `pkg/a.bin`, and `pkg/b.bin` stored as a reference to it (`rar -oi`). Both hold the
+        /// same 2 KiB.
+        pub const REFERENCE: &[u8] = include_bytes!("../tests/fixtures/rar/reference.rar");
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_4_and_5_are_sniffed_from_their_magic_bytes() {
+        assert_eq!(sniff(rar_fixtures::TOOL), Some(ArchiveKind::Rar));
+        assert_eq!(sniff(rar_fixtures::RAR4), Some(ArchiveKind::Rar));
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_5_archives_extract_list_and_select() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("tool.rar", rar_fixtures::TOOL),
+            ("tool_solid.rar", rar_fixtures::TOOL_SOLID),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+
+            let mut listed = super::members(&path).unwrap();
+            listed.sort();
+            assert_eq!(listed, ["tool/README", "tool/bin/tool"], "{name}");
+
+            let all = dir.path().join(format!("all-{name}"));
+            extract(&path, &all).unwrap();
+            assert_eq!(std::fs::read(all.join("tool/README")).unwrap(), b"docs");
+            assert_eq!(std::fs::read(all.join("tool/bin/tool")).unwrap(), b"hi");
+            assert!(all.join("tool/empty").is_dir(), "{name}");
+
+            let picked = dir.path().join(format!("picked-{name}"));
+            super::extract_members(&path, &picked, &["tool/bin/tool".to_owned()]).unwrap();
+            assert_eq!(std::fs::read(picked.join("tool/bin/tool")).unwrap(), b"hi");
+            assert!(!picked.join("tool/README").exists(), "{name}");
+        }
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn a_rar_file_reference_extracts_where_unrar_can_find_its_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ref.rar");
+        std::fs::write(&path, rar_fixtures::REFERENCE).unwrap();
+
+        let mut listed = super::members(&path).unwrap();
+        listed.sort();
+        assert_eq!(listed, ["pkg/a.bin", "pkg/b.bin"]);
+
+        let out = dir.path().join("out");
+        let extracted = super::extract_members(&path, &out, &["pkg/b.bin".to_owned()]);
+        if cfg!(any(target_os = "linux", target_os = "netbsd")) {
+            let error = extracted.unwrap_err().to_string();
+            assert!(error.contains("`rar -oi`"), "{error}");
+            return;
+        }
+        extracted.unwrap();
+        let copy = std::fs::read(out.join("pkg/b.bin")).unwrap();
+        assert_eq!(copy.len(), 2048);
+        assert_eq!(copy, std::fs::read(out.join("pkg/a.bin")).unwrap());
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn rar_4_archives_still_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.rar");
+        std::fs::write(&path, rar_fixtures::RAR4).unwrap();
+
+        assert_eq!(super::members(&path).unwrap(), ["VERSION"]);
+        let out = dir.path().join("out");
+        super::extract_members(&path, &out, &["VERSION".to_owned()]).unwrap();
+        assert!(out.join("VERSION").is_file());
+    }
+
+    #[cfg(feature = "rar")]
+    #[test]
+    fn a_rar_cut_inside_an_entry_says_so() {
+        // `UnRAR` reads a cut at an entry boundary as the archive's end. A short download fails
+        // before it gets here, since the body falls short of its length.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cut.rar");
+        std::fs::write(&path, &rar_fixtures::BLOB[..2048]).unwrap();
+
+        let error = extract(&path, &dir.path().join("out"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("cannot read the RAR archive"), "{error}");
     }
 }

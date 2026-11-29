@@ -1,6 +1,6 @@
 //! Installers: downloads that are run rather than kept.
 //!
-//! A dependency with an `installer` key downloads exactly one file into a staging folder, runs it
+//! A dependency whose `install` key names an installer downloads exactly one file into a staging folder, runs it
 //! silently, and records what it installed in the lockfile. The installer itself is thrown away,
 //! and nothing is written into the dependency folder for it, so a `setup.exe` never lands on
 //! `PATH`.
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Result, VendorError};
 
 mod detect;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) mod package;
 #[cfg(windows)]
 mod windows;
 
@@ -34,6 +36,8 @@ pub enum InstallerKind {
     Msix,
     /// Any other executable. It runs with exactly the `args` the entry gives it.
     Exe,
+    /// A Linux `.deb` or `.rpm`, which the system's package manager installs.
+    Package,
 }
 
 impl InstallerKind {
@@ -46,6 +50,7 @@ impl InstallerKind {
             Self::Msi => "msi",
             Self::Msix => "msix",
             Self::Exe => "exe",
+            Self::Package => "package",
         }
     }
 }
@@ -66,25 +71,50 @@ pub enum Scope {
     Machine,
 }
 
-/// The config's `installer` key: `true`, a type name, or the full form.
+/// The config's `install` key: where the downloaded files go instead of the vendor folder.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
-pub enum InstallerKey {
-    /// `installer: true` runs the file as whatever it turns out to be. `false` turns it off.
-    Flag(bool),
-    /// `installer: inno` names the type outright.
+pub enum InstallKey {
+    /// `install: installer` runs the file as whatever installer it turns out to be, and
+    /// `install: font` installs the files as fonts.
+    Word(Word),
+    /// `install: inno` names the installer's type outright.
     Kind(InstallerKind),
-    /// `installer: { type, args, scope, relaunch }`.
+    /// `install: { type, args, scope, relaunch }`.
     Options(InstallerOptions),
 }
 
-impl InstallerKey {
-    /// What this key asks for, or `None` when it turns installing off.
+/// The words `install` takes: `installer`, which leaves the installer's type to detection, and
+/// `font`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Word {
+    Installer,
+    Font,
+}
+
+impl InstallKey {
+    /// Whether this key installs the files as fonts.
+    #[must_use]
+    pub const fn is_font(&self) -> bool {
+        matches!(self, Self::Word(Word::Font))
+    }
+
+    /// The shortest value that writes this key back to a config.
+    #[must_use]
+    pub fn as_value(&self) -> serde_json::Value {
+        self.options().map_or_else(
+            || serde_json::Value::String("font".to_owned()),
+            |options| options.as_key(),
+        )
+    }
+
+    /// The installer this key runs, if it runs one.
     #[must_use]
     pub fn options(&self) -> Option<InstallerOptions> {
         match self {
-            Self::Flag(false) => None,
-            Self::Flag(true) => Some(InstallerOptions::default()),
+            Self::Word(Word::Installer) => Some(InstallerOptions::default()),
+            Self::Word(Word::Font) => None,
             Self::Kind(kind) => Some(InstallerOptions {
                 kind: Some(*kind),
                 ..InstallerOptions::default()
@@ -114,7 +144,7 @@ pub struct InstallerOptions {
 }
 
 impl InstallerOptions {
-    /// The shortest `installer` value that asks for these options, for writing back to a config.
+    /// The shortest `install` value that asks for these options, for writing back to a config.
     #[must_use]
     pub fn as_key(&self) -> serde_json::Value {
         match self {
@@ -123,14 +153,15 @@ impl InstallerOptions {
                 args,
                 scope: None,
                 relaunch: None,
-            } if args.is_empty() => serde_json::Value::Bool(true),
+            } if args.is_empty() => serde_json::Value::String("installer".to_owned()),
             Self {
                 kind: Some(kind),
                 args,
                 scope: None,
                 relaunch: None,
             } if args.is_empty() => serde_json::Value::String(kind.name().to_owned()),
-            full => serde_json::to_value(full).unwrap_or(serde_json::Value::Bool(true)),
+            full => serde_json::to_value(full)
+                .unwrap_or_else(|_| serde_json::Value::String("installer".to_owned())),
         }
     }
 }
@@ -150,7 +181,7 @@ pub struct Installed {
         skip_serializing_if = "Option::is_none"
     )]
     pub uninstall_key: Option<String>,
-    /// The name Apps & Features shows.
+    /// The name Apps & Features shows. For a Linux package, the manager that installed it.
     #[serde(
         rename = "displayName",
         default,
@@ -201,6 +232,12 @@ pub fn install(
             file: file_name(path),
         })?,
     };
+    if kind == InstallerKind::Package {
+        #[cfg(target_os = "linux")]
+        return package::install(path, reinstall);
+        #[cfg(not(target_os = "linux"))]
+        return Err(VendorError::PackagesUnsupported);
+    }
     #[cfg(windows)]
     {
         windows::install(name, path, version, reinstall, kind, options, previous)
@@ -252,10 +289,13 @@ pub fn is_present(installed: &Installed) -> bool {
     windows::is_present(installed)
 }
 
-/// Off Windows there is nothing to look an install up in, so it counts as present.
+/// Off Windows only a Linux package can be looked up. Anything else counts as present.
 #[cfg(not(windows))]
 #[must_use]
-pub const fn is_present(_installed: &Installed) -> bool {
+pub fn is_present(installed: &Installed) -> bool {
+    if cfg!(target_os = "linux") && installed.kind == InstallerKind::Package {
+        return package::is_present(installed);
+    }
     true
 }
 
@@ -273,7 +313,7 @@ pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
     windows::uninstall(name, installed)
 }
 
-/// Off Windows no installer ran, so there is no uninstaller to run either.
+/// System packages are removed through a workspace's local ownership record.
 ///
 /// # Errors
 ///
@@ -292,16 +332,18 @@ fn file_name(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{InstallerKey, InstallerKind, InstallerOptions, Scope};
+    use super::{InstallKey, InstallerKind, InstallerOptions, Scope};
 
-    fn key(json: &str) -> InstallerKey {
+    fn key(json: &str) -> InstallKey {
         serde_json::from_str(json).unwrap()
     }
 
     #[test]
     fn every_form_of_the_key_parses() {
-        assert_eq!(key("true").options(), Some(InstallerOptions::default()));
-        assert_eq!(key("false").options(), None);
+        assert_eq!(
+            key(r#""installer""#).options(),
+            Some(InstallerOptions::default())
+        );
         assert_eq!(
             key(r#""inno""#).options().unwrap().kind,
             Some(InstallerKind::Inno)
@@ -321,7 +363,7 @@ mod tests {
         assert_eq!(options.as_key(), serde_json::json!({ "relaunch": true }));
         assert_eq!(
             InstallerOptions::default().as_key(),
-            serde_json::json!(true)
+            serde_json::json!("installer")
         );
     }
 
@@ -337,7 +379,11 @@ mod tests {
 
     #[test]
     fn an_unknown_type_or_field_is_refused() {
-        assert!(serde_json::from_str::<InstallerKey>(r#""wix""#).is_err());
-        assert!(serde_json::from_str::<InstallerKey>(r#"{"silent":true}"#).is_err());
+        assert!(serde_json::from_str::<InstallKey>(r#""wix""#).is_err());
+        assert!(serde_json::from_str::<InstallKey>(r#"{"silent":true}"#).is_err());
+        assert!(serde_json::from_str::<InstallKey>("true").is_err());
+        let font: InstallKey = serde_json::from_str(r#""font""#).unwrap();
+        assert!(font.is_font() && font.options().is_none());
+        assert_eq!(font.as_value(), serde_json::json!("font"));
     }
 }
