@@ -26,7 +26,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Rebuild the shims
-        run: cargo xtask shim
+        run: cargo run --locked --package xtask --quiet -- shim
 
       - name: Compare with the committed ones
         shell: bash

@@ -47,19 +47,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       # The build without the default `rar` feature needs no C++ compiler.
       - name: Cargo check without rar
-        run: cargo check --package vendorfiles --no-default-features
+        run: cargo check --locked --package vendorfiles --no-default-features
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       # winshim's launcher builds only with its feature, and only on Windows.
       - name: Launcher tests
         if: runner.os == 'Windows'
-        run: cargo test --package winshim --features launcher
+        run: cargo test --locked --package winshim --features launcher
 
   # `rust-version` is what crates.io users build with, so the workspace has to compile on it, not
   # only on the pinned toolchain.
@@ -84,10 +84,10 @@ jobs:
           key: msrv
 
       - name: Cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       - name: Cargo check without rar
-        run: cargo check --package vendorfiles --no-default-features
+        run: cargo check --locked --package vendorfiles --no-default-features
 
   # The Linux release binary is statically linked against musl so it runs on distributions
   # older than the runner's glibc (see release.yml). Nothing else builds that target, so
@@ -155,11 +155,11 @@ jobs:
       # The README's YAML and TOML examples are generated from the JSON beside them; this fails
       # when they no longer match it.
       - name: README examples
-        run: cargo run -p xtask -- readme --check
+        run: cargo run --locked -p xtask -- readme --check
 
       - name: Clippy
         run: >
-          cargo clippy --all-targets --all-features
+          cargo clippy --locked --all-targets --all-features
           -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery -D warnings
 
   clippy-sarif:
@@ -186,7 +186,7 @@ jobs:
 
       - name: Clippy (SARIF)
         run: >
-          cargo clippy --all-targets --all-features --message-format=json
+          cargo clippy --locked --all-targets --all-features --message-format=json
           -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery
           | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
         continue-on-error: true

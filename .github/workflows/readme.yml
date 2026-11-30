@@ -34,4 +34,4 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: README examples
-        run: cargo run -p xtask -- readme --check
+        run: cargo run --locked -p xtask -- readme --check
