@@ -237,9 +237,15 @@ struct Running {
     image: PathBuf,
 }
 
+/// `path` as Windows compares it: case-folded, with no trailing separator.
+fn folded(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy().to_lowercase();
+    PathBuf::from(text.trim_end_matches(['\\', '/']))
+}
+
 /// Every process, other than this one, that runs from inside `folder`.
 fn running_from(folder: &Path) -> Vec<Running> {
-    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let lower = folded;
     let folder = lower(&std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned()));
     let own = std::process::id();
     shell::processes()

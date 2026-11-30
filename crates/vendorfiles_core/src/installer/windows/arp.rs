@@ -62,10 +62,12 @@ impl Entry {
 
     /// The folder the program is installed in.
     ///
-    /// Read from `InstallLocation`, or else from where its icon or uninstaller lives. A folder
-    /// that holds other programs too, like `Program Files` or `System32`, never counts.
+    /// Read from `InstallLocation`, or else from where its icon or uninstaller lives. It has to
+    /// hold the program or its uninstaller. A folder that holds other programs too, like
+    /// `Program Files`, `AppData\Local` or `System32`, never counts.
     #[must_use]
     pub fn folder(&self) -> Option<PathBuf> {
+        let program = self.program();
         let uninstaller = self
             .uninstall
             .as_deref()
@@ -74,9 +76,13 @@ impl Entry {
             .install_location
             .as_deref()
             .map(|location| PathBuf::from(location.trim_matches('"')))
-            .or_else(|| self.program()?.parent().map(Path::to_path_buf))
-            .or_else(|| uninstaller?.parent().map(Path::to_path_buf))?;
-        own_folder(&folder).then_some(folder)
+            .or_else(|| program.as_deref()?.parent().map(Path::to_path_buf))
+            .or_else(|| uninstaller.as_deref()?.parent().map(Path::to_path_buf))?;
+        let inside = |file: Option<&Path>| {
+            file.is_some_and(|file| super::folded(file).starts_with(super::folded(&folder)))
+        };
+        let holds = inside(program.as_deref()) || inside(uninstaller.as_deref());
+        (holds && own_folder(&folder)).then_some(folder)
     }
 
     const fn visible(&self) -> bool {
@@ -84,19 +90,51 @@ impl Entry {
     }
 }
 
-/// Whether a folder plausibly belongs to one program: two levels deep at least, and outside the
-/// Windows folder.
+/// Whether a folder plausibly belongs to one program: two levels deep at least, outside the
+/// Windows folder, and not one of the folders every program shares.
 fn own_folder(folder: &Path) -> bool {
     use std::path::Component;
     let depth = folder
         .components()
         .filter(|part| matches!(part, Component::Normal(_)))
         .count();
-    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-    let windows = std::env::var_os("SystemRoot").map(|root| lower(Path::new(&root)));
+    let folder = super::folded(folder);
+    let windows = std::env::var_os("SystemRoot").map(|root| super::folded(Path::new(&root)));
     folder.is_absolute()
         && depth >= 2
-        && !windows.is_some_and(|root| lower(folder).starts_with(root))
+        && !windows.is_some_and(|root| folder.starts_with(root))
+        && !shared_folders().contains(&folder)
+}
+
+/// The folders many programs install into, like `Program Files` and the user's `AppData`.
+fn shared_folders() -> Vec<PathBuf> {
+    const VARIABLES: [&str; 11] = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "CommonProgramW6432",
+        "ProgramData",
+        "PUBLIC",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ];
+    let mut shared: Vec<PathBuf> = VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(PathBuf::from))
+        .collect();
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        let data = profile.join("AppData");
+        shared.extend(["Local", "LocalLow", "Roaming"].map(|part| data.join(part)));
+        shared.push(data.join("Local").join("Programs"));
+        shared.push(data);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        shared.push(local.join("Programs"));
+    }
+    shared.iter().map(|path| super::folded(path)).collect()
 }
 
 fn hive(name: &str) -> Option<&'static Key> {
@@ -275,8 +313,11 @@ mod tests {
             qbittorrent.folder(),
             Some(r"C:\Program Files\qBittorrent".into())
         );
-        qbittorrent.install_location = Some(r"D:\Apps\qBittorrent".to_owned());
-        assert_eq!(qbittorrent.folder(), Some(r"D:\Apps\qBittorrent".into()));
+        qbittorrent.install_location = Some(r"C:\Program Files\qBittorrent\".to_owned());
+        assert_eq!(
+            qbittorrent.folder(),
+            Some(r"C:\Program Files\qBittorrent\".into())
+        );
     }
 
     #[test]
@@ -286,6 +327,19 @@ mod tests {
         assert_eq!(shared.folder(), None);
         shared.install_location = Some(r"C:\Program Files\".to_owned());
         assert_eq!(shared.folder(), None);
+
+        // Some Squirrel installers name the whole of `AppData\Local`.
+        let local = std::env::var("LOCALAPPDATA").unwrap();
+        let mut squirrel = entry(r"HKCU\x\app", "App", "1");
+        squirrel.display_icon = Some(format!(r"{local}\app\app.exe"));
+        squirrel.install_location = Some(local.clone());
+        assert_eq!(squirrel.folder(), None);
+        squirrel.install_location = Some(format!(r"{local}\app\"));
+        assert!(squirrel.folder().is_some());
+
+        // A location that holds neither the program nor its uninstaller is someone else's.
+        squirrel.install_location = Some(r"D:\Tools\Other".to_owned());
+        assert_eq!(squirrel.folder(), None);
     }
 
     #[test]
