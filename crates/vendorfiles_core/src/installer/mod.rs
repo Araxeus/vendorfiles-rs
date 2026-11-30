@@ -76,6 +76,8 @@ pub enum Scope {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum InstallKey {
+    /// `install: true` is `install: installer`, and `install: false` installs nothing.
+    Bool(bool),
     /// `install: installer` runs the file as whatever installer it turns out to be, and
     /// `install: font` installs the files as fonts.
     Word(Word),
@@ -104,18 +106,19 @@ impl InstallKey {
     /// The shortest value that writes this key back to a config.
     #[must_use]
     pub fn as_value(&self) -> serde_json::Value {
-        self.options().map_or_else(
-            || serde_json::Value::String("font".to_owned()),
-            |options| options.as_key(),
-        )
+        match self {
+            Self::Bool(false) => serde_json::Value::Bool(false),
+            Self::Word(Word::Font) => serde_json::Value::String("font".to_owned()),
+            _ => self.options().unwrap_or_default().as_key(),
+        }
     }
 
     /// The installer this key runs, if it runs one.
     #[must_use]
     pub fn options(&self) -> Option<InstallerOptions> {
         match self {
-            Self::Word(Word::Installer) => Some(InstallerOptions::default()),
-            Self::Word(Word::Font) => None,
+            Self::Bool(true) | Self::Word(Word::Installer) => Some(InstallerOptions::default()),
+            Self::Bool(false) | Self::Word(Word::Font) => None,
             Self::Kind(kind) => Some(InstallerOptions {
                 kind: Some(*kind),
                 ..InstallerOptions::default()
@@ -467,6 +470,10 @@ mod tests {
             key(r#""installer""#).options(),
             Some(InstallerOptions::default())
         );
+        assert_eq!(key("true").options(), Some(InstallerOptions::default()));
+        assert_eq!(key("true").as_value(), serde_json::json!("installer"));
+        assert_eq!(key("false").options(), None);
+        assert_eq!(key("false").as_value(), serde_json::json!(false));
         assert_eq!(
             key(r#""inno""#).options().unwrap().kind,
             Some(InstallerKind::Inno)
@@ -504,7 +511,6 @@ mod tests {
     fn an_unknown_type_or_field_is_refused() {
         assert!(serde_json::from_str::<InstallKey>(r#""wix""#).is_err());
         assert!(serde_json::from_str::<InstallKey>(r#"{"silent":true}"#).is_err());
-        assert!(serde_json::from_str::<InstallKey>("true").is_err());
         let font: InstallKey = serde_json::from_str(r#""font""#).unwrap();
         assert!(font.is_font() && font.options().is_none());
         assert_eq!(font.as_value(), serde_json::json!("font"));

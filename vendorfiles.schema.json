@@ -242,8 +242,9 @@
       }
     },
     "install": {
-      "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",
+      "description": "Where the downloaded files go instead of the vendor folder. `true` or `installer` runs the one downloaded file as an installer whose type is detected from the file: a Windows setup, or a Linux .deb or .rpm. `false` installs nothing. `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope.",
       "oneOf": [
+        { "type": "boolean" },
         { "const": "installer" },
         { "const": "font" },
         { "$ref": "#/definitions/installerType" },

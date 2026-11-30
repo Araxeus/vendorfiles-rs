@@ -2012,6 +2012,9 @@ mod tests {
         dep(&format!(r#"{{{base},"files":"{{release}}/setup.exe"}}"#))
             .validate("Foo")
             .unwrap();
+        dep(r#"{"repository":"https://github.com/a/b","files":"setup.exe","install":true}"#)
+            .validate("Foo")
+            .unwrap();
         // One member out of an archive is one file too.
         dep(&format!(
             r#"{{{base},"files":{{"{{release}}/a.zip":["setup.exe"]}}}}"#
@@ -2030,11 +2033,11 @@ mod tests {
         );
         assert_eq!(
             err(r#"{"repository":"https://github.com/a/b","files":"a","install":{"silent":true}}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            "config key 'vendorDependencies.Foo.install' must be true, false, 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
         assert_eq!(
-            err(r#"{"repository":"https://github.com/a/b","files":"a","install":true}"#),
-            "config key 'vendorDependencies.Foo.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
+            err(r#"{"repository":"https://github.com/a/b","files":"a","install":1}"#),
+            "config key 'vendorDependencies.Foo.install' must be true, false, 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or { type, args, scope, relaunch }"
         );
     }
 
