@@ -4,17 +4,57 @@ on:
   push:
     tags: ['v*']
 
+permissions:
+  contents: read
+
+# One run per tag, and a running release is never cancelled halfway.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: full
 
 jobs:
+  # A tag that does not name the crate version, or that points off main, builds nothing.
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history, so the tagged commit can be found on main.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      - name: Tag matches the crate version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "vendorfiles") | .version')
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match the crate version $version"
+            exit 1
+          fi
+
+      - name: Tagged commit is on main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main"
+            exit 1
+          fi
+
   build:
     name: build ${{ matrix.name }} (${{ matrix.os }})
+    needs: verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    permissions:
-      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -36,17 +76,25 @@ jobs:
             target: x86_64-pc-windows-msvc
             extension: zip
 
+    env:
+      TARGET: ${{ matrix.target }}
+
+    # No build cache: a cache restored from another run would feed the attested binaries.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install && rustup target add ${{ matrix.target }}
+        shell: bash
+        run: rustup toolchain install && rustup target add "$TARGET"
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: ${{ matrix.target }}
+      # Panic messages keep source paths even with `strip`, so the runner's paths are rewritten.
+      - name: Remap build paths
+        shell: bash
+        run: |
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          echo "RUSTFLAGS=--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$cargo_home=/cargo" >> "$GITHUB_ENV"
 
       # `unrar` is C++, and `zstd-sys` and `ring` are C. Zig carries a C and C++ toolchain
       # with musl's libc and libc++, so all three link into one static binary. Ubuntu's
@@ -66,18 +114,19 @@ jobs:
 
       - name: Build
         if: matrix.target != 'x86_64-unknown-linux-musl'
-        run: cargo build --release --locked --package vendorfiles --target ${{ matrix.target }}
+        shell: bash
+        run: cargo build --release --locked --package vendorfiles --target "$TARGET"
 
       - name: Build (static Linux)
         if: matrix.target == 'x86_64-unknown-linux-musl'
-        run: cargo zigbuild --release --locked --package vendorfiles --target ${{ matrix.target }}
+        run: cargo zigbuild --release --locked --package vendorfiles --target "$TARGET"
 
       # The failure this guards against is silent: a dynamically linked binary is built, tarred
       # and published exactly like a static one, and only fails on the user's machine.
       - name: Check the Linux binary is static
         if: matrix.target == 'x86_64-unknown-linux-musl'
         run: |
-          binary=target/${{ matrix.target }}/release/vendor
+          binary=target/$TARGET/release/vendor
           file "$binary"
           if readelf --dynamic "$binary" | grep -q NEEDED; then
             echo "::error::$binary links a shared library, so it carries a glibc floor"
@@ -88,16 +137,23 @@ jobs:
       - name: Get filename
         id: filename
         shell: sh
-        run: echo "FILENAME=vendor_${GITHUB_REF#refs/tags/}_${{ matrix.name }}.${{ matrix.extension }}" >> "$GITHUB_OUTPUT"
+        env:
+          NAME: ${{ matrix.name }}
+          EXTENSION: ${{ matrix.extension }}
+        run: echo "FILENAME=vendor_${GITHUB_REF#refs/tags/}_${NAME}.${EXTENSION}" >> "$GITHUB_OUTPUT"
 
       - name: Tar (Unix)
         if: matrix.os != 'windows-latest'
-        run: tar czf ${{ steps.filename.outputs.FILENAME }} -C target/${{ matrix.target }}/release vendor
+        env:
+          FILENAME: ${{ steps.filename.outputs.FILENAME }}
+        run: tar czf "$FILENAME" -C "target/$TARGET/release" vendor
 
       - name: Zip (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: Compress-Archive -Path target/${{ matrix.target }}/release/vendor.exe ${{ steps.filename.outputs.FILENAME }} -Force
+        env:
+          FILENAME: ${{ steps.filename.outputs.FILENAME }}
+        run: Compress-Archive -Path "target/$env:TARGET/release/vendor.exe" $env:FILENAME -Force
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -111,7 +167,7 @@ jobs:
     name: publish
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     permissions:
       contents: write
       id-token: write
