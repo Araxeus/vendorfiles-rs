@@ -135,7 +135,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
     let (file, kind) = open_sniffed(archive)?;
     match kind {
         Some(ArchiveKind::Zip) | None => unzip(BufReader::new(file), dest, None),
-        Some(ArchiveKind::Crx) => unzip_crx(archive, dest),
+        Some(ArchiveKind::Crx) => unzip(crx_zip(archive)?, dest, None),
         Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, None),
         Some(ArchiveKind::Compressed(compression)) => {
             uncompress(archive, compression, file, dest, None)
@@ -182,16 +182,7 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
         Some(ArchiveKind::Zip) | None => {
             unzip(BufReader::new(file), dest, Some(&mut selection))?;
         }
-        Some(ArchiveKind::Crx) => {
-            let bytes = std::fs::read(archive)?;
-            let start = crx_payload_offset(&bytes)
-                .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-            unzip(
-                std::io::Cursor::new(&bytes[start..]),
-                dest,
-                Some(&mut selection),
-            )?;
-        }
+        Some(ArchiveKind::Crx) => unzip(crx_zip(archive)?, dest, Some(&mut selection))?,
         Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, Some(&mut selection))?,
         Some(ArchiveKind::Compressed(compression)) => {
             uncompress(archive, compression, file, dest, Some(&mut selection))?;
@@ -563,12 +554,7 @@ pub fn members(archive: &Path) -> Result<Vec<String>> {
     let (file, kind) = open_sniffed(archive)?;
     match kind {
         Some(ArchiveKind::Zip) | None => zip_names(BufReader::new(file)),
-        Some(ArchiveKind::Crx) => {
-            let bytes = std::fs::read(archive)?;
-            let start = crx_payload_offset(&bytes)
-                .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-            zip_names(std::io::Cursor::new(&bytes[start..]))
-        }
+        Some(ArchiveKind::Crx) => zip_names(crx_zip(archive)?),
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
@@ -1126,30 +1112,73 @@ mod rar {
     }
 }
 
-/// Unwraps a CRX container and extracts the ZIP inside it.
-fn unzip_crx(archive: &Path, dest: &Path) -> Result<()> {
-    let bytes = std::fs::read(archive)?;
-    let zip_start = crx_payload_offset(&bytes)
+/// The ZIP inside a CRX container, read in place.
+fn crx_zip(archive: &Path) -> Result<Offset<BufReader<File>>> {
+    let mut file = File::open(archive)?;
+    let head = read_head(&mut file)?;
+    let length = file.metadata()?.len();
+    let start = crx_payload_offset(&head)
+        .filter(|start| *start <= length)
         .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-    unzip(std::io::Cursor::new(&bytes[zip_start..]), dest, None)
+    Ok(Offset::new(BufReader::new(file), start)?)
 }
 
 /// Byte offset of the ZIP payload inside a CRX file, for both CRX2 and CRX3 layouts.
+///
+/// `header` needs the first 16 bytes. The offset may still lie past the end of the file.
 #[must_use]
-pub fn crx_payload_offset(bytes: &[u8]) -> Option<usize> {
-    let le = |at: usize| -> Option<usize> {
-        let slice: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
-        usize::try_from(u32::from_le_bytes(slice)).ok()
+pub fn crx_payload_offset(header: &[u8]) -> Option<u64> {
+    let le = |at: usize| -> Option<u64> {
+        let slice: [u8; 4] = header.get(at..at + 4)?.try_into().ok()?;
+        Some(u64::from(u32::from_le_bytes(slice)))
     };
-    if !bytes.starts_with(b"Cr24") {
+    if !header.starts_with(b"Cr24") {
         return None;
     }
     match le(4)? {
-        2 => Some(16 + le(8)? + le(12)?),
-        3 => Some(12 + le(8)?),
+        2 => 16_u64.checked_add(le(8)?)?.checked_add(le(12)?),
+        3 => 12_u64.checked_add(le(8)?),
         _ => None,
     }
-    .filter(|offset| *offset <= bytes.len())
+}
+
+/// A reader over `inner` that starts `start` bytes in, so a ZIP inside a container reads as a
+/// ZIP of its own.
+struct Offset<R> {
+    inner: R,
+    start: u64,
+}
+
+impl<R: Seek> Offset<R> {
+    fn new(mut inner: R, start: u64) -> std::io::Result<Self> {
+        inner.seek(SeekFrom::Start(start))?;
+        Ok(Self { inner, start })
+    }
+}
+
+impl<R: Read> Read for Offset<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Offset<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a seek before the start of the ZIP",
+            )
+        };
+        let position = match position {
+            SeekFrom::Start(at) => SeekFrom::Start(self.start.checked_add(at).ok_or_else(invalid)?),
+            relative => relative,
+        };
+        self.inner
+            .seek(position)?
+            .checked_sub(self.start)
+            .ok_or_else(invalid)
+    }
 }
 
 #[cfg(test)]
@@ -1796,6 +1825,21 @@ mod tests {
             .unwrap();
         writer.write_all(b"hi").unwrap();
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_crx_whose_payload_starts_past_its_end_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&2u32.to_le_bytes());
+        crx.extend_from_slice(&u32::MAX.to_le_bytes());
+        crx.extend_from_slice(&u32::MAX.to_le_bytes());
+        let path = dir.path().join("ext.crx");
+        std::fs::write(&path, &crx).unwrap();
+        assert_eq!(crx_payload_offset(&crx), Some(16 + 2 * u64::from(u32::MAX)));
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert_eq!(error, "unsupported CRX header");
     }
 
     #[test]
