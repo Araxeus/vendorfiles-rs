@@ -1279,6 +1279,15 @@ async fn download_urls(
     progress: &progress::Dependency,
 ) -> Result<()> {
     let specs = flatten_files(&dependency.files);
+    for spec in &specs {
+        let url = source.download_url(&spec.input, version);
+        let verified = source.checksum().is_some() && source.is_url_download(&spec.input, version);
+        if !verified && url.to_ascii_lowercase().starts_with("http://") {
+            ui::warning(format!(
+                "{url} is plain http with no published checksum, so nothing checks what it serves"
+            ));
+        }
+    }
     progress.status(format!("downloading {} file(s)", specs.len()));
     let saved = futures_util::future::try_join_all(specs.iter().map(|spec| async {
         match listed(plan, spec) {
