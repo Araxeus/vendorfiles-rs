@@ -146,12 +146,36 @@ function Install-Binary($repository, $folder) {
     New-Item -ItemType Directory -Path $work | Out-Null
     try {
         $archive = Join-Path $work 'vendor.zip'
-        $version = $tag.Substring(1)
-        Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/vendor_v${version}_windows.zip" -OutFile $archive
+        $name = "vendor_$($tag)_windows.zip"
+        Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/$name" -OutFile $archive
+        Test-Download $repository $tag $name $archive
         Expand-Archive -LiteralPath $archive -DestinationPath $work
         Move-Item -LiteralPath (Join-Path $work 'vendor.exe') -Destination $folder
     } finally {
         Remove-Item -LiteralPath $work -Recurse -Force
+    }
+}
+
+# Checks a download against the release's SHA256SUMS. Releases older than that file only warn.
+function Test-Download($repository, $tag, $name, $file) {
+    $sums = Join-Path (Split-Path -Parent $file) 'SHA256SUMS'
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri "$repository/releases/download/$tag/SHA256SUMS" -OutFile $sums
+    } catch {
+        Write-Warning "$tag has no SHA256SUMS, so the download is not verified"
+        return
+    }
+    $expected = $null
+    foreach ($line in [IO.File]::ReadAllLines($sums)) {
+        $hash, $listed = $line -split '\s+\*?', 2
+        if ($listed -eq $name) { $expected = $hash }
+    }
+    if (-not $expected) {
+        throw "the SHA256SUMS of $tag does not list $name"
+    }
+    # -ne ignores case, and Get-FileHash prints upper case.
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $expected) {
+        throw "$name does not match its checksum in SHA256SUMS"
     }
 }
 
