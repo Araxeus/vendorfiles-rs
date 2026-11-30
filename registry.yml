@@ -138,6 +138,28 @@ programs:
       linux-x86_64: x86_64-unknown-linux-gnu
       linux-aarch64: aarch64-unknown-linux-gnu
 
+  # The Windows build is a zip and the others are tar.xz, so each host is spelled out.
+  mcat:
+    description: "Terminal viewer for images, video, PDF, Markdown and Office documents"
+    repository: https://github.com/Skardyy/mcat
+    # No windows-aarch64: upstream builds only x86_64 for Windows.
+    targets:
+      windows-x86_64:
+        asset: "{release}/mcat-v{version}-x86_64-pc-windows-msvc.zip"
+        member: "mcat-v{version}-x86_64-pc-windows-msvc/mcat.exe"
+      macos-x86_64:
+        asset: "{release}/mcat-v{version}-x86_64-apple-darwin.tar.xz"
+        member: "mcat-v{version}-x86_64-apple-darwin/mcat"
+      macos-aarch64:
+        asset: "{release}/mcat-v{version}-aarch64-apple-darwin.tar.xz"
+        member: "mcat-v{version}-aarch64-apple-darwin/mcat"
+      linux-x86_64:
+        asset: "{release}/mcat-v{version}-x86_64-unknown-linux-gnu.tar.xz"
+        member: "mcat-v{version}-x86_64-unknown-linux-gnu/mcat"
+      linux-aarch64:
+        asset: "{release}/mcat-v{version}-aarch64-unknown-linux-gnu.tar.xz"
+        member: "mcat-v{version}-aarch64-unknown-linux-gnu/mcat"
+
   hyperfine:
     description: "Command-line benchmarking tool that times and compares commands"
     repository: https://github.com/sharkdp/hyperfine
@@ -451,6 +473,39 @@ programs:
       linux-aarch64:
         asset: "{release}/ruff-aarch64-unknown-linux-gnu.tar.gz"
         member: "ruff-aarch64-unknown-linux-gnu/ruff"
+
+  # The Windows zips hold the binaries at the top, and the tarballs inside a folder.
+  uv:
+    description: "Python package, project and version manager replacing pip and venv"
+    aliases: [uvx]
+    repository: https://github.com/astral-sh/uv
+    targets:
+      windows-x86_64:
+        asset: "{release}/uv-x86_64-pc-windows-msvc.zip"
+        member: [uv.exe, uvx.exe, uvw.exe]
+      windows-aarch64:
+        asset: "{release}/uv-aarch64-pc-windows-msvc.zip"
+        member: [uv.exe, uvx.exe, uvw.exe]
+      macos-x86_64:
+        asset: "{release}/uv-x86_64-apple-darwin.tar.gz"
+        member:
+          "uv-x86_64-apple-darwin/uv": uv
+          "uv-x86_64-apple-darwin/uvx": uvx
+      macos-aarch64:
+        asset: "{release}/uv-aarch64-apple-darwin.tar.gz"
+        member:
+          "uv-aarch64-apple-darwin/uv": uv
+          "uv-aarch64-apple-darwin/uvx": uvx
+      linux-x86_64:
+        asset: "{release}/uv-x86_64-unknown-linux-gnu.tar.gz"
+        member:
+          "uv-x86_64-unknown-linux-gnu/uv": uv
+          "uv-x86_64-unknown-linux-gnu/uvx": uvx
+      linux-aarch64:
+        asset: "{release}/uv-aarch64-unknown-linux-gnu.tar.gz"
+        member:
+          "uv-aarch64-unknown-linux-gnu/uv": uv
+          "uv-aarch64-unknown-linux-gnu/uvx": uvx
 
   # No windows-aarch64: upstream builds Windows only for x86_64.
   atuin:

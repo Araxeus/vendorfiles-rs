@@ -2359,7 +2359,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (201)</summary>
+<summary>Programs you can add by name (203)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2470,6 +2470,7 @@ list is out of date.
 | [lnav](https://github.com/tstack/lnav) |  | Log file viewer that merges, filters and queries logs with SQL | Windows, macOS arm64, Linux |
 | [localsend](https://github.com/localsend/localsend) |  | Share files to nearby devices over the local network, like AirDrop | Windows x64, Linux x64 (installer on Windows) |
 | [ls-interactive](https://github.com/Araxeus/ls-interactive) | `lsi` | Interactive ls for browsing files and navigating directories | All |
+| [mcat](https://github.com/Skardyy/mcat) |  | Terminal viewer for images, video, PDF, Markdown and Office documents | Windows x64, macOS, Linux |
 | [mdbook](https://github.com/rust-lang/mdBook) |  | Create books and documentation sites from Markdown files | Windows x64, macOS, Linux |
 | [micro](https://github.com/zyedidia/micro) |  | Terminal text editor with familiar keys and mouse support, a modern nano | All |
 | [miniserve](https://github.com/svenstaro/miniserve) |  | Serve files and folders over HTTP from the command line, with uploads | Windows x64, macOS, Linux |
@@ -2541,6 +2542,7 @@ list is out of date.
 | [typos](https://github.com/crate-ci/typos) |  | Source code spell checker that finds and fixes typos, fast enough for CI | All |
 | [typst](https://github.com/typst/typst) |  | Markup typesetting for papers and documents, a LaTeX alternative | All |
 | [upx](https://github.com/upx/upx) |  | Executable packer that compresses binaries to shrink their size | Windows x64, Linux |
+| [uv](https://github.com/astral-sh/uv) | `uvx` | Python package, project and version manager replacing pip and venv | All |
 | [vault](https://releases.hashicorp.com/) |  | HashiCorp secrets manager CLI and server for keys, tokens and passwords | Windows x64, macOS, Linux |
 | [vegeta](https://github.com/tsenart/vegeta) |  | HTTP load testing tool and library at a constant request rate | All |
 | [vendor-skill](https://github.com/Araxeus/vendorfiles-rs) | `vendorfiles-skill` | Skill that teaches AI coding agents like Claude Code to use vendor | All |
