@@ -872,6 +872,18 @@ fn dry_run_flags_refuse_what_they_cannot_do() {
             "can't be combined with --dry-run",
         ),
         (
+            vec!["update", "tool", "--pr"],
+            "--pr summarises a whole-project update, so it can't be combined with names",
+        ),
+        (
+            vec!["add", "--list", "--dry-run"],
+            "--list only searches the registry",
+        ),
+        (
+            vec!["add", "--list", "-n", "x"],
+            "--list only searches the registry",
+        ),
+        (
             vec!["add", "rg", "--dry-run", "--offline", "--refresh"],
             "--refresh re-checks the registry over the network, so it can't be combined with --offline",
         ),

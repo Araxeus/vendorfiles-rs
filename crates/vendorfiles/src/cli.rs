@@ -242,6 +242,8 @@ impl RunFlags {
             Some("--no-install writes the config, so it can't be combined with --dry-run")
         } else if self.pr && self.json {
             Some("--pr and --json both write the summary, so use one of them")
+        } else if self.pr && self.named {
+            Some("--pr summarises a whole-project update, so it can't be combined with names")
         } else {
             None
         }
@@ -249,6 +251,27 @@ impl RunFlags {
 }
 
 impl Command {
+    /// Why the options given cannot be honoured together, if they cannot.
+    #[must_use]
+    pub const fn misuse(&self) -> Option<&'static str> {
+        if let Self::Install {
+            list: true,
+            ref name,
+            ref files,
+            dry_run,
+            offline,
+            allow_installers,
+            ..
+        } = *self
+            && (name.is_some() || files.is_some() || dry_run || offline || allow_installers)
+        {
+            return Some(
+                "--list only searches the registry, so it takes no -n, -f, --dry-run, --offline or --allow-installers",
+            );
+        }
+        self.flags().misuse()
+    }
+
     /// The run flags this command was given.
     #[must_use]
     pub const fn flags(&self) -> RunFlags {

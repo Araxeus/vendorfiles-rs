@@ -89,7 +89,7 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
 /// Loads the workspace and runs the requested command.
 pub async fn dispatch(cli: Cli) -> Result<()> {
     let flags = cli.command.flags();
-    if let Some(complaint) = flags.misuse() {
+    if let Some(complaint) = cli.command.misuse() {
         bail!(complaint);
     }
     if let Some(result) = dispatch_without_workspace(&cli).await {
@@ -97,11 +97,8 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     }
 
     // Set before the session builds its display: `--pr` means stdout is a machine-readable
-    // summary, so nothing should animate. It only applies to a whole-project update, matching
-    // the reference.
-    if flags.pr && !flags.named {
-        vendorfiles_core::ui::set_pr_mode(true);
-    }
+    // summary, so nothing should animate.
+    vendorfiles_core::ui::set_pr_mode(flags.pr);
     let json = flags.json;
     vendorfiles_core::ui::set_json_mode(json);
 
