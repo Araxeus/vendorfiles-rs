@@ -4136,6 +4136,7 @@ dependencies = [
  "open",
  "serde_json",
  "tempfile",
+ "thiserror",
  "tokio",
  "vendorfiles_core",
 ]
