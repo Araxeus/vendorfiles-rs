@@ -16,6 +16,13 @@ static ESCAPES: AtomicBool = AtomicBool::new(true);
 ///
 /// When that fails and output reaches the console, no escapes are written. A pipe or a file
 /// still gets them, as the reference wrote them.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only Windows consoles need switching"
+    )
+)]
 pub fn enable_escapes() {
     #[cfg(windows)]
     if !ratatui::crossterm::ansi_support::supports_ansi() {
