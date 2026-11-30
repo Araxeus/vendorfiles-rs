@@ -77,30 +77,30 @@ pub fn install(
         .and_then(arp::Entry::folder)
         .map(|folder| running_from(&folder))
         .unwrap_or_default();
-    if !running.is_empty() {
-        let program = existing
-            .as_ref()
-            .and_then(|entry| entry.name.clone())
-            .unwrap_or_else(|| name.to_owned());
-        if options.relaunch != Some(true) {
-            return Err(VendorError::InstallerBlocked {
-                name: name.to_owned(),
-                program,
-            });
-        }
-        close(name, &program, &running)?;
+    let program = existing
+        .as_ref()
+        .and_then(|entry| entry.name.clone())
+        .unwrap_or_else(|| name.to_owned());
+    if !running.is_empty() && options.relaunch != Some(true) {
+        return Err(VendorError::InstallerBlocked {
+            name: name.to_owned(),
+            program,
+        });
     }
 
-    let outcome = run_install(
-        name,
-        path,
-        version,
-        kind,
-        options,
-        &before,
-        existing.as_ref(),
-        previous_key,
-    );
+    // A close that fails partway has still closed some, so they are started again either way.
+    let outcome = close(name, &program, &running).and_then(|()| {
+        run_install(
+            name,
+            path,
+            version,
+            kind,
+            options,
+            &before,
+            existing.as_ref(),
+            previous_key,
+        )
+    });
     reopen(&running);
     outcome
 }
@@ -260,6 +260,9 @@ const CLOSE_LIMIT: Duration = Duration::from_secs(30);
 
 /// Closes the running processes and waits until every one has exited.
 fn close(name: &str, program: &str, running: &[Running]) -> Result<()> {
+    if running.is_empty() {
+        return Ok(());
+    }
     let failed = |reason: String| VendorError::InstallerError {
         name: name.to_owned(),
         message: format!("could not close {program}: {reason}"),
