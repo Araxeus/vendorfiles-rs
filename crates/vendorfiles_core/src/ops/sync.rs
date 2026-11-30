@@ -42,6 +42,14 @@ struct Plan {
 
 type DownloadTask = JoinHandle<Result<Prepared>>;
 
+/// What [`Session::run_plans`] did.
+struct Ran {
+    /// Whether any dependency was stale.
+    stale: bool,
+    /// The version each commit moved to, in config order.
+    versions: Vec<Option<String>>,
+}
+
 impl Session {
     /// Walks every dependency, installing or reporting as configured.
     ///
@@ -88,7 +96,10 @@ impl Session {
         };
 
         // Closed before any error leaves, so the outcome rows print above it.
-        let outcome = self.run_plans(plans, &options).await;
+        let outcome = self
+            .run_plans(plans, options.mode, false)
+            .await
+            .map(|ran| ran.stale);
         self.progress.end();
         let outcome = match outcome {
             Ok(stale) if options.mode == Mode::Install => {
@@ -102,15 +113,17 @@ impl Session {
         outcome.map(|_| ())
     }
 
-    /// Runs the three passes and returns whether anything was stale.
-    async fn run_plans(&mut self, plans: Vec<Plan>, options: &SyncOptions) -> Result<bool> {
+    /// Runs the three passes over `plans`, in `mode`.
+    ///
+    /// A dependency already current settles quietly, unless `every` asks for its row too.
+    async fn run_plans(&mut self, plans: Vec<Plan>, mode: Mode, every: bool) -> Result<Ran> {
         let versions = futures_util::future::join_all(
             plans
                 .iter()
                 .map(|plan| self.decide_version(&plan.dependency, &plan.options)),
         )
         .await;
-        self.progress.summary(if options.mode == Mode::Install {
+        self.progress.summary(if mode == Mode::Install {
             "installing"
         } else {
             "checking for updates"
@@ -149,7 +162,7 @@ impl Session {
         let mut untrusted: Option<Box<crate::trust::TrustRequest>> = None;
         for item in &mut prepared {
             match (item.preflight().await, &mut untrusted) {
-                (Err(VendorError::Untrusted(more)), Some(all)) => all.needs.extend(more.needs),
+                (Err(VendorError::Untrusted(others)), Some(all)) => all.needs.extend(others.needs),
                 (Err(VendorError::Untrusted(first)), None) => untrusted = Some(first),
                 (checked, _) => checked?,
             }
@@ -168,50 +181,110 @@ impl Session {
         }
 
         let mut tasks = self.spawn_downloads(prepared, &alone);
-        let committed = self.commit_in_order(&mut tasks).await;
+        let committed = self.commit_in_order(&mut tasks, every).await;
         if committed.is_err() {
             cancel(&tasks);
         }
-        committed.map(|()| stale)
+        committed.map(|versions| Ran { stale, versions })
     }
 
     /// Awaits each download in config order and commits it, stopping at the first error.
+    /// Returns the version each commit moved to.
     ///
     /// Tasks not yet reached stay in `tasks`, so the caller can cancel them.
-    async fn commit_in_order(&mut self, tasks: &mut VecDeque<DownloadTask>) -> Result<()> {
+    async fn commit_in_order(
+        &mut self,
+        tasks: &mut VecDeque<DownloadTask>,
+        every: bool,
+    ) -> Result<Vec<Option<String>>> {
+        let mut versions = Vec::with_capacity(tasks.len());
         while let Some(task) = tasks.pop_front() {
             let prepared = crate::joined(task.await)??;
 
             // A traversal reports only what it affects. `vendor list` shows the rest.
-            if !prepared.needs_update {
+            if !prepared.needs_update && !every {
                 prepared.progress.finish_quietly();
+                versions.push(None);
                 continue;
             }
 
-            self.commit(prepared).await?;
+            versions.push(self.commit(prepared).await?);
         }
-        Ok(())
+        Ok(versions)
     }
 
-    /// Validates every dependency and resolves it, in config order.
-    fn plan(&self, options: &SyncOptions) -> Result<Vec<Plan>> {
+    /// Validates every dependency and resolves it, in config order, with the options a
+    /// traversal under `options` gives it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first invalid entry's error.
+    pub(crate) fn plans(&self, options: &SyncOptions) -> Result<Vec<(Dependency, InstallOptions)>> {
         let mut plans = Vec::with_capacity(self.workspace.dependencies.len());
         for (name, raw) in &self.workspace.dependencies {
             raw.validate(name)?;
             let dependency = raw.resolve(name)?;
-            let progress = Arc::new(self.progress.dependency(name).linked_to(&dependency.link()));
-            plans.push(Plan {
-                options: InstallOptions {
-                    should_update: !dependency.locked && options.should_update,
-                    force: options.force,
-                    new_version: None,
-                    mode: options.mode,
-                },
-                dependency,
-                progress,
-            });
+            let install = InstallOptions {
+                should_update: !dependency.locked && options.should_update,
+                force: options.force,
+                new_version: None,
+                mode: options.mode,
+            };
+            plans.push((dependency, install));
         }
         Ok(plans)
+    }
+
+    /// [`plans`](Self::plans), each with its row.
+    fn plan(&self, options: &SyncOptions) -> Result<Vec<Plan>> {
+        Ok(self
+            .plans(options)?
+            .into_iter()
+            .map(|(dependency, options)| self.queue(dependency, options))
+            .collect())
+    }
+
+    /// `dependency` queued under `options`, with its row.
+    fn queue(&self, dependency: Dependency, options: InstallOptions) -> Plan {
+        let progress = self
+            .progress
+            .dependency(&dependency.name)
+            .linked_to(&dependency.link());
+        Plan {
+            dependency,
+            options,
+            progress: Arc::new(progress),
+        }
+    }
+
+    /// Installs (or refreshes) a single dependency.
+    ///
+    /// Returns the version installed when `should_update` is set, and `None` otherwise or when
+    /// nothing was done.
+    ///
+    /// # Errors
+    ///
+    /// Returns whichever [`VendorError`] the version lookup, the downloads, the archive
+    /// extraction or the config/lockfile write produced.
+    pub async fn install(
+        &mut self,
+        dependency: Dependency,
+        options: InstallOptions,
+    ) -> Result<Option<String>> {
+        let _held = match options.mode {
+            Mode::Outdated => None,
+            _ => Some(self.workspace.lock().await?),
+        };
+        self.progress.begin(1);
+        let mode = options.mode;
+        let plan = self.queue(dependency, options);
+        plan.progress.status("resolving version");
+        let outcome = self.run_plans(vec![plan], mode, true).await;
+        // Closed here rather than left to `Reporter`'s `Drop`, which drains the held lines only
+        // once the session goes - by which point `main` has printed `ERROR:` and the outcome row
+        // would land underneath the error it belongs above.
+        self.progress.end();
+        outcome.map(|ran| ran.versions.into_iter().flatten().next())
     }
 
     /// Starts one download task per dependency, bounded by a shared permit pool.
