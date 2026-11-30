@@ -142,7 +142,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
-        Some(ArchiveKind::Deb) => deb::extract(archive, dest),
+        Some(ArchiveKind::Deb) => untar(deb::data_tar(archive)?, dest, None),
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, None),
     }
 }
