@@ -11,8 +11,9 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::lockfile::{LockFiles, VendorLock, previous_from, read_entry, saved_folder};
+use crate::lockfile::LockFiles;
 use crate::model::{Dependency, Fetch, FileOutput, FileSpec, FileTarget, Placement, flatten_files};
+use crate::ops::install::{Prepared, removals};
 use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::{is_member_selection, is_selection};
 use crate::template::{replace_version, strip_release_prefix};
@@ -113,60 +114,44 @@ impl Session {
             version
         };
 
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), &dependency.name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-        let config_change = self.entry_change(&dependency, &version).any();
-        let locked = read_entry(&dependency.name, &lockfile_path).await;
-        let up_to_date = !options.force
-            && !config_change
-            && !self.needs_update(
-                &dependency,
-                locked.as_ref(),
-                &lockfile_path,
-                &folder,
-                &version,
-            );
+        let progress = std::sync::Arc::new(crate::progress::Dependency::detached(&dependency.name));
+        let prepared = self
+            .prepare(dependency, options.clone(), version, progress)
+            .await;
+        let up_to_date = !prepared.needs_update;
+        let config_change = self
+            .entry_change(&prepared.dependency, &prepared.version)
+            .any();
 
         // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
         if !up_to_date {
-            for (fetch, spec) in dependency.specs() {
-                downloads.push(
-                    self.planned_download(&dependency, fetch, &spec, &version, offline)
-                        .await?,
+            for (fetch, spec) in prepared.dependency.specs() {
+                let planned = self.planned_download(
+                    &prepared.dependency,
+                    fetch,
+                    &spec,
+                    &prepared.version,
+                    offline,
                 );
+                downloads.push(planned.await?);
             }
         }
 
-        let links = dependency.link_files();
-
+        let links = prepared.dependency.link_files();
         let removed = if up_to_date {
             Vec::new()
         } else {
-            let previous = previous_from(
-                locked,
-                &dependency.name,
-                &folder,
-                &lockfile_path,
-                self.workspace.config.single_lockfile.is_some(),
-            )
-            .await;
-            previous
-                .map(|previous| {
-                    removed(
-                        &dependency,
-                        &previous,
-                        &downloads,
-                        &links,
-                        &folder,
-                        &lockfile_path,
-                    )
-                })
-                .unwrap_or_default()
+            removed(&prepared, &downloads, &links)
         };
 
+        let Prepared {
+            dependency,
+            version,
+            folder,
+            lockfile_path,
+            ..
+        } = prepared;
         let need = (!up_to_date)
             .then(|| self.untrusted(&dependency, &folder, &lockfile_path, &downloads))
             .flatten();
@@ -293,31 +278,27 @@ impl Session {
     }
 }
 
-/// The files `previous` left that an install writing `downloads` and `links` would delete.
-fn removed(
-    dependency: &Dependency,
-    previous: &VendorLock,
-    downloads: &[PlannedDownload],
-    links: &[String],
-    folder: &Path,
-    lockfile_path: &Path,
-) -> Vec<PathBuf> {
+/// The files the last install left that an install writing `downloads` and `links` would
+/// delete without writing again.
+fn removed(prepared: &Prepared, downloads: &[PlannedDownload], links: &[String]) -> Vec<PathBuf> {
+    let Some(previous) = &prepared.previous else {
+        return Vec::new();
+    };
     let mut rewritten: HashSet<String> = downloads
         .iter()
         .flat_map(|download| download.outputs.iter())
         .chain(links)
         .cloned()
         .collect();
-    rewritten.extend(rematched(dependency, &previous.files));
-    let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-    let old_folder = saved_folder(lock_dir, previous).unwrap_or_else(|| folder.to_path_buf());
-    previous
-        .outputs()
-        .into_iter()
-        .filter(|file| !rewritten.contains(file))
-        .map(|file| crate::fsx::anchor(&old_folder, &file))
-        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-        .collect()
+    rewritten.extend(rematched(&prepared.dependency, &previous.files));
+    removals(prepared, &rewritten)
+        .map(|(old_folder, files)| {
+            files
+                .iter()
+                .map(|file| crate::fsx::anchor(&old_folder, file))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What one file spec puts in the dependency folder, relative to it, as the lockfile records it,
