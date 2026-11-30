@@ -548,6 +548,9 @@ fn lone_file_name(archive: &Path, suffix: &str) -> String {
 /// Listing rather than extracting: checking that an archive holds a named file never costs the
 /// disk space of everything else in it, whatever the payload decompresses to.
 ///
+/// Only regular files are listed, in every format: a link is what a selective extraction leaves
+/// out, so listing one would call a member present that extraction then refuses.
+///
 /// Directory entries are left out. A member is something installation *moves into place*, and
 /// [`crate::ops`] copies it when a rename cannot cross filesystems - which fails on a directory.
 /// Listing `tool/bin/` would let a `member` of `tool/bin` look present when installing it could
@@ -672,11 +675,14 @@ impl Read for Decoder {
 fn zip_names(reader: impl Read + Seek) -> Result<Vec<String>> {
     let archive = zip::ZipArchive::new(reader).map_err(|e| VendorError::Http(e.to_string()))?;
     let mut names = Vec::new();
-    for name in archive.file_names() {
-        let name = name.map_err(|e| VendorError::Http(e.to_string()))?;
-        // What `ZipFile::is_dir` itself tests, without paying to parse every local header: a ZIP
-        // marks a directory by the trailing separator on its name.
-        if !name.ends_with(['/', '\\']) {
+    for index in 0..archive.len() {
+        // Read from the central directory, without parsing any local header.
+        let entry = archive
+            .by_index_data(index)
+            .map_err(|e| VendorError::Http(e.to_string()))?;
+        let name = entry.name().map_err(|e| VendorError::Http(e.to_string()))?;
+        // A folder written with `\` ends in one.
+        if entry.is_file() && !name.ends_with('\\') {
             // Some Windows tools write `\` between folders, which the ZIP format forbids.
             names.push(name.replace('\\', "/"));
         }
@@ -693,10 +699,9 @@ fn names_in(archive: &mut tar::Archive<impl Read>) -> Result<Vec<String>> {
     for entry in archive.entries()? {
         let entry = entry?;
         // Tar says so in the header's type flag rather than in the name.
-        if entry.header().entry_type().is_dir() {
-            continue;
+        if entry.header().entry_type().is_file() {
+            names.push(entry.path()?.to_string_lossy().into_owned());
         }
-        names.push(entry.path()?.to_string_lossy().into_owned());
     }
     Ok(names)
 }
@@ -1974,6 +1979,47 @@ mod tests {
             builder.finish().unwrap();
         }
         assert_eq!(super::members(&tarred).unwrap(), ["tool/bin/tool"]);
+    }
+
+    #[test]
+    fn links_are_left_out_of_the_listing_in_zip_and_tar() {
+        let dir = tempfile::tempdir().unwrap();
+        let zipped = dir.path().join("links.zip");
+        {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&zipped).unwrap());
+            writer
+                .start_file::<_, ()>("tool", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hi").unwrap();
+            writer
+                .add_symlink::<_, _, ()>("link", "tool", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(super::members(&zipped).unwrap(), ["tool"]);
+
+        let tarred = dir.path().join("links.tar");
+        {
+            let mut builder = tar::Builder::new(std::fs::File::create(&tarred).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "tool", &b"hi"[..])
+                .unwrap();
+            for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(kind);
+                header.set_size(0);
+                header.set_cksum();
+                builder
+                    .append_link(&mut header, format!("{kind:?}"), "tool")
+                    .unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        assert_eq!(super::members(&tarred).unwrap(), ["tool"]);
     }
 
     #[test]
