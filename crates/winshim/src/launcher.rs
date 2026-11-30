@@ -2,7 +2,7 @@
 //!
 //! The launch follows uv's trampoline and distlib's launcher.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
@@ -48,7 +48,8 @@ fn launch(gui: bool) -> Result<u32, String> {
     }
     let target = exe.parent().unwrap_or_else(|| Path::new(".")).join(target);
 
-    let mut line = command_line(&target, &system_folder()?, arguments());
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut line = command_line(&target, &system_folder()?, arguments(), &args)?;
     let child =
         spawn(&mut line).map_err(|error| format!("can't start {} ({error})", target.display()))?;
     // SAFETY: `child` is a process handle `spawn` opened, and stays open until the end.
@@ -72,11 +73,18 @@ fn launch(gui: bool) -> Result<u32, String> {
     }
 }
 
-/// The child's command line: the target, quoted, then the shim's own arguments as given.
+/// The child's command line: the target, quoted, then the shim's own arguments.
 ///
-/// The interpreters start from `system`, so no planted `cmd.exe` or `powershell.exe` runs instead.
-fn command_line(target: &Path, system: &Path, raw: &[u16]) -> Vec<u16> {
-    let extension = target.extension().map(std::ffi::OsStr::to_ascii_lowercase);
+/// `raw` is the shim's command line after its program name, which programs get as given.
+/// `cmd` reparses its arguments, so batch files get `args` requoted for it instead. The
+/// interpreters start from `system`, so no planted `cmd.exe` or `powershell.exe` runs instead.
+fn command_line(
+    target: &Path,
+    system: &Path,
+    raw: &[u16],
+    args: &[OsString],
+) -> Result<Vec<u16>, String> {
+    let extension = target.extension().map(OsStr::to_ascii_lowercase);
     let quoted = |path: &Path| {
         let mut out = vec![u16::from(b'"')];
         out.extend(path.as_os_str().encode_wide());
@@ -88,11 +96,15 @@ fn command_line(target: &Path, system: &Path, raw: &[u16]) -> Vec<u16> {
     let mut line = Vec::new();
     match extension.as_ref().and_then(|extension| extension.to_str()) {
         Some("cmd" | "bat") => {
-            // `/s` strips the outer quotes, leaving `"target" arguments` for cmd to run.
+            // The outer quotes, which cmd strips, wrap `"target" args`, as Rust std's
+            // `make_bat_command_line` does.
             line.extend(quoted(&system.join("cmd.exe")));
-            line.extend(wide(" /d /s /c \""));
+            line.extend(wide(" /e:ON /v:OFF /d /c \""));
             line.extend(quoted(target));
-            line.extend_from_slice(raw);
+            for arg in args {
+                line.push(u16::from(b' '));
+                append_bat_arg(&mut line, arg)?;
+            }
             line.push(u16::from(b'"'));
         }
         Some("ps1") => {
@@ -109,7 +121,54 @@ fn command_line(target: &Path, system: &Path, raw: &[u16]) -> Vec<u16> {
         }
     }
     line.push(0);
-    line
+    Ok(line)
+}
+
+/// Appends `arg` for cmd to pass to a batch file unchanged, following Rust std's `append_bat_arg`
+/// (the CVE-2024-24576 fix).
+///
+/// Anything but letters, digits and `#$*+-./:?@\_` gets quoted, so cmd reads `&|<>()^` as text.
+/// Inner quotes are doubled. Each `%` becomes `%%cd:~,%`, which expands to `%` and keeps cmd from
+/// reading `%VAR%`. Line breaks would end the command, so arguments holding them are refused.
+fn append_bat_arg(line: &mut Vec<u16>, arg: &OsStr) -> Result<(), String> {
+    const UNQUOTED: &str = r"#$*+-./:?@\_";
+    let units: Vec<u16> = arg.encode_wide().collect();
+    let is = |unit: u16, ascii: u8| unit == u16::from(ascii);
+    if units.iter().any(|&unit| is(unit, b'\r') || is(unit, b'\n')) {
+        return Err("can't pass a line break to a batch file".into());
+    }
+    // A trailing `\` is quoted too, so a script's `"%~1"` can't end up escaping its quote.
+    let quote = units.last().is_none_or(|&unit| is(unit, b'\\'))
+        || char::decode_utf16(units.iter().copied()).any(|decoded| {
+            decoded.is_ok_and(|ch| {
+                ch.is_control()
+                    || (ch.is_ascii() && !ch.is_ascii_alphanumeric() && !UNQUOTED.contains(ch))
+            })
+        });
+
+    if quote {
+        line.push(u16::from(b'"'));
+    }
+    let mut backslashes = 0;
+    for &unit in &units {
+        if is(unit, b'\\') {
+            backslashes += 1;
+        } else {
+            if is(unit, b'"') {
+                line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
+                line.push(unit);
+            } else if is(unit, b'%') {
+                line.extend("%%cd:~,".encode_utf16());
+            }
+            backslashes = 0;
+        }
+        line.push(unit);
+    }
+    if quote {
+        line.extend(std::iter::repeat_n(u16::from(b'\\'), backslashes));
+        line.push(u16::from(b'"'));
+    }
+    Ok(())
 }
 
 /// The Windows system folder, `System32`.
@@ -250,7 +309,7 @@ fn report(gui: bool, message: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_program, command_line};
+    use super::{after_program, append_bat_arg, command_line};
     use std::path::Path;
 
     fn wide(text: &str) -> Vec<u16> {
@@ -278,15 +337,44 @@ mod tests {
     fn scripts_run_through_their_interpreter_from_the_system_folder() {
         let system = Path::new(r"C:\Windows\System32");
         let raw = wide(r#" install "a b""#);
-        let line = |target: &str| text(&command_line(Path::new(target), system, &raw));
+        let args = ["install".into(), "a b".into()];
+        let line =
+            |target: &str| text(&command_line(Path::new(target), system, &raw, &args).unwrap());
         assert_eq!(line(r"C:\n\node.exe"), r#""C:\n\node.exe" install "a b""#);
         assert_eq!(
             line(r"C:\n\npm.CMD"),
-            r#""C:\Windows\System32\cmd.exe" /d /s /c ""C:\n\npm.CMD" install "a b"""#
+            r#""C:\Windows\System32\cmd.exe" /e:ON /v:OFF /d /c ""C:\n\npm.CMD" install "a b"""#
         );
         assert_eq!(
             line(r"C:\s\tool.ps1"),
             r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\s\tool.ps1" install "a b""#
         );
+    }
+
+    #[test]
+    fn batch_arguments_are_quoted_so_cmd_reads_them_as_text() {
+        for (arg, quoted) in [
+            ("plain-1.0", "plain-1.0"),
+            ("", r#""""#),
+            (r"C:\dir\", r#""C:\dir\\""#),
+            (r#"x\"&calc&\""#, r#""x\\""&calc&\\""""#),
+            ("a&b|c<d>e^f(g)", r#""a&b|c<d>e^f(g)""#),
+            ("%PATH%", r#""%%cd:~,%PATH%%cd:~,%""#),
+            ("!x!", r#""!x!""#),
+        ] {
+            let mut line = Vec::new();
+            append_bat_arg(&mut line, arg.as_ref()).unwrap();
+            assert_eq!(text(&line), quoted, "{arg}");
+        }
+    }
+
+    #[test]
+    fn batch_arguments_with_line_breaks_are_refused() {
+        for arg in ["a\nb", "a\r"] {
+            assert!(
+                append_bat_arg(&mut Vec::new(), arg.as_ref()).is_err(),
+                "{arg:?}"
+            );
+        }
     }
 }

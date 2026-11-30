@@ -36,6 +36,8 @@ their own exe, and symlinks need Developer Mode or admin rights.
 - Exits with the target's exit code.
 - Runs `.exe` and `.com` files directly, `.cmd` and `.bat` files through `cmd.exe`, and `.ps1`
   files through Windows PowerShell, both from the system folder.
+- Requotes a batch file's arguments for `cmd.exe` as Rust's standard library does, so `"`, `&`
+  or `%VAR%` in one can't run commands. It refuses arguments with line breaks.
 - Opens no console for a windowed program, through a second build of the shim.
 
 ## Usage
