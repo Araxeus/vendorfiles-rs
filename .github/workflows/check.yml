@@ -158,6 +158,12 @@ jobs:
             exit 1
           fi
 
+      # A dependency bump can add hundreds of KB, so each run reports the release binary's size.
+      - name: Report the binary size
+        run: |
+          size=$(stat -c %s target/x86_64-unknown-linux-musl/release/vendor)
+          echo "Static Linux \`vendor\`: $size bytes ($((size / 1024)) KiB)" >> "$GITHUB_STEP_SUMMARY"
+
   lint:
     name: Format and lints
     runs-on: ubuntu-latest
