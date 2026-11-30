@@ -869,7 +869,13 @@ fn copy_capped(
     limit: u64,
 ) -> std::io::Result<()> {
     let room = limit.saturating_sub(*written);
-    *written += std::io::copy(&mut (&mut *reader).take(room.saturating_add(1)), sink)?;
+    let copied = std::io::copy(&mut (&mut *reader).take(room.saturating_add(1)), sink)?;
+    count_output(written, copied, limit)
+}
+
+/// Adds `more` bytes to `written`, failing once the total passes `limit`.
+fn count_output(written: &mut u64, more: u64, limit: u64) -> std::io::Result<()> {
+    *written = written.saturating_add(more);
     if *written > limit {
         return Err(std::io::Error::new(
             std::io::ErrorKind::FileTooLarge,
@@ -975,6 +981,7 @@ mod rar {
         let mut cursor = unrar::Archive::new(archive)
             .open_for_processing()
             .map_err(error)?;
+        let mut written = 0;
         while let Some(entry) = cursor.read_header().map_err(error)? {
             let header = entry.entry();
             if header.is_split() {
@@ -989,6 +996,10 @@ mod rar {
                 if selection.is_none() {
                     std::fs::create_dir_all(&out)?;
                 }
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            }
+            if is_symlink(header.file_attr) {
                 cursor = entry.skip().map_err(error)?;
                 continue;
             }
@@ -1015,12 +1026,20 @@ mod rar {
                 }
                 Err(other) => return Err(error(other)),
             };
-            // A symlink entry becomes a link, or nothing where links need privileges. Neither
-            // is a file, and the attributes cannot tell in advance on every platform.
+            // Where the attributes do not mark a symlink, the entry still becomes a link, or
+            // nothing where links need privileges. Neither is a file. A link to a folder is
+            // removed as a folder on Windows.
             match std::fs::symlink_metadata(&out) {
-                Ok(written) if written.is_file() => {}
+                Ok(file) if file.is_file() => {
+                    super::count_output(&mut written, file.len(), super::OUTPUT_LIMIT)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        super::set_mode(&out, Some(file.permissions().mode()))?;
+                    }
+                }
                 Ok(_) => {
-                    std::fs::remove_file(&out)?;
+                    std::fs::remove_file(&out).or_else(|_| std::fs::remove_dir(&out))?;
                     continue;
                 }
                 Err(_) => continue,
