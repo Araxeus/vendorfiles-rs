@@ -154,11 +154,10 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
 /// [`extract`] does and writes out only the names asked for, stopping the moment the last one is
 /// found - which for a tar stream means the tail is never decompressed at all.
 ///
-/// Only regular files are pulled out selectively. A directory, a symlink, or a name that would
-/// escape `dest` is left to [`extract`], as is any member that was asked for but not matched:
-/// when this pass has not satisfied every name, the whole archive is extracted the old way. So
-/// the fast path can only ever be an optimisation - anything it does not recognise degrades to
-/// the behaviour that was there before it, rather than to a failure.
+/// Only regular files are pulled out selectively. A wanted name the archive holds as something
+/// else - a directory, a link, a name that would escape `dest` - is left to [`extract`], which
+/// then runs over the whole archive. A wanted name the archive does not hold at all runs nothing
+/// more, and the caller's own "member missing" error is the verdict.
 ///
 /// `wanted` names members as they appear inside the archive, already version-substituted. An
 /// empty `wanted` means the caller has nothing to select by, and the whole archive comes out.
@@ -197,14 +196,11 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, Some(&mut selection))?,
     }
 
-    if selection.satisfied() {
-        return Ok(());
+    if selection.skipped_any() {
+        extract(archive, dest)
+    } else {
+        Ok(())
     }
-    // Something was asked for that the selective pass did not produce. Rather than decide why -
-    // a spelling the archive disagrees with, a member that turned out to be a directory, a
-    // container this does not walk - hand the archive to the extraction that predates this one
-    // and let the caller's own "member is missing" error be the verdict, as before.
-    extract(archive, dest)
 }
 
 /// [`extract_members`] for a ZIP that is not a local file: something that seeks is all it takes.
@@ -240,6 +236,8 @@ pub fn extract_zip_members(
 /// and `bin/tool` are the same member - a raw string comparison would miss one of them.
 struct Selection {
     pending: HashSet<PathBuf>,
+    /// The pending members the archive holds, as themselves or as a folder of entries.
+    seen: HashSet<PathBuf>,
 }
 
 impl Selection {
@@ -249,7 +247,23 @@ impl Selection {
                 .iter()
                 .map(|name| join_normalized(dest, &[name]))
                 .collect(),
+            seen: HashSet::new(),
         }
+    }
+
+    /// Records that the archive holds an entry called `name`.
+    fn see(&mut self, dest: &Path, name: &str) {
+        let path = join_normalized(dest, &[name]);
+        for ancestor in path.ancestors() {
+            if self.pending.contains(ancestor) {
+                self.seen.insert(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    /// Whether the archive holds a wanted member this pass did not write out.
+    fn skipped_any(&self) -> bool {
+        self.pending.iter().any(|path| self.seen.contains(path))
     }
 
     /// Where `name` would land, if it is a member still being looked for.
@@ -279,6 +293,7 @@ fn unzip_selected(reader: impl Read + Seek, dest: &Path, selection: &mut Selecti
     let mut targets: Vec<(String, PathBuf)> = Vec::new();
     for name in archive.file_names() {
         let name = name.map_err(|e| VendorError::Http(e.to_string()))?;
+        selection.see(dest, &name);
         if let Some(out) = selection.target(dest, &name) {
             targets.push((name.into_owned(), out));
         }
@@ -357,6 +372,7 @@ fn untar(reader: impl Read, dest: &Path, mut selection: Option<&mut Selection>) 
             }
             continue;
         };
+        wanted.see(dest, &name);
         if !kind.is_file() {
             continue;
         }
@@ -425,7 +441,9 @@ fn uncompress_selected(
 
     // A lone compressed file: one member, under the archive's own name. If that is not what was
     // asked for, nothing in here is - and not decompressing it is the whole point.
-    let Some(out) = selection.target(dest, &lone_file_name(archive, compression.suffix())) else {
+    let name = lone_file_name(archive, compression.suffix());
+    selection.see(dest, &name);
+    let Some(out) = selection.target(dest, &name) else {
         return Ok(());
     };
     let mut sink = File::create(&out)?;
@@ -715,6 +733,11 @@ fn un7z(file: File, dest: &Path, mut selection: Option<&mut Selection>) -> Resul
         .zip(&archive.stream_map.file_block_index)
         .filter_map(|(entry, block)| Some((seven_zip_name(entry), (*block)?)))
         .collect();
+    if let Some(wanted) = selection.as_deref_mut() {
+        for entry in &archive.files {
+            wanted.see(dest, &seven_zip_name(entry));
+        }
+    }
     let wanted_blocks: HashSet<usize> = selection.as_deref().map_or_else(HashSet::new, |wanted| {
         block_of
             .iter()
@@ -868,6 +891,9 @@ mod rar {
                 return Err(split());
             }
             let name = entry_name(&header.filename);
+            if let Some(wanted) = selection.as_deref_mut() {
+                wanted.see(dest, &name);
+            }
             let out = selection.as_deref().map_or_else(
                 || enclosed(&name).map(|relative| dest.join(relative)),
                 |wanted| {
@@ -1402,6 +1428,17 @@ mod tests {
             std::fs::read_to_string(out.join("themes/dark.css")).unwrap(),
             "hi"
         );
+    }
+
+    #[test]
+    fn a_member_the_archive_does_not_hold_extracts_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let tgz = dir.path().join("a.tar.gz");
+        tar_gz_with_padding(&tgz, "tool", "bulk.bin", 64);
+
+        let out = dir.path().join("out");
+        super::extract_members(&tgz, &out, &["toool".to_owned()]).unwrap();
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
     }
 
     #[test]

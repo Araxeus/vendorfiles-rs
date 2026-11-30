@@ -58,6 +58,9 @@ pub(super) fn extract(
     let mut waiting: HashMap<u32, (u32, Vec<PathBuf>)> = HashMap::new();
 
     while let Some(entry) = next_entry(&mut cpio)? {
+        if let Some(wanted) = selection.as_deref_mut() {
+            wanted.see(dest, &entry.name);
+        }
         let out = selection.as_deref().map_or_else(
             || enclosed(&entry.name).map(|relative| dest.join(relative)),
             |wanted| {
