@@ -357,8 +357,8 @@ fn unzip(
 /// A full pass writes regular files, folders and hard links. A symlink comes out only when its
 /// target stays inside `dest`, and never on Windows, which refuses one without privileges.
 ///
-/// A selective pass stops at the last wanted member. The early stop is what makes this worth doing for a `.tar.gz`: the entries after the last
-/// wanted one are never pulled through the decompressor.
+/// A selective pass stops at the last wanted member, which is what makes it worth doing for a
+/// `.tar.gz`. The entries after the last wanted one are never pulled through the decompressor.
 ///
 /// It does mean the stream's own trailer - a gzip CRC, an xz check - goes unverified, which is
 /// the opposite of the choice [`members`] makes a few functions down. Deliberate, and the
