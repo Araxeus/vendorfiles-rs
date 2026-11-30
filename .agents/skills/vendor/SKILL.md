@@ -96,9 +96,9 @@ placeholders. The README section "Downloading from other sites" explains each.
 | `hashVersionFile: true` | Tracks a repository file's commits instead of releases |
 | `releaseRegex` | Which release tags count as the latest |
 | `bin` | Files inside a tree to run as commands, linked at the top of the folder |
-| `install: installer` | On Windows, runs the download as a silent installer instead of keeping it |
+| `install: true` | Installs the download instead of keeping it: a silent installer on Windows, or a `.deb` or `.rpm` through apt, dnf or zypper on Linux. `installer` means the same |
 | `install: font` | Installs the files as fonts for the current user, with no admin |
-| `install: package` | On Linux, hands a `.deb` or `.rpm` to apt, dnf or zypper through `sudo` |
+| `install: package` | Like `true`, but only for a `.deb` or `.rpm` |
 | `shortcut` | Start-menu or `.desktop` shortcuts: `true` for each `bin` command, or paths |
 | `default` | Values for every dependency that doesn't set them |
 | `vendorConfig.vendorFolder` | The base folder for every dependency |
