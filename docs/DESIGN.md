@@ -606,7 +606,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    Running an installer runs downloaded code, so only the user's own config runs one by default.
    That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
-   searching needs `--allow-installers`, so `git clone && vendor sync` cannot run anything.
+   searching needs `--allow-installers`, so `git clone && vendor sync` runs no installer.
    A lockfile travels with its project, so it never authorizes anything destructive outside the
    dependency folder. vendor keeps a local ownership record per dependency, keyed on a hash of
    the canonical config path and the dependency's name (`ownership.rs`, under
@@ -617,4 +617,18 @@ code and the complete resulting file tree (including binary payloads). Covered:
    with a note. A program vendor found installed, or only upgraded, is tracked in the lockfile
    but never recorded, so it stays the user's. Moving the workspace loses its records, and vendor
    then leaves those things alone. Installs from builds before the record existed are treated
-   the same way: unowned, with the note saying so.
+   the same way: unowned, with the note saying so. Writing files has its own gate,
+   in §26.
+26. **A project's config and lockfile stay inside the project.** The reference takes every path at
+   its word, so a cloned `vendor.yml` could write `~/.bashrc`, and a committed lockfile could make
+   a stale install delete it. The trust model:
+   * The user's own config (`personal`, §25) is trusted, and so is any config given
+     `--allow-installers`. Its paths are taken at their word, as before.
+   * Any other config may write only inside the folder that holds it. `Prepared::preflight`
+     refuses a dependency folder, lockfile or output that resolves outside it, before anything is
+     cleared, with `OutsideProject`.
+   * A lockfile is data anyone can commit, so it never authorises a delete outside the folder it
+     describes. `lockfile::delete_root` honours a recorded `savePath` only when it is the
+     dependency's current folder, lies inside the config's folder, or the config is trusted.
+     An output that climbs out of that folder, or is absolute, is deleted only when the config
+     declares the same path too. `clear_previous` and `uninstall` both go through this rule.

@@ -16,7 +16,7 @@ Options:
   --dry-run               Print the entry and what installing does, change nothing
   --offline               With --dry-run, skip the network
   --list                  List programs installable by name
-  --allow-installers      Run installers from a config that is not your own
+  --allow-installers      Trust a config that is not your own: run installers, write outside it
   -h, --help              display help for command
 
 Examples:

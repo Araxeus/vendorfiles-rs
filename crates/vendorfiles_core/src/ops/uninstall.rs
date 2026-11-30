@@ -4,7 +4,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::delete_file_and_empty_folders;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    Lockfile, VendorLock, literal_outputs, previous_from, read_lockfile, retire_folder_entry,
+    Lockfile, delete_root, literal_outputs, previous_from, read_lockfile, retire_folder_entry,
     saved_folder, to_json, write_string,
 };
 use crate::model::RawDependency;
@@ -65,7 +65,7 @@ impl Session {
 
         let single = self.workspace.config.single_lockfile.is_some();
         let lockfile = read_lockfile(&lockfile_path).await.ok();
-        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single).await;
+        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single, self).await;
         if let Some(installed) = owned.installed.clone() {
             if !keep {
                 progress.status("running uninstaller");
@@ -165,7 +165,7 @@ impl Session {
             .dependency_folder(dependency.folder_key(), name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
         let single = self.workspace.config.single_lockfile.is_some();
-        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single).await;
+        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single, self).await;
         let mut plan = UninstallPlan {
             name: name.to_owned(),
             version: dependency.version.clone(),
@@ -241,7 +241,13 @@ impl Owned {
         folder: &Path,
         lockfile_path: &Path,
         single: bool,
+        session: &Session,
     ) -> Self {
+        // A config that is not the user's own stays inside its folder, and its lockfile inside
+        // the folder each entry describes.
+        let trusted = session.allow_installers;
+        let config = &session.workspace.file.settings.path;
+        let project = config.parent().unwrap_or_else(|| Path::new("."));
         let lockfile = read_lockfile(lockfile_path).await.unwrap_or_default();
         let found = lockfile.get(name).cloned();
         let locked = previous_from(found, name, folder, lockfile_path, single).await;
@@ -249,11 +255,29 @@ impl Owned {
         // With `singleLockfile` the files may sit where the entry was installed, not where the
         // config points today.
         let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-        let locked_folder = locked
+        let literal: std::collections::HashSet<PathBuf> = literal_outputs(
+            dependency.files.as_deref().unwrap_or_default(),
+            dependency.version.as_deref().unwrap_or_default(),
+        )
+        .iter()
+        .map(|file| crate::fsx::anchor(folder, file))
+        .filter(|path| trusted || path.starts_with(project))
+        .collect();
+        let root = locked
             .as_ref()
-            .and_then(|entry| saved_folder(lock_dir, entry))
-            .unwrap_or_else(|| folder.to_path_buf());
-        let locked_files = locked.as_ref().map(VendorLock::outputs).unwrap_or_default();
+            .and_then(|entry| delete_root(lock_dir, entry, folder, project, trusted));
+        let locked_folder = root.clone().unwrap_or_else(|| folder.to_path_buf());
+        let locked_files = match (&locked, &root) {
+            (Some(entry), Some(root)) => entry
+                .outputs()
+                .into_iter()
+                .filter(|file| {
+                    let path = crate::fsx::anchor(root, file);
+                    path.starts_with(root) || literal.contains(&path)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
 
         // The lock entry is the record of what was installed, so the config is consulted only
         // without one. An installer's download never lands in the folder, so a file there under
@@ -288,7 +312,10 @@ impl Owned {
                         .map(move |file| crate::fsx::anchor(&root, &file))
                 })
                 .collect();
-            declared.retain(|file| !claimed.contains(&crate::fsx::anchor(folder, file)));
+            declared.retain(|file| {
+                let path = crate::fsx::anchor(folder, file);
+                !claimed.contains(&path) && (trusted || path.starts_with(project))
+            });
             declared
         };
         Self {

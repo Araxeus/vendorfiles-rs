@@ -310,6 +310,15 @@ pub enum VendorError {
     )]
     InstallersNotAllowed { name: String, path: String },
 
+    #[error(
+        "{name} would write {path}, outside the folder of {config}. That config is not your global config, so vendor keeps it to its own folder. Pass --allow-installers to trust it"
+    )]
+    OutsideProject {
+        name: String,
+        path: PathBuf,
+        config: String,
+    },
+
     #[error("vendorDependencies.{name}.bin: '{entry}' {reason}")]
     InvalidBin {
         name: String,

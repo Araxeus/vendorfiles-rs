@@ -20,8 +20,9 @@ use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, s
 use crate::github::GitHubClient;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_from,
-    read_entry, retire_folder_entry, save_path, saved_folder, write_lockfile,
+    LockFiles, VendorLock, config_files_to_lock_files, delete_root, flat_files, literal_outputs,
+    mark_pending, previous_from, read_entry, retire_folder_entry, save_path, saved_folder,
+    write_lockfile,
 };
 use crate::model::{
     Dependency, FileSpec, FileTarget, RawDependency, Repository, Source, files_config_value,
@@ -75,6 +76,9 @@ pub struct Prepared {
     save_path: Option<String>,
     /// The config that owns the lock entry, recorded when the lockfile lies outside its folder.
     owner: Option<String>,
+    /// Whether the config may write outside its own folder: it is the user's own, or
+    /// `--allow-installers` vouches for it.
+    trusted: bool,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -133,6 +137,13 @@ impl Prepared {
         if dependency.installer.is_some() {
             return Ok(());
         }
+        if let Some(path) = self.outside_project() {
+            return Err(VendorError::OutsideProject {
+                name: dependency.name.clone(),
+                path,
+                config: self.config_path.display().to_string(),
+            });
+        }
         // Validation sees only literal outputs. A folder or pattern's are known once expanded.
         if let Some(plan) = &self.plan {
             bin_links::check(&dependency.name, &dependency.bin, &flat_files(&plan.files))?;
@@ -158,6 +169,28 @@ impl Prepared {
         std::iter::once(self.folder.clone())
             .chain(previous)
             .collect()
+    }
+
+    /// The folder of the config this dependency comes from.
+    fn project(&self) -> &Path {
+        self.config_path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    /// The first place an untrusted config would write outside its own folder: the dependency
+    /// folder, the lockfile, or one of the files.
+    fn outside_project(&self) -> Option<PathBuf> {
+        if self.trusted {
+            return None;
+        }
+        let files = lock_files(false, self.plan.as_ref(), &self.dependency, &self.version);
+        std::iter::once(self.folder.clone())
+            .chain(std::iter::once(self.lockfile_path.clone()))
+            .chain(
+                flat_files(&files)
+                    .iter()
+                    .map(|file| anchor(&self.folder, file)),
+            )
+            .find(|path| !path.starts_with(self.project()))
     }
 
     /// The lock entry of an install that has started writing `files` and not finished.
@@ -329,6 +362,7 @@ impl Session {
             config_path,
             save_path,
             owner,
+            trusted: self.allow_installers,
             version,
             needs_update,
             previous,
@@ -852,15 +886,7 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
     )
     .await;
     let cleared = match marked {
-        Ok(()) => {
-            remove_previously_installed(
-                &prepared.folder,
-                &prepared.lockfile_path,
-                prepared.previous.as_ref(),
-                &kept,
-            )
-            .await
-        }
+        Ok(()) => remove_previously_installed(prepared, &kept).await,
         Err(error) => Err(error),
     };
     cleared.map_err(|error| blame(&prepared.progress, error))
@@ -991,23 +1017,44 @@ fn blame(progress: &progress::Dependency, error: VendorError) -> VendorError {
 ///
 /// With `singleLockfile` the entry records where it was installed, which may no longer be
 /// `folder` (the dependency's `vendorFolder` changed); the old files are removed from there.
+///
+/// The lockfile never authorises a delete outside the folder it describes: a file it records
+/// elsewhere goes only when the config declares it too. See [`delete_root`].
 async fn remove_previously_installed(
-    folder: &Path,
-    lockfile_path: &Path,
-    previous: Option<&VendorLock>,
+    prepared: &Prepared,
     kept: &std::collections::HashSet<String>,
 ) -> Result<()> {
-    let Some(locked) = previous else {
+    let Some(locked) = prepared.previous.as_ref() else {
         return Ok(());
     };
-    let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-    let old_folder = saved_folder(lock_dir, locked).unwrap_or_else(|| folder.to_path_buf());
+    let folder = prepared.folder.as_path();
+    let lock_dir = prepared
+        .lockfile_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let Some(old_folder) = delete_root(
+        lock_dir,
+        locked,
+        folder,
+        prepared.project(),
+        prepared.trusted,
+    ) else {
+        return Ok(());
+    };
+    let declared: std::collections::HashSet<PathBuf> =
+        literal_outputs(&prepared.dependency.files, &prepared.version)
+            .iter()
+            .map(|file| anchor(folder, file))
+            .collect();
     for file in locked.outputs() {
         // A file the new install would download unchanged stays where it is.
         if kept.contains(&file) {
             continue;
         }
         let path = anchor(&old_folder, file.as_str());
+        if !path.starts_with(&old_folder) && !declared.contains(&path) {
+            continue;
+        }
         // `symlink_metadata`, so a link whose target is gone is still removed.
         if tokio::fs::symlink_metadata(&path).await.is_err() {
             continue;

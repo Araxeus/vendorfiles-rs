@@ -114,6 +114,27 @@ pub fn saved_folder(lock_dir: &Path, lock: &VendorLock) -> Option<PathBuf> {
         .map(|saved| anchor(lock_dir, saved))
 }
 
+/// The folder an entry's files may be deleted from, or `None` when the lockfile cannot vouch for
+/// any.
+///
+/// A lockfile is data anyone can commit, so the folder it records (`savePath`) counts only when
+/// the config vouches for it: it is the dependency's current `folder`, it lies inside `project`,
+/// the config's folder, or the config is `trusted`. Outputs are then confined to this folder.
+#[must_use]
+pub fn delete_root(
+    lock_dir: &Path,
+    lock: &VendorLock,
+    folder: &Path,
+    project: &Path,
+    trusted: bool,
+) -> Option<PathBuf> {
+    match saved_folder(lock_dir, lock) {
+        None => Some(folder.to_path_buf()),
+        Some(saved) if trusted || saved == folder || saved.starts_with(project) => Some(saved),
+        Some(_) => None,
+    }
+}
+
 /// The whole lockfile: dependency name → lock entry.
 pub type Lockfile = IndexMap<String, VendorLock>;
 

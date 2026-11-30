@@ -1775,6 +1775,11 @@ config, which is the one `-c` names or the one `DEFAULT_VENDOR_CONFIG` points at
 finds by searching, like one in a project you cloned, needs `--allow-installers` on `sync`,
 `update` or `install`.
 
+The same flag lets such a config write outside its own folder. Without it, a cloned project's
+`vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must stay inside the folder that
+holds the config. A lockfile never deletes a file outside the folder it describes unless the
+config declares that file too.
+
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
 

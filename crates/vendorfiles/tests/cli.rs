@@ -221,7 +221,8 @@ fn expected_help(name: &str) -> String {
 }
 
 /// What `--allow-installers` says in every help screen that lists it.
-const ALLOW_INSTALLERS: &str = "Run installers from a config that is not your own";
+const ALLOW_INSTALLERS: &str =
+    "Trust a config that is not your own: run installers, write outside it";
 const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
@@ -2955,6 +2956,108 @@ fn an_installer_entry_must_name_exactly_one_file() {
         stderr(&out)
     );
     assert_eq!(code(&out), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Writing and deleting outside the project
+// ---------------------------------------------------------------------------------------
+
+const OUTSIDE: &str = "outside the folder of";
+
+/// A `project` folder inside a temporary root, with `config` as its `vendor.json`.
+fn nested_project(config: &serde_json::Value) -> (tempfile::TempDir, std::path::PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("vendor.json"), config.to_string()).unwrap();
+    (root, project)
+}
+
+#[test]
+fn a_project_config_may_not_write_outside_its_folder() {
+    let base = serve_text("payload");
+    let tool = |extra: serde_json::Value| {
+        let mut tool = serde_json::json!({ "url": format!("{base}/f.txt"), "version": "1" });
+        tool.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::json!({ "vendorDependencies": { "tool": tool } })
+    };
+    for (config, written) in [
+        (
+            tool(serde_json::json!({ "files": [{ "{url}": "../../../escape.txt" }] })),
+            "escape.txt",
+        ),
+        (
+            tool(
+                serde_json::json!({ "files": [{ "{url}": "f.txt" }], "vendorFolder": "../elsewhere" }),
+            ),
+            "elsewhere/f.txt",
+        ),
+    ] {
+        let (root, project) = nested_project(&config);
+        let refused = vendor(&project, &["sync"]);
+        assert!(stderr(&refused).contains(OUTSIDE), "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("--allow-installers"));
+        assert_eq!(code(&refused), 1);
+        assert!(!root.path().join(written).exists());
+
+        for args in [&["sync", "--allow-installers"][..], &["-c", ".", "sync"]] {
+            let allowed = vendor(&project, args);
+            assert_eq!(code(&allowed), 0, "{args:?}: {}", stderr(&allowed));
+            assert!(root.path().join(written).exists(), "{args:?}");
+            std::fs::remove_file(root.path().join(written)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_lockfile_never_authorises_a_delete_outside_the_folder_it_describes() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({ "vendorDependencies": { "tool": {
+        "url": format!("{base}/f.txt"), "version": "2", "files": [{ "{url}": "f.txt" }],
+    }}});
+    for args in [&["sync"][..], &["-c", ".", "sync"], &["uninstall", "tool"]] {
+        let (root, project) = nested_project(&config);
+        let victim = root.path().join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let folder = project.join("vendor/tool");
+        std::fs::create_dir_all(&folder).unwrap();
+        let lock = serde_json::json!({ "tool": {
+            "url": format!("{base}/f.txt"), "version": "1",
+            "files": { "x": "../../../victim.txt" },
+        }});
+        std::fs::write(folder.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+        let out = vendor(&project, args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(victim.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_project_lockfile_cannot_move_its_deletes_with_save_path() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({
+        "vendorConfig": { "singleLockfile": true },
+        "vendorDependencies": { "tool": {
+            "url": format!("{base}/f.txt"), "version": "2", "files": [{ "{url}": "f.txt" }],
+        }},
+    });
+    let (root, project) = nested_project(&config);
+    let victim = root.path().join("home/f.txt");
+    std::fs::create_dir_all(victim.parent().unwrap()).unwrap();
+    std::fs::write(&victim, "keep").unwrap();
+    let lock = serde_json::json!({ "tool": {
+        "url": format!("{base}/f.txt"), "version": "1",
+        "files": { "{url}": "f.txt" }, "savePath": "../home",
+    }});
+    std::fs::write(project.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+    let out = vendor(&project, &["sync"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(victim.exists());
+    assert!(project.join("vendor/tool/f.txt").exists());
 }
 
 // ---------------------------------------------------------------------------------------
