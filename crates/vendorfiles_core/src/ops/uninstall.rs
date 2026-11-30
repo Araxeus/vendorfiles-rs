@@ -48,24 +48,15 @@ impl Session {
         } else {
             "removing files"
         });
-        let dependency = self
-            .workspace
-            .dependencies
-            .get(name)
-            .cloned()
-            .ok_or_else(|| VendorError::DependencyNotFound {
-                name: name.to_owned(),
-                path: self.workspace.file.display_path(),
-            })?;
-
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-
+        let Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            owned,
+            shortcuts,
+            fonts,
+        } = self.teardown(name).await?;
         let single = self.workspace.config.single_lockfile.is_some();
-        let lockfile = read_lockfile(&lockfile_path).await.ok();
-        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single, self).await;
         if let Some(installed) = owned.installed.clone() {
             if !keep {
                 progress.status("running uninstaller");
@@ -79,14 +70,7 @@ impl Session {
             }
         }
         if !keep {
-            if let Some(locked) = lockfile.as_ref().and_then(|lockfile| lockfile.get(name)) {
-                crate::shortcuts::remove(
-                    name,
-                    &self.workspace.file.settings.path,
-                    &locked.shortcuts,
-                );
-            }
-            let fonts = dependency.installs_fonts();
+            crate::shortcuts::remove(name, &self.workspace.file.settings.path, &shortcuts);
             let fallback = if fonts { owned.paths() } else { Vec::new() };
             crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback);
             owned
@@ -155,21 +139,17 @@ impl Session {
     ///
     /// Returns [`VendorError::DependencyNotFound`] when the config has no such entry.
     pub async fn plan_uninstall(&self, name: &str, keep: bool) -> Result<UninstallPlan> {
-        let dependency = self.workspace.dependencies.get(name).ok_or_else(|| {
-            VendorError::DependencyNotFound {
-                name: name.to_owned(),
-                path: self.workspace.file.display_path(),
-            }
-        })?;
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-        let single = self.workspace.config.single_lockfile.is_some();
-        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single, self).await;
+        let Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            owned,
+            shortcuts,
+            fonts,
+        } = self.teardown(name).await?;
         let mut plan = UninstallPlan {
             name: name.to_owned(),
-            version: dependency.version.clone(),
+            version: self.workspace.dependencies[name].version.clone(),
             folder,
             keep,
             deletes: Vec::new(),
@@ -181,11 +161,7 @@ impl Session {
             lockfile: None,
             fonts: false,
         };
-        let locked = read_lockfile(&lockfile_path)
-            .await
-            .ok()
-            .and_then(|mut lockfile| lockfile.shift_remove(name));
-        if locked.is_some() {
+        if lockfile.is_some_and(|lockfile| lockfile.contains_key(name)) {
             plan.lockfile = Some(lockfile_path);
         }
         if keep {
@@ -203,15 +179,12 @@ impl Session {
                 plan.unowned_package = Some(shown);
             }
         }
-        if let Some(locked) = locked {
-            plan.shortcuts = locked
-                .shortcuts
-                .iter()
-                .filter_map(|name| crate::shortcuts::location(name))
-                .filter(|path| path.exists())
-                .collect();
-        }
-        plan.fonts = dependency.installs_fonts();
+        plan.shortcuts = shortcuts
+            .iter()
+            .filter_map(|name| crate::shortcuts::location(name))
+            .filter(|path| path.exists())
+            .collect();
+        plan.fonts = fonts;
         // Only files are deleted. A folder goes once it is empty.
         for path in owned.paths() {
             let file = std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_dir());
@@ -220,6 +193,53 @@ impl Session {
             }
         }
         Ok(plan)
+    }
+}
+
+/// What removing a dependency takes off the machine, gathered before anything changes.
+struct Teardown {
+    /// Where the config puts the dependency.
+    folder: PathBuf,
+    lockfile_path: PathBuf,
+    /// The lockfile as it stands, when it reads.
+    lockfile: Option<Lockfile>,
+    owned: Owned,
+    /// The menu shortcuts its lock entry records.
+    shortcuts: Vec<String>,
+    /// Whether its files are registered as fonts.
+    fonts: bool,
+}
+
+impl Session {
+    /// Works out what removing `name` takes off the machine, for [`uninstall`](Self::uninstall)
+    /// to carry out and [`plan_uninstall`](Self::plan_uninstall) to report.
+    async fn teardown(&self, name: &str) -> Result<Teardown> {
+        let dependency = self.workspace.dependencies.get(name).ok_or_else(|| {
+            VendorError::DependencyNotFound {
+                name: name.to_owned(),
+                path: self.workspace.file.display_path(),
+            }
+        })?;
+        let folder = self
+            .workspace
+            .dependency_folder(dependency.folder_key(), name);
+        let lockfile_path = self.workspace.lockfile_path(&folder);
+        let single = self.workspace.config.single_lockfile.is_some();
+        let lockfile = read_lockfile(&lockfile_path).await.ok();
+        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single, self).await;
+        let shortcuts = lockfile
+            .as_ref()
+            .and_then(|lockfile| lockfile.get(name))
+            .map(|locked| locked.shortcuts.clone())
+            .unwrap_or_default();
+        Ok(Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            owned,
+            shortcuts,
+            fonts: dependency.installs_fonts(),
+        })
     }
 }
 
