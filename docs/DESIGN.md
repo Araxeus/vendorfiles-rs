@@ -286,8 +286,8 @@ of completion order, a strict narrowing of what the TS tool could emit.
 On the first error, remaining download tasks are aborted, so nothing downloads that will never
 be committed.
 
-Downloads stream to disk (`reqwest` byte stream → `tokio::fs::File`); nothing is buffered whole
-in memory except archives that must be sniffed and extracted.
+Downloads stream to disk (`reqwest` byte stream → `tokio::fs::File`), and archives extract from
+there as streams. Nothing is buffered whole in memory.
 
 Measured against `vendorfiles@1.4.2` on a config with 8 dependencies:
 
