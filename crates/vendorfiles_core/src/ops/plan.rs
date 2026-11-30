@@ -180,7 +180,7 @@ impl Session {
             folder,
             up_to_date,
             config_change,
-            installer: match (installer, self.allow_installers) {
+            installer: match (installer, self.trust) {
                 (false, _) => PlannedInstaller::None,
                 (true, true) => PlannedInstaller::Runs,
                 (true, false) => PlannedInstaller::Refused,

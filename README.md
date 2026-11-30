@@ -1772,7 +1772,7 @@ vendorConfig:
 
 Running an installer runs code from the internet, so vendor only runs installers from your own
 config, which is the one `-c` names or the one `DEFAULT_VENDOR_CONFIG` points at. A config vendor
-finds by searching, like one in a project you cloned, needs `--allow-installers` on `sync`,
+finds by searching, like one in a project you cloned, needs `--trust` on `sync`,
 `update` or `install`.
 
 The same flag lets such a config write outside its own folder. Without it, a cloned project's
@@ -2037,7 +2037,7 @@ what's out of date.
 would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
 show as written in the config, without sizes.
 
-`--allow-installers` runs [installers](#installers) from a config that isn't your own.
+`--trust` runs [installers](#installers) from a config that isn't your own.
 
 ---
 
@@ -2072,7 +2072,7 @@ changes already written and the error.
 `--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
 With `--offline` it can't look for newer versions, so it shows the configured ones.
 
-`--allow-installers` runs [installers](#installers) from a config that isn't your own.
+`--trust` runs [installers](#installers) from a config that isn't your own.
 
 ---
 
@@ -2139,8 +2139,8 @@ When the folder has no config, `vendor install` offers to create one first, as
 | `--refresh` | Re-check the program registry rather than trusting the cached copy |
 | `--dry-run` | Print the entry and what installing it would do, and change nothing |
 | `--offline` | With `--dry-run`, skip the network |
-| `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--allow-installers`. |
-| `--allow-installers` | Run [installers](#installers) from a config that isn't your own |
+| `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--trust`. |
+| `--trust` | Run [installers](#installers) from a config that isn't your own |
 
 ```bash
 vendor add rg fd

@@ -34,7 +34,7 @@ pub struct Session {
     /// plain, ordered lines.
     pub progress: Arc<Reporter>,
     /// Whether `installer` dependencies may run. On by default only for the user's own config.
-    pub allow_installers: bool,
+    pub trust: bool,
     /// What each `url` dependency's lookup found this run, by name, so the values that came with
     /// a version need no second request.
     pub(crate) found: std::sync::Mutex<std::collections::HashMap<String, crate::url_source::Found>>,
@@ -70,7 +70,7 @@ impl Session {
     pub fn with_reporter(github: GitHubClient, workspace: Workspace, progress: Reporter) -> Self {
         Self {
             github: Arc::new(github),
-            allow_installers: workspace.file.settings.personal,
+            trust: workspace.file.settings.personal,
             workspace,
             progress: Arc::new(progress),
             found: std::sync::Mutex::default(),

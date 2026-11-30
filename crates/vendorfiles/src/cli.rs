@@ -75,8 +75,8 @@ pub enum Command {
         #[arg(long = "offline")]
         offline: bool,
         /// Run installers even though the config is not your own.
-        #[arg(long = "allow-installers")]
-        allow_installers: bool,
+        #[arg(long = "trust")]
+        trust: bool,
     },
 
     /// Update all/selected dependencies to their latest version.
@@ -101,8 +101,8 @@ pub enum Command {
         #[arg(long = "offline")]
         offline: bool,
         /// Run installers even though the config is not your own.
-        #[arg(long = "allow-installers")]
-        allow_installers: bool,
+        #[arg(long = "trust")]
+        trust: bool,
     },
 
     /// List outdated dependencies.
@@ -144,8 +144,8 @@ pub enum Command {
         #[arg(long = "list")]
         list: bool,
         /// Run installers even though the config is not your own.
-        #[arg(long = "allow-installers")]
-        allow_installers: bool,
+        #[arg(long = "trust")]
+        trust: bool,
     },
 
     /// Search the programs `install` knows by name.
@@ -219,7 +219,7 @@ pub struct RunFlags {
     pub json: bool,
     pub pr: bool,
     /// Run installers even though the config is not the user's own.
-    pub allow_installers: bool,
+    pub trust: bool,
     /// `update` was given names, so it is not a whole-project run.
     pub named: bool,
 }
@@ -258,13 +258,13 @@ impl Command {
             ref files,
             dry_run,
             offline,
-            allow_installers,
+            trust,
             ..
         } = *self
-            && (name.is_some() || files.is_some() || dry_run || offline || allow_installers)
+            && (name.is_some() || files.is_some() || dry_run || offline || trust)
         {
             return Some(
-                "--list only searches the registry, so it takes no -n, -f, --dry-run, --offline or --allow-installers",
+                "--list only searches the registry, so it takes no -n, -f, --dry-run, --offline or --trust",
             );
         }
         self.flags().misuse()
@@ -279,19 +279,19 @@ impl Command {
             refresh: false,
             json: false,
             pr: false,
-            allow_installers: false,
+            trust: false,
             named: false,
         };
         match *self {
             Self::Sync {
                 dry_run,
                 offline,
-                allow_installers,
+                trust,
                 ..
             } => RunFlags {
                 dry_run,
                 offline,
-                allow_installers,
+                trust,
                 ..NONE
             },
             Self::Update {
@@ -300,14 +300,14 @@ impl Command {
                 json,
                 dry_run,
                 offline,
-                allow_installers,
+                trust,
                 ..
             } => RunFlags {
                 dry_run,
                 offline,
                 json,
                 pr,
-                allow_installers,
+                trust,
                 named: !names.is_empty(),
                 ..NONE
             },
@@ -316,13 +316,13 @@ impl Command {
                 refresh,
                 dry_run,
                 offline,
-                allow_installers,
+                trust,
                 ..
             } => RunFlags {
                 dry_run,
                 offline,
                 refresh,
-                allow_installers,
+                trust,
                 ..NONE
             },
             Self::Uninstall { dry_run, .. } => RunFlags { dry_run, ..NONE },

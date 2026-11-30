@@ -245,7 +245,7 @@ impl Owned {
     ) -> Self {
         // A config that is not the user's own stays inside its folder, and its lockfile inside
         // the folder each entry describes.
-        let trusted = session.allow_installers;
+        let trusted = session.trust;
         let config = &session.workspace.file.settings.path;
         let project = config.parent().unwrap_or_else(|| Path::new("."));
         let lockfile = read_lockfile(lockfile_path).await.unwrap_or_default();

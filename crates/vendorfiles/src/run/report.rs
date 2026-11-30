@@ -180,7 +180,7 @@ fn details(plan: &InstallPlan) -> String {
         line(
             &mut out,
             "installer",
-            "would not run, since this config is not your own. --allow-installers runs it",
+            "would not run, since this config is not your own. --trust runs it",
         );
     } else if plan.installer == PlannedInstaller::Runs {
         line(

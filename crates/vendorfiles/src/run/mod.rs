@@ -146,7 +146,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     } else {
         Session::new(github, workspace)
     };
-    session.allow_installers |= flags.allow_installers;
+    session.trust |= flags.trust;
 
     let outcome = run_command(&mut session, cli.command).await;
     // Printed on failure too: the changes made before it are already in the config.

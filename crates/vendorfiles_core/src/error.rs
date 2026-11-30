@@ -306,12 +306,12 @@ pub enum VendorError {
     InstallerSelects { name: String, key: String },
 
     #[error(
-        "{name} runs an installer, and {path} is not your global config, so vendor will not run it. Pass --allow-installers to run it anyway"
+        "{name} runs an installer, and {path} is not your global config, so vendor will not run it. Pass --trust to run it anyway"
     )]
     InstallersNotAllowed { name: String, path: String },
 
     #[error(
-        "{name} would write {path}, outside the folder of {config}. That config is not your global config, so vendor keeps it to its own folder. Pass --allow-installers to trust it"
+        "{name} would write {path}, outside the folder of {config}. That config is not your global config, so vendor keeps it to its own folder. Pass --trust to trust it"
     )]
     OutsideProject {
         name: String,

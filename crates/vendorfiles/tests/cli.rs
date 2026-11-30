@@ -120,7 +120,7 @@ fn repad_columns(text: &str, column: usize) -> String {
 /// operand into `source@version`; and `list`, `config` and `logout` are commands the reference
 /// never had, so the root help gains lines with nothing to compare against. Usage lines also
 /// list every alias, which widens the root help's first column. `sync`, `update` and `install`
-/// take `--allow-installers`, which the reference never had either.
+/// take `--trust`, which the reference never had either.
 fn expected_help(name: &str) -> String {
     let reference = fixture(name);
     match name {
@@ -133,12 +133,12 @@ fn expected_help(name: &str) -> String {
                     "{:<23}Force sync
 {:<23}{DRY_RUN} syncing does, change nothing
 {:<23}With --dry-run, skip the network
-{:<23}{ALLOW_INSTALLERS}
+{:<23}{TRUST}
 {:<23}display help for command",
                     "  -f, --force",
                     "  --dry-run",
                     "  --offline",
-                    "  --allow-installers",
+                    "  --trust",
                     "  -h, --help"
                 ),
             )
@@ -156,14 +156,14 @@ fn expected_help(name: &str) -> String {
 {:<23}Print the version changes as JSON
 {:<23}{DRY_RUN} updating does, change nothing
 {:<23}With --dry-run, skip the network
-{:<23}{ALLOW_INSTALLERS}
+{:<23}{TRUST}
 {:<23}display help for command",
                     "  --pr",
                     "  --no-install",
                     "  --json",
                     "  --dry-run",
                     "  --offline",
-                    "  --allow-installers",
+                    "  --trust",
                     "  -h, --help"
                 ),
             )
@@ -220,9 +220,8 @@ fn expected_help(name: &str) -> String {
     }
 }
 
-/// What `--allow-installers` says in every help screen that lists it.
-const ALLOW_INSTALLERS: &str =
-    "Trust a config that is not your own: run installers, write outside it";
+/// What `--trust` says in every help screen that lists it.
+const TRUST: &str = "Trust a config that is not your own: run installers, write outside it";
 const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
@@ -344,8 +343,8 @@ or name of repo to search for, and may pin a version as source@version.",
                 "With --dry-run, skip the network",
                 "  --list",
                 "List programs installable by name",
-                "  --allow-installers",
-                ALLOW_INSTALLERS
+                "  --trust",
+                TRUST
             ),
         )
         .replace(
@@ -468,7 +467,7 @@ fn the_script_covers_the_help_and_version_surface() {
         "vendor,help)",
         r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
-        r#"opts="-f -h -c -p --force --dry-run --offline --allow-installers --help --config --plain"#,
+        r#"opts="-f -h -c -p --force --dry-run --offline --trust --help --config --plain"#,
     ] {
         assert!(
             script.contains(expected),
@@ -2922,15 +2921,15 @@ fn a_project_config_found_by_searching_may_not_run_installers() {
     let dir = project(INSTALLER_CONFIG);
     let out = vendor(dir.path(), &["sync"]);
     assert!(stderr(&out).contains(REFUSED), "{}", stderr(&out));
-    assert!(stderr(&out).contains("--allow-installers"));
+    assert!(stderr(&out).contains("--trust"));
     assert_eq!(code(&out), 1);
     assert!(!dir.path().join("vendor").exists());
 }
 
 #[test]
-fn allow_installers_or_the_users_own_config_passes_the_gate() {
+fn trust_or_the_users_own_config_passes_the_gate() {
     let dir = project(INSTALLER_CONFIG);
-    let allowed = vendor(dir.path(), &["sync", "--allow-installers"]);
+    let allowed = vendor(dir.path(), &["sync", "--trust"]);
     let named = vendor(dir.path(), &["-c", ".", "sync"]);
     let elsewhere = tempfile::tempdir().unwrap();
     let fallback = vendor_with_default_config(elsewhere.path(), dir.path(), &["sync"]);
@@ -2998,11 +2997,11 @@ fn a_project_config_may_not_write_outside_its_folder() {
         let (root, project) = nested_project(&config);
         let refused = vendor(&project, &["sync"]);
         assert!(stderr(&refused).contains(OUTSIDE), "{}", stderr(&refused));
-        assert!(stderr(&refused).contains("--allow-installers"));
+        assert!(stderr(&refused).contains("--trust"));
         assert_eq!(code(&refused), 1);
         assert!(!root.path().join(written).exists());
 
-        for args in [&["sync", "--allow-installers"][..], &["-c", ".", "sync"]] {
+        for args in [&["sync", "--trust"][..], &["-c", ".", "sync"]] {
             let allowed = vendor(&project, args);
             assert_eq!(code(&allowed), 0, "{args:?}: {}", stderr(&allowed));
             assert!(root.path().join(written).exists(), "{args:?}");

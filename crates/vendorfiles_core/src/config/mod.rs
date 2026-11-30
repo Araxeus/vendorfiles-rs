@@ -42,7 +42,7 @@ pub struct ConfigFileSettings {
     pub path: PathBuf,
     pub final_newline: String,
     /// The user's own config: the one `-c` named or `DEFAULT_VENDOR_CONFIG` points at. Only this
-    /// one runs installers without `--allow-installers`, so a cloned project cannot.
+    /// one runs installers without `--trust`, so a cloned project cannot.
     pub personal: bool,
 }
 

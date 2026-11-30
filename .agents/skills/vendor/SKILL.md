@@ -105,7 +105,7 @@ placeholders. The README section "Downloading from other sites" explains each.
 
 An installer runs code from the internet on the user's machine. Ask before installing one. A
 config vendor found by searching, rather than through `-c` or `DEFAULT_VENDOR_CONFIG`, needs
-`--allow-installers` to run them.
+`--trust` to run them.
 
 ## 5. Commands
 

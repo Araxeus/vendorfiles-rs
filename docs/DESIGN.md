@@ -606,7 +606,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    Running an installer runs downloaded code, so only the user's own config runs one by default.
    That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
-   searching needs `--allow-installers`, so `git clone && vendor sync` runs no installer.
+   searching needs `--trust`, so `git clone && vendor sync` runs no installer.
    A lockfile travels with its project, so it never authorizes anything destructive outside the
    dependency folder. vendor keeps a local ownership record per dependency, keyed on a hash of
    the canonical config path and the dependency's name (`ownership.rs`, under
@@ -623,7 +623,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    its word, so a cloned `vendor.yml` could write `~/.bashrc`, and a committed lockfile could make
    a stale install delete it. The trust model:
    * The user's own config (`personal`, §25) is trusted, and so is any config given
-     `--allow-installers`. Its paths are taken at their word, as before.
+     `--trust`. Its paths are taken at their word, as before.
    * Any other config may write only inside the folder that holds it. `Prepared::preflight`
      refuses a dependency folder, lockfile or output that resolves outside it, before anything is
      cleared, with `OutsideProject`.

@@ -77,7 +77,7 @@ pub struct Prepared {
     /// The config that owns the lock entry, recorded when the lockfile lies outside its folder.
     owner: Option<String>,
     /// Whether the config may write outside its own folder: it is the user's own, or
-    /// `--allow-installers` vouches for it.
+    /// `--trust` vouches for it.
     trusted: bool,
     pub version: String,
     pub needs_update: bool,
@@ -341,7 +341,7 @@ impl Session {
             self.workspace.config.single_lockfile.is_some(),
         )
         .await;
-        let refused_installer = (dependency.installer.is_some() && !self.allow_installers)
+        let refused_installer = (dependency.installer.is_some() && !self.trust)
             .then(|| self.workspace.file.display_path());
         let config_path = self.workspace.file.settings.path.clone();
         let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
@@ -362,7 +362,7 @@ impl Session {
             config_path,
             save_path,
             owner,
-            trusted: self.allow_installers,
+            trusted: self.trust,
             version,
             needs_update,
             previous,
