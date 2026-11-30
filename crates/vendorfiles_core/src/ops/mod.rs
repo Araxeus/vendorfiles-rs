@@ -1,9 +1,14 @@
 //! The commands: `sync`, `install`, `uninstall`, and the version logic they share.
 
+mod clear;
 mod expand;
+pub(crate) mod fetch;
 pub mod install;
+mod installer_run;
+mod place;
 pub mod plan;
 mod prune;
+mod report;
 mod sync;
 mod uninstall;
 mod version;

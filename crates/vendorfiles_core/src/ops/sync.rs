@@ -9,7 +9,9 @@ use tokio::task::JoinHandle;
 
 use crate::error::{Result, VendorError};
 use crate::model::Dependency;
-use crate::ops::install::{Prepared, clear_previous, download};
+use crate::ops::clear::clear_previous;
+use crate::ops::fetch::download;
+use crate::ops::install::Prepared;
 use crate::ops::{InstallOptions, Mode, Session};
 use crate::progress;
 use crate::ui;

@@ -12,6 +12,8 @@ use crate::lockfile::read_lockfile;
 use crate::model::{Dependency, RawDependency};
 use crate::ops::Session;
 use crate::ops::SyncOptions;
+use crate::ops::clear::clear_previous;
+use crate::ops::fetch::archive_name;
 use crate::progress::Reporter;
 use crate::test_server::{Route, route, serve, serve_counted};
 
@@ -163,7 +165,7 @@ async fn an_interrupted_install_is_stale_and_cleared_by_the_next() {
         )
         .await;
     // The old file goes and new ones land, one under the old name, then the run stops.
-    super::clear_previous(&mut interrupted).await.unwrap();
+    clear_previous(&mut interrupted).await.unwrap();
     std::fs::write(dir.path().join("vendor/first/LICENSE"), "half").unwrap();
     std::fs::write(dir.path().join("vendor/first/README.md"), "half").unwrap();
     assert!(stale(&session, dependency("first", "v1", "LICENSE")).await);
@@ -177,7 +179,7 @@ async fn an_interrupted_install_is_stale_and_cleared_by_the_next() {
             progress,
         )
         .await;
-    super::clear_previous(&mut next).await.unwrap();
+    clear_previous(&mut next).await.unwrap();
 
     assert!(!dir.path().join("vendor/first/README.md").exists());
 }
@@ -210,7 +212,7 @@ async fn a_reinstall_keeps_its_place_in_the_lockfile() {
         )
         .await;
 
-    super::clear_previous(&mut prepared).await.unwrap();
+    clear_previous(&mut prepared).await.unwrap();
     session.commit(prepared).await.unwrap();
 
     let names: Vec<_> = read_lockfile(&lockfile)
@@ -546,24 +548,18 @@ async fn an_archive_may_be_named_like_the_extraction_folder() {
 #[test]
 fn an_archive_is_named_after_the_last_segment_of_its_url() {
     assert_eq!(
-        super::archive_name("https://x.io/a/tool.tar.gz?x=1#f"),
+        archive_name("https://x.io/a/tool.tar.gz?x=1#f"),
         "tool.tar.gz"
     );
-    assert_eq!(super::archive_name("https://x.io/dl/v1:2.zip"), "v1_2.zip");
-    assert_eq!(super::archive_name("https://x.io/"), "download");
+    assert_eq!(archive_name("https://x.io/dl/v1:2.zip"), "v1_2.zip");
+    assert_eq!(archive_name("https://x.io/"), "download");
     // Windows device names save nowhere, so they get an underscore.
-    assert_eq!(super::archive_name("https://x.io/aux.zip"), "aux_.zip");
-    assert_eq!(super::archive_name("https://x.io/NUL"), "NUL_");
-    assert_eq!(
-        super::archive_name("https://x.io/com1.tar.gz"),
-        "com1_.tar.gz"
-    );
-    assert_eq!(
-        super::archive_name("https://x.io/console.zip"),
-        "console.zip"
-    );
-    assert_eq!(super::archive_name("https://x.io/CONIN$"), "CONIN$_");
-    assert_eq!(super::archive_name("https://x.io"), "download");
+    assert_eq!(archive_name("https://x.io/aux.zip"), "aux_.zip");
+    assert_eq!(archive_name("https://x.io/NUL"), "NUL_");
+    assert_eq!(archive_name("https://x.io/com1.tar.gz"), "com1_.tar.gz");
+    assert_eq!(archive_name("https://x.io/console.zip"), "console.zip");
+    assert_eq!(archive_name("https://x.io/CONIN$"), "CONIN$_");
+    assert_eq!(archive_name("https://x.io"), "download");
 }
 
 #[tokio::test]
@@ -1018,7 +1014,7 @@ async fn a_member_that_resolves_outside_the_extraction_is_refused() {
     let folder = dir.path().join("vendor");
     for member in ["LICENSE", "bin/tool"] {
         let pairs = [(member.to_owned(), member.to_owned())];
-        let error = super::place_members(&extracted, &pairs, "1", &folder)
+        let error = crate::ops::place::place_members(&extracted, &pairs, "1", &folder)
             .await
             .unwrap_err();
         assert!(

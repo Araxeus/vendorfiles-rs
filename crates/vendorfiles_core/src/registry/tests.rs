@@ -4,7 +4,7 @@
 
 use super::Registry;
 use crate::model::FileEntry;
-use crate::ops::install::archive_name;
+use crate::ops::fetch::archive_name;
 use crate::selection::pick_asset;
 use crate::template::{is_http_url, replace_version, strip_release_prefix};
 use crate::url_source::{UrlSource, fetch, latest};
