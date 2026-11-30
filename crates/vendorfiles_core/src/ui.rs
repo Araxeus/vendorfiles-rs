@@ -7,7 +7,7 @@
 use std::fmt::Display;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// `--pr` mode: suppresses INFO/SUCCESS/WARNING so only the pull-request body reaches stdout.
+/// `--pr` mode: suppresses INFO/SUCCESS so only the pull-request body reaches stdout.
 static PR_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Enables or disables `--pr` mode for the remainder of the process.
@@ -21,7 +21,7 @@ pub fn pr_mode() -> bool {
     PR_MODE.load(Ordering::Relaxed)
 }
 
-/// `--json` mode: suppresses INFO/SUCCESS/WARNING and result lines so only the JSON reaches stdout.
+/// `--json` mode: suppresses INFO/SUCCESS and result lines so only the JSON reaches stdout.
 static JSON_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Enables or disables `--json` mode for the remainder of the process.
@@ -118,11 +118,9 @@ pub fn rule() -> String {
     dim(&"─".repeat(usize::from(width)))
 }
 
-/// Prints `WARNING: {message}` in yellow to stderr, unless [`quiet`].
+/// Prints `WARNING: {message}` in yellow to stderr. Never suppressed: stderr cannot pollute the
+/// `--pr` or `--json` output on stdout.
 pub fn warning(message: impl Display) {
-    if quiet() {
-        return;
-    }
     crate::progress::print_err(&yellow(&format!("WARNING: {message}")));
 }
 
