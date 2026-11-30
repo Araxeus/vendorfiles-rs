@@ -229,17 +229,7 @@ impl Session {
     /// Returns the first error in config order: an invalid entry, or what
     /// [`plan_install`](Self::plan_install) failed with.
     pub async fn plan_all(&self, options: &SyncOptions, offline: bool) -> Result<Vec<InstallPlan>> {
-        let mut planned = Vec::with_capacity(self.workspace.dependencies.len());
-        for (name, raw) in &self.workspace.dependencies {
-            raw.validate(name)?;
-            let dependency = raw.resolve(name)?;
-            let install = InstallOptions {
-                should_update: !dependency.locked && options.should_update,
-                force: options.force,
-                ..InstallOptions::default()
-            };
-            planned.push((dependency, install));
-        }
+        let planned = self.plans(options)?;
         futures_util::future::join_all(planned.into_iter().map(
             |(dependency, install)| async move {
                 Box::pin(self.plan_install(dependency, &install, offline)).await
