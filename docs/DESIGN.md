@@ -683,6 +683,12 @@ code and the complete resulting file tree (including binary payloads). Covered:
    copy themselves to the temporary folder and exit, so an uninstall waits for any process that
    started during it and runs from there. A dialog the silent switches cannot suppress then shows
    as an uninstall still running, not a finished one.
+   An MSI with no `scope` is elevated unless its own properties declare a per-user install
+   (`ALLUSERS` unset on a package whose summary needs no elevation, or `ALLUSERS=2` with
+   `MSIINSTALLPERUSER=1`). A standard user who answers UAC with an administrator's credentials
+   runs the installer as that administrator, so anything it writes to `HKCU` lands in the
+   administrator's hive. vendor then finds no Apps & Features entry and warns that it cannot
+   track the install.
    Running an installer runs downloaded code, so only the user's own config runs one by default.
    That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by

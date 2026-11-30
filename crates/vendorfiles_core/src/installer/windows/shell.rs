@@ -22,6 +22,11 @@ use windows_sys::Win32::Foundation::{
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
 };
+use windows_sys::Win32::System::ApplicationInstallationAndServicing::{
+    MSIDBOPEN_READONLY, MSIHANDLE, MsiCloseHandle, MsiDatabaseOpenViewW, MsiGetSummaryInformationW,
+    MsiOpenDatabaseW, MsiRecordGetStringW, MsiSummaryInfoGetPropertyW, MsiViewExecute,
+    MsiViewFetch, PID_WORDCOUNT,
+};
 use windows_sys::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx,
 };
@@ -275,6 +280,78 @@ pub fn file_version(path: &Path) -> Option<[u16; 4]> {
 
 fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().chain(Some(0)).collect()
+}
+
+/// What an MSI database declares about its install: its `ALLUSERS` and `MSIINSTALLPERUSER`
+/// properties, and whether its summary says it needs no elevation. `None` when it can't be read.
+#[must_use]
+pub fn msi_scope(path: &Path) -> Option<(Option<String>, Option<String>, bool)> {
+    let file = wide(path.as_os_str());
+    let mut database: MSIHANDLE = 0;
+    // SAFETY: a NUL-terminated wide path that outlives the call, and an out-parameter.
+    if unsafe { MsiOpenDatabaseW(file.as_ptr(), MSIDBOPEN_READONLY, &raw mut database) } != 0 {
+        return None;
+    }
+    let all_users = msi_property(database, "ALLUSERS");
+    let per_user = msi_property(database, "MSIINSTALLPERUSER");
+    let limited = msi_word_count(database).map(|count| count & 8 != 0);
+    // SAFETY: the handle was opened above and is closed once.
+    unsafe { MsiCloseHandle(database) };
+    Some((all_users, per_user, limited?))
+}
+
+/// The value of property `name` in an open MSI database.
+fn msi_property(database: MSIHANDLE, name: &str) -> Option<String> {
+    let query = wide(OsStr::new(&format!(
+        "SELECT `Value` FROM `Property` WHERE `Property` = '{name}'"
+    )));
+    let mut value = None;
+    // SAFETY: every handle is checked before use and closed once. The value buffer's length is
+    // passed in and the written length read back.
+    unsafe {
+        let mut view: MSIHANDLE = 0;
+        if MsiDatabaseOpenViewW(database, query.as_ptr(), &raw mut view) != 0 {
+            return None;
+        }
+        let mut record: MSIHANDLE = 0;
+        if MsiViewExecute(view, 0) == 0 && MsiViewFetch(view, &raw mut record) == 0 {
+            let mut buffer = [0u16; 256];
+            let mut length = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+            if MsiRecordGetStringW(record, 1, buffer.as_mut_ptr(), &raw mut length) == 0 {
+                let length = usize::try_from(length).unwrap_or(0).min(buffer.len());
+                value = Some(String::from_utf16_lossy(&buffer[..length]));
+            }
+            MsiCloseHandle(record);
+        }
+        MsiCloseHandle(view);
+    }
+    value
+}
+
+/// The summary's word count, whose bit 8 says the package installs without elevation.
+fn msi_word_count(database: MSIHANDLE) -> Option<i32> {
+    // SAFETY: the summary handle is checked before use and closed once. The other outputs are
+    // plain out-parameters, and the string ones are null, which the call allows.
+    unsafe {
+        let mut summary: MSIHANDLE = 0;
+        if MsiGetSummaryInformationW(database, std::ptr::null(), 0, &raw mut summary) != 0 {
+            return None;
+        }
+        let mut kind = 0u32;
+        let mut value = 0i32;
+        let read = MsiSummaryInfoGetPropertyW(
+            summary,
+            PID_WORDCOUNT,
+            &raw mut kind,
+            &raw mut value,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        MsiCloseHandle(summary);
+        // VT_I4: the property holds an integer.
+        (read == 0 && kind == 3).then_some(value)
+    }
 }
 
 /// Every running process, as `(id, parent id)`.

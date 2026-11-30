@@ -332,8 +332,14 @@ fn installer_launch(path: &Path, kind: InstallerKind, options: &InstallerOptions
                 None => {}
             }
             // With no UI, msiexec cannot raise a UAC prompt of its own, so a per-machine
-            // package would fail. A per-user one is asked for without admin.
-            elevate = options.scope != Some(Scope::User);
+            // package would fail. A per-user one, asked for or declared, runs without admin.
+            elevate = match options.scope {
+                Some(Scope::User) => false,
+                Some(Scope::Machine) => true,
+                None => !shell::msi_scope(path).is_some_and(|(all_users, per_user, limited)| {
+                    msi_per_user(all_users.as_deref(), per_user.as_deref(), limited)
+                }),
+            };
         }
         InstallerKind::Exe | InstallerKind::Msix | InstallerKind::Package => {}
     }
@@ -342,6 +348,19 @@ fn installer_launch(path: &Path, kind: InstallerKind, options: &InstallerOptions
         program,
         params: params.join(" "),
         elevate,
+    }
+}
+
+/// Whether an MSI installs for the current user alone, by its own properties.
+///
+/// `ALLUSERS` unset means a per-user install, provided the summary says it needs no elevation.
+/// `ALLUSERS=2` with `MSIINSTALLPERUSER=1` is a dual-purpose package's per-user choice. Anything
+/// else installs for the machine.
+fn msi_per_user(all_users: Option<&str>, per_user: Option<&str>, limited: bool) -> bool {
+    match all_users.map(str::trim).unwrap_or_default() {
+        "" => limited,
+        "2" => per_user.map(str::trim) == Some("1"),
+        _ => false,
     }
 }
 
@@ -785,6 +804,19 @@ mod tests {
         assert!(elevate);
         assert!(!launch(InstallerKind::Msi, &user).2);
         assert_eq!(launch(InstallerKind::Exe, &plain).1, "");
+    }
+
+    #[test]
+    fn an_msi_runs_without_admin_only_when_it_declares_a_per_user_install() {
+        use super::msi_per_user;
+        assert!(msi_per_user(None, None, true));
+        assert!(!msi_per_user(None, None, false));
+        assert!(!msi_per_user(Some("1"), None, true));
+        assert!(msi_per_user(Some("2"), Some("1"), false));
+        assert!(!msi_per_user(Some("2"), None, true));
+
+        let not_msi = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(super::shell::msi_scope(not_msi.path()), None);
     }
 
     #[test]
