@@ -1,6 +1,7 @@
 //! `sync`, `update` and `outdated` - all three are one traversal with different flags.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::Semaphore;
@@ -94,32 +95,45 @@ impl Session {
         }
 
         let locked = plans.iter().filter(|plan| plan.dependency.locked).count();
+        let _held = match options.mode {
+            Mode::Outdated => None,
+            _ => Some(
+                self.workspace
+                    .lock()
+                    .await
+                    .inspect_err(|_| self.progress.end())?,
+            ),
+        };
 
         // Closed before any error leaves, so the outcome rows print above it.
-        let outcome = self.run_plans(plans, &options).await;
+        let mut bumps = Vec::new();
+        let outcome = self.run_plans(plans, &options, &mut bumps).await;
         self.progress.end();
-        let (bumps, stale) = outcome?;
-
-        if options.mode == Mode::Install {
-            self.prune_lockfiles().await?;
-        }
-
-        if !stale {
+        let outcome = match outcome {
+            Ok(stale) if options.mode == Mode::Install => {
+                self.prune_lockfiles().await.map(|()| stale)
+            }
+            other => other,
+        };
+        if outcome.as_ref().is_ok_and(|stale| !stale) {
             ui::info(nothing_changed(&options, locked));
         }
 
+        // Printed on failure too: the bumps before it are already in the config.
         if ui::pr_mode() && !bumps.is_empty() {
             print_pull_request_body(&bumps);
         }
-        Ok(())
+        outcome.map(|_| ())
     }
 
-    /// Runs the three passes, returning the version bumps they made and whether anything was stale.
+    /// Runs the three passes, adding the version bumps they made to `bumps`, and returns whether
+    /// anything was stale.
     async fn run_plans(
         &mut self,
         plans: Vec<Plan>,
         options: &SyncOptions,
-    ) -> Result<(Vec<Bump>, bool)> {
+        bumps: &mut Vec<Bump>,
+    ) -> Result<bool> {
         let versions = futures_util::future::join_all(
             plans
                 .iter()
@@ -159,25 +173,48 @@ impl Session {
             |item| self.expand(item),
         )
         .await;
+        // Every check passes before anything is cleared, so no dependency's mistake leaves
+        // another half-removed.
+        // Every dependency's need for trust is gathered first, so the user is asked once.
+        let mut untrusted: Option<Box<crate::trust::TrustRequest>> = None;
         for item in &mut prepared {
-            clear_previous(item).await?;
+            match (item.preflight().await, &mut untrusted) {
+                (Err(VendorError::Untrusted(more)), Some(all)) => all.needs.extend(more.needs),
+                (Err(VendorError::Untrusted(first)), None) => untrusted = Some(first),
+                (checked, _) => checked?,
+            }
+        }
+        if let Some(request) = untrusted {
+            return Err(VendorError::Untrusted(request));
+        }
+        // A dependency whose folders and lockfile no other one touches clears on its own task,
+        // just before its download, so another's failure never leaves it deleted. The rest clear
+        // here, before any download, since one may write where another clears.
+        let alone = isolated(&prepared);
+        for (item, alone) in prepared.iter_mut().zip(&alone) {
+            if !alone {
+                clear_previous(item).await?;
+            }
         }
 
-        let mut tasks = self.spawn_downloads(prepared);
-        let bumps = self.commit_in_order(&mut tasks).await;
-        if bumps.is_err() {
+        let mut tasks = self.spawn_downloads(prepared, &alone);
+        let committed = self.commit_in_order(&mut tasks, bumps).await;
+        if committed.is_err() {
             cancel(&tasks);
         }
-        bumps.map(|bumps| (bumps, stale))
+        committed.map(|()| stale)
     }
 
     /// Awaits each download in config order and commits it, stopping at the first error.
     ///
     /// Tasks not yet reached stay in `tasks`, so the caller can cancel them.
-    async fn commit_in_order(&mut self, tasks: &mut VecDeque<DownloadTask>) -> Result<Vec<Bump>> {
-        let mut bumps = Vec::new();
+    async fn commit_in_order(
+        &mut self,
+        tasks: &mut VecDeque<DownloadTask>,
+        bumps: &mut Vec<Bump>,
+    ) -> Result<()> {
         while let Some(task) = tasks.pop_front() {
-            let prepared = task.await.map_err(|e| VendorError::Http(e.to_string()))??;
+            let prepared = crate::joined(task.await)??;
 
             // A traversal reports only what it affects. `vendor list` shows the rest.
             if !prepared.needs_update {
@@ -189,7 +226,7 @@ impl Session {
             let new_version = self.commit(prepared).await?;
             bumps.extend(candidate.into_bump(new_version));
         }
-        Ok(bumps)
+        Ok(())
     }
 
     /// Validates every dependency and resolves it, in config order.
@@ -214,16 +251,22 @@ impl Session {
     }
 
     /// Starts one download task per dependency, bounded by a shared permit pool.
-    fn spawn_downloads(&self, prepared: Vec<Prepared>) -> VecDeque<DownloadTask> {
+    ///
+    /// A dependency marked in `clear` clears what its last install left first.
+    fn spawn_downloads(&self, prepared: Vec<Prepared>, clear: &[bool]) -> VecDeque<DownloadTask> {
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
         prepared
             .into_iter()
-            .map(|item| {
+            .zip(clear.iter().copied())
+            .map(|(mut item, clear)| {
                 let github = Arc::clone(&self.github);
                 let permits = Arc::clone(&permits);
                 tokio::spawn(async move {
                     // A closed semaphore is impossible here; treat it as "no limit" anyway.
                     let _permit = permits.acquire().await.ok();
+                    if clear {
+                        clear_previous(&mut item).await?;
+                    }
                     download(github, item).await
                 })
             })
@@ -258,6 +301,41 @@ impl BumpCandidate {
             new_version: new,
         })
     }
+}
+
+/// For each dependency, whether it installs without touching another's folders or lockfile.
+///
+/// Its folders are where it goes now and where its last install went. Two overlap when one
+/// holds the other.
+fn isolated(prepared: &[Prepared]) -> Vec<bool> {
+    let places: Vec<_> = prepared
+        .iter()
+        .map(|item| {
+            item.has_work()
+                .then(|| (item.folders(), item.lockfile_path.as_path()))
+        })
+        .collect();
+    let apart = |a: &[PathBuf], b: &[PathBuf]| {
+        a.iter()
+            .all(|a| b.iter().all(|b| !a.starts_with(b) && !b.starts_with(a)))
+    };
+    places
+        .iter()
+        .enumerate()
+        .map(|(index, mine)| {
+            let Some((folders, lockfile)) = mine else {
+                return false;
+            };
+            places
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .filter_map(|(_, place)| place.as_ref())
+                .all(|(others, other_lockfile)| {
+                    other_lockfile != lockfile && apart(folders, others)
+                })
+        })
+        .collect()
 }
 
 /// What a traversal says when no dependency was stale.

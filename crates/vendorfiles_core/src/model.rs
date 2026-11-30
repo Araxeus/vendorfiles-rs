@@ -257,6 +257,29 @@ fn entry_inputs(entry: &FileEntry) -> Box<dyn Iterator<Item = &str> + '_> {
     }
 }
 
+/// The first input `files` lists twice, unless both times as a map of archive members.
+///
+/// Member maps of one archive are joined into one extraction. Any other repeat would download a
+/// file the lockfile never records, since the lock keeps one target per input.
+fn repeated_input(files: &[FileEntry]) -> Option<&str> {
+    let mut seen = std::collections::HashMap::new();
+    files
+        .iter()
+        .flat_map(|entry| -> Box<dyn Iterator<Item = (&str, bool)> + '_> {
+            match entry {
+                FileEntry::Simple(input) => Box::new(std::iter::once((input.as_str(), false))),
+                FileEntry::Mapped(map) => Box::new(map.iter().map(|(input, target)| {
+                    (input.as_str(), matches!(target, FileTarget::ExtractMap(_)))
+                })),
+            }
+        })
+        .find(|&(input, members)| {
+            seen.insert(input, members)
+                .is_some_and(|earlier| !(earlier && members))
+        })
+        .map(|(input, _)| input)
+}
+
 /// Why a release asset pattern in `entry` cannot be used, with its key.
 ///
 /// A pattern must compile, and it must name the file it saves, since the asset it matches
@@ -468,6 +491,37 @@ where
         return Ok(None);
     };
     Ok(serde_json::from_value(value).ok())
+}
+
+/// JavaScript truthiness, which the reference applies to `locked` and `hashVersionFile`.
+fn truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(b) => *b,
+        serde_json::Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        serde_json::Value::String(s) => !s.is_empty(),
+        serde_json::Value::Array(_) | serde_json::Value::Object(_) => true,
+    }
+}
+
+/// Reads a flag by its truthiness, so YAML's `locked: yes` locks as it does in the reference.
+fn de_truthy<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<bool>, D::Error> {
+    Ok(Option::<serde_json::Value>::deserialize(deserializer)?.map(|value| truthy(&value)))
+}
+
+/// Reads `hashVersionFile` as the reference does: a non-empty string is a path, and any other
+/// value is a flag by its truthiness.
+fn de_hash_version_file<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<HashVersionFile>, D::Error> {
+    Ok(
+        Option::<serde_json::Value>::deserialize(deserializer)?.map(|value| match value {
+            serde_json::Value::String(path) if !path.is_empty() => HashVersionFile::Path(path),
+            other => HashVersionFile::Flag(truthy(&other)),
+        }),
+    )
 }
 
 /// Like [`de_lenient`], but accepts a bare string or mapping as a single-element array.
@@ -751,13 +805,17 @@ pub struct DefaultOptions {
     pub files: Option<Vec<FileEntry>>,
     #[serde(default, deserialize_with = "de_lenient")]
     pub version: Option<String>,
-    #[serde(rename = "hashVersionFile", default, deserialize_with = "de_lenient")]
+    #[serde(
+        rename = "hashVersionFile",
+        default,
+        deserialize_with = "de_hash_version_file"
+    )]
     pub hash_version_file: Option<HashVersionFile>,
     #[serde(rename = "vendorFolder", default, deserialize_with = "de_lenient")]
     pub vendor_folder: Option<String>,
     #[serde(rename = "releaseRegex", default, deserialize_with = "de_lenient")]
     pub release_regex: Option<String>,
-    #[serde(default, deserialize_with = "de_lenient")]
+    #[serde(default, deserialize_with = "de_truthy")]
     pub locked: Option<bool>,
     #[serde(default, deserialize_with = "de_lenient")]
     pub name: Option<String>,
@@ -815,7 +873,7 @@ pub struct RawDependency {
     #[serde(
         rename = "hashVersionFile",
         default,
-        deserialize_with = "de_lenient",
+        deserialize_with = "de_hash_version_file",
         skip_serializing_if = "Option::is_none"
     )]
     pub hash_version_file: Option<HashVersionFile>,
@@ -841,7 +899,7 @@ pub struct RawDependency {
     pub release_regex: Option<String>,
     #[serde(
         default,
-        deserialize_with = "de_lenient",
+        deserialize_with = "de_truthy",
         skip_serializing_if = "Option::is_none"
     )]
     pub locked: Option<bool>,
@@ -1103,6 +1161,12 @@ impl RawDependency {
     ///
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
+        if let Some(input) = repeated_input(self.files.as_deref().unwrap_or_default()) {
+            return Err(VendorError::RepeatedFile {
+                name: name.to_owned(),
+                input: input.to_owned(),
+            });
+        }
         self.validate_bin(name)?;
         if !self.shortcuts(name)?.is_empty() && self.installer(name)?.is_some() {
             return Err(VendorError::ShortcutWithInstaller {
@@ -1784,10 +1848,29 @@ mod tests {
 
     #[test]
     fn wrong_types_degrade_to_absent_rather_than_failing_to_parse() {
-        let d = dep(r#"{"repository": 42, "files": {"LICENSE": 42}, "locked": "yes"}"#);
+        let d = dep(r#"{"repository": 42, "files": {"LICENSE": 42}}"#);
         assert!(d.repository.is_none());
         assert!(d.files.is_none());
-        assert!(d.locked.is_none());
+    }
+
+    #[test]
+    fn locked_and_hash_version_file_follow_javascript_truthiness() {
+        for locked in [r#""yes""#, r#""true""#, "1", "[]"] {
+            let d = dep(&format!(r#"{{"locked": {locked}}}"#));
+            assert_eq!(d.locked, Some(true), "{locked}");
+        }
+        for unlocked in [r#""""#, "0", "false"] {
+            let d = dep(&format!(r#"{{"locked": {unlocked}}}"#));
+            assert_eq!(d.locked, Some(false), "{unlocked}");
+        }
+        let hashed =
+            |value: &str| dep(&format!(r#"{{"hashVersionFile": {value}}}"#)).hash_version_file;
+        assert_eq!(hashed("1"), Some(HashVersionFile::Flag(true)));
+        assert_eq!(hashed(r#""""#), Some(HashVersionFile::Flag(false)));
+        assert_eq!(
+            hashed(r#""a.txt""#),
+            Some(HashVersionFile::Path("a.txt".to_owned()))
+        );
     }
 
     #[test]
@@ -1801,6 +1884,24 @@ mod tests {
             Some(vec!["a/go".to_owned(), "a/gofmt".to_owned()])
         );
         assert!(parse("true").is_err());
+    }
+
+    #[test]
+    fn a_file_listed_twice_is_refused_unless_both_are_member_maps() {
+        let files = |files: &str| {
+            dep(&format!(
+                r#"{{"repository": "https://github.com/a/b", "files": {files}}}"#
+            ))
+            .validate("x")
+        };
+        for repeated in [
+            r#"["LICENSE", {"LICENSE": "COPYING"}]"#,
+            r#"[{"{release}/a.zip": ["x"]}, {"{release}/a.zip": {"y": "z"}}]"#,
+        ] {
+            let error = files(repeated).unwrap_err().to_string();
+            assert!(error.contains("appears more than once"), "{error}");
+        }
+        files(r#"[{"{release}/a.zip": {"x": "x"}}, {"{release}/a.zip": {"y": "z"}}]"#).unwrap();
     }
 
     #[test]

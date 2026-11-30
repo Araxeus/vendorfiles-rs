@@ -35,6 +35,12 @@ pub enum VendorError {
         reason: String,
     },
 
+    #[error(
+        "'{input}' appears more than once in vendorDependencies.{name}.files. List it once, \
+         with every output it needs"
+    )]
+    RepeatedFile { name: String, input: String },
+
     #[error("vendorDependencies.{name} writes {output} from both '{first}' and '{second}'")]
     OutputCollision {
         name: String,
@@ -119,6 +125,12 @@ pub enum VendorError {
     #[error("config key '{key}.alias' is not allowed, because an alias names one dependency")]
     AliasInDefaults { key: String },
 
+    #[error("config key '{key}' is not allowed in the default block. Set it on each dependency")]
+    KeyInDefaults { key: String },
+
+    #[error("config key '{key}' must be a path or a list of paths")]
+    InvalidBinKey { key: String },
+
     #[error(
         "config key 'vendorDependencies.{name}.alias' repeats '{alias}', which already names '{owner}'"
     )]
@@ -162,9 +174,6 @@ pub enum VendorError {
     #[error("Dependency {name} not found in {path}")]
     DependencyNotFound { name: String, path: String },
 
-    #[error("No dependency found with name {0}")]
-    NoDependencyNamed(String),
-
     #[error("No repository found for dependency {0}")]
     NoRepositoryForDependency(String),
 
@@ -192,9 +201,6 @@ pub enum VendorError {
         why: &'static str,
         repository: String,
     },
-
-    #[error("No package names provided")]
-    NoPackageNames,
 
     #[error(
         "{repository} is already vendored as '{name}'. {advice}, or pass -n <name> to add a second entry"
@@ -299,10 +305,8 @@ pub enum VendorError {
     )]
     InstallerSelects { name: String, key: String },
 
-    #[error(
-        "{name} runs an installer, and {path} is not your global config, so vendor will not run it. Pass --allow-installers to run it anyway"
-    )]
-    InstallersNotAllowed { name: String, path: String },
+    #[error("{}", untrusted(.0))]
+    Untrusted(Box<crate::trust::TrustRequest>),
 
     #[error("vendorDependencies.{name}.bin: '{entry}' {reason}")]
     InvalidBin {
@@ -451,7 +455,7 @@ pub enum VendorError {
     OnlyPackageTags { url: String, example: String },
 
     // ---- files & downloads ---------------------------------------------------------
-    #[error("File {0}\nis not a string, and {{release}} is not used}}")]
+    #[error("File {0}\nis not a string, and {{release}} is not used")]
     NonStringOutputWithoutRelease(String),
 
     #[error("File \"{file}\" was not found in {repository}")]
@@ -552,12 +556,18 @@ pub enum VendorError {
     #[error("Release asset \"{asset}\" failed to download from {url}")]
     ReleaseAssetDownloadFailed { asset: String, url: String },
 
-    #[error("No releases found matching {regex} in {owner}/{repo}")]
+    /// `searched` is how many of the newest releases were read when the lookup stopped short of
+    /// the oldest, and `0` when it read them all.
+    #[error("No releases found matching {regex} in {owner}/{repo}{}", newest(*.searched))]
     NoMatchingRelease {
         regex: String,
         owner: String,
         repo: String,
+        searched: usize,
     },
+
+    #[error("releaseRegex '{regex}' is not a valid regex: {reason}")]
+    InvalidReleaseRegex { regex: String, reason: String },
 
     // ---- archives ------------------------------------------------------------------
     /// An archive that could not be unpacked, and why.
@@ -701,6 +711,9 @@ pub enum VendorError {
 
     #[error("{0}")]
     Http(String),
+
+    #[error("a background task was cancelled before it finished")]
+    TaskFailed,
 }
 
 impl From<std::io::Error> for VendorError {
@@ -768,6 +781,25 @@ impl VendorError {
             .trim_end()
             .to_owned()
     }
+}
+
+/// What a config that is not the user's own would do, and how to let it.
+fn untrusted(request: &crate::trust::TrustRequest) -> String {
+    let list = |items: Vec<String>| items.join(", ");
+    let mut does = Vec::new();
+    let outside: Vec<String> = request.outside().map(|p| p.display().to_string()).collect();
+    if !outside.is_empty() {
+        does.push(format!("writes outside its folder: {}", list(outside)));
+    }
+    let installers: Vec<String> = request.installers().map(str::to_owned).collect();
+    if !installers.is_empty() {
+        does.push(format!("runs installers for: {}", list(installers)));
+    }
+    format!(
+        "{} {}. It is not your own config, so vendor does not trust it. Pass --trust to trust it for this run",
+        request.config.display(),
+        does.join(", and ")
+    )
 }
 
 /// `: reason` after an installer's exit code, or nothing when the code has no known meaning.
@@ -848,6 +880,14 @@ pub fn is_rate_limited(status: u16, message: &str) -> bool {
 
 /// Convenience alias used throughout the library.
 pub type Result<T, E = VendorError> = std::result::Result<T, E>;
+
+/// The note under a lookup that stopped before the oldest release.
+fn newest(searched: usize) -> String {
+    if searched == 0 {
+        return String::new();
+    }
+    format!("\nno match in the newest {searched} releases; older ones were not searched")
+}
 
 #[cfg(test)]
 mod tests {

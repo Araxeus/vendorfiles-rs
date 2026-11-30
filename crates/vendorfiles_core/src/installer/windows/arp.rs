@@ -62,10 +62,12 @@ impl Entry {
 
     /// The folder the program is installed in.
     ///
-    /// Read from `InstallLocation`, or else from where its icon or uninstaller lives. A folder
-    /// that holds other programs too, like `Program Files` or `System32`, never counts.
+    /// Read from `InstallLocation`, or else from where its icon or uninstaller lives. It has to
+    /// hold the program or its uninstaller. A folder that holds other programs too, like
+    /// `Program Files`, `AppData\Local` or `System32`, never counts.
     #[must_use]
     pub fn folder(&self) -> Option<PathBuf> {
+        let program = self.program();
         let uninstaller = self
             .uninstall
             .as_deref()
@@ -74,9 +76,13 @@ impl Entry {
             .install_location
             .as_deref()
             .map(|location| PathBuf::from(location.trim_matches('"')))
-            .or_else(|| self.program()?.parent().map(Path::to_path_buf))
-            .or_else(|| uninstaller?.parent().map(Path::to_path_buf))?;
-        own_folder(&folder).then_some(folder)
+            .or_else(|| program.as_deref()?.parent().map(Path::to_path_buf))
+            .or_else(|| uninstaller.as_deref()?.parent().map(Path::to_path_buf))?;
+        let inside = |file: Option<&Path>| {
+            file.is_some_and(|file| super::folded(file).starts_with(super::folded(&folder)))
+        };
+        let holds = inside(program.as_deref()) || inside(uninstaller.as_deref());
+        (holds && own_folder(&folder)).then_some(folder)
     }
 
     const fn visible(&self) -> bool {
@@ -84,19 +90,51 @@ impl Entry {
     }
 }
 
-/// Whether a folder plausibly belongs to one program: two levels deep at least, and outside the
-/// Windows folder.
+/// Whether a folder plausibly belongs to one program: two levels deep at least, outside the
+/// Windows folder, and not one of the folders every program shares.
 fn own_folder(folder: &Path) -> bool {
     use std::path::Component;
     let depth = folder
         .components()
         .filter(|part| matches!(part, Component::Normal(_)))
         .count();
-    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
-    let windows = std::env::var_os("SystemRoot").map(|root| lower(Path::new(&root)));
+    let folder = super::folded(folder);
+    let windows = std::env::var_os("SystemRoot").map(|root| super::folded(Path::new(&root)));
     folder.is_absolute()
         && depth >= 2
-        && !windows.is_some_and(|root| lower(folder).starts_with(root))
+        && !windows.is_some_and(|root| folder.starts_with(root))
+        && !shared_folders().contains(&folder)
+}
+
+/// The folders many programs install into, like `Program Files` and the user's `AppData`.
+fn shared_folders() -> Vec<PathBuf> {
+    const VARIABLES: [&str; 11] = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "CommonProgramFiles",
+        "CommonProgramFiles(x86)",
+        "CommonProgramW6432",
+        "ProgramData",
+        "PUBLIC",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+    ];
+    let mut shared: Vec<PathBuf> = VARIABLES
+        .iter()
+        .filter_map(|name| std::env::var_os(name).map(PathBuf::from))
+        .collect();
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        let data = profile.join("AppData");
+        shared.extend(["Local", "LocalLow", "Roaming"].map(|part| data.join(part)));
+        shared.push(data.join("Local").join("Programs"));
+        shared.push(data);
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        shared.push(local.join("Programs"));
+    }
+    shared.iter().map(|path| super::folded(path)).collect()
 }
 
 fn hive(name: &str) -> Option<&'static Key> {
@@ -167,17 +205,16 @@ pub fn existing(
     if let Some(entry) = previous.and_then(|key| entries.get(key)) {
         return Some(entry.clone());
     }
-    let mut every: Vec<&Entry> = entries.values().filter(|entry| entry.visible()).collect();
-    every.sort_by(|a, b| a.key.cmp(&b.key));
-    best_match(name, every.into_iter()).cloned()
+    best_match(name, visible(entries))
 }
 
-/// The entry an install created or rewrote.
+/// The entry an install created or rewrote, or `None` when vendor cannot be sure.
 ///
-/// The entries that changed come first: the one recorded last time if it is among them, else the
-/// only one, else the one whose name matches the dependency. With no change at all - a reinstall
-/// of the same version - the recorded entry stands, and failing that a name match among every
-/// entry.
+/// The entry recorded last time stands while it is still there, changed or not, since installers
+/// often bundle others that rewrite their own entries. Otherwise a changed entry counts only when
+/// its name matches the dependency or its key is new. A lone new entry is refused when another
+/// entry carries the dependency's name, since that one is likelier the program. Anything else is
+/// ambiguous and picks nothing, so vendor never tracks a program it merely guessed at.
 #[must_use]
 pub fn pick(
     name: &str,
@@ -185,48 +222,52 @@ pub fn pick(
     after: &HashMap<String, Entry>,
     previous: Option<&str>,
 ) -> Option<Entry> {
-    let mut changed: Vec<&Entry> = after
-        .values()
-        .filter(|entry| entry.visible() && before.get(&entry.key) != Some(*entry))
-        .collect();
-    changed.sort_by(|a, b| a.key.cmp(&b.key));
-
-    if let Some(previous) = previous
-        && let Some(entry) = changed.iter().find(|entry| entry.key == previous)
-    {
-        return Some((*entry).clone());
-    }
-    if let [only] = changed.as_slice() {
-        return Some((*only).clone());
-    }
-    if let Some(entry) = best_match(name, changed.iter().copied()) {
-        return Some(entry.clone());
-    }
-    if let Some(first) = changed.first() {
-        return Some((*first).clone());
-    }
     if let Some(entry) = previous.and_then(|key| after.get(key)) {
         return Some(entry.clone());
     }
-    let mut every: Vec<&Entry> = after.values().filter(|entry| entry.visible()).collect();
-    every.sort_by(|a, b| a.key.cmp(&b.key));
-    best_match(name, every.into_iter()).cloned()
+    let changed: Vec<&Entry> = visible(after)
+        .into_iter()
+        .filter(|entry| before.get(&entry.key) != Some(*entry))
+        .collect();
+    if let Some(entry) = best_match(name, changed.clone()) {
+        return Some(entry);
+    }
+    let new: Vec<&Entry> = changed
+        .into_iter()
+        .filter(|entry| !before.contains_key(&entry.key))
+        .collect();
+    let [only] = new.as_slice() else {
+        return None;
+    };
+    best_match(name, visible(after))
+        .is_none()
+        .then(|| (*only).clone())
 }
 
-/// The entry whose display name names the dependency, compared on letters and digits only.
-fn best_match<'a>(name: &str, entries: impl Iterator<Item = &'a Entry>) -> Option<&'a Entry> {
+/// The entries Apps & Features shows, in key order.
+fn visible(entries: &HashMap<String, Entry>) -> Vec<&Entry> {
+    let mut shown: Vec<&Entry> = entries.values().filter(|entry| entry.visible()).collect();
+    shown.sort_by(|a, b| a.key.cmp(&b.key));
+    shown
+}
+
+/// The entry whose display name contains the dependency's name, compared on letters and digits
+/// only. The closest wins, so an exact name beats a longer one, and a tie goes to the first key.
+fn best_match(name: &str, entries: Vec<&Entry>) -> Option<Entry> {
     let wanted = squash(name);
     if wanted.len() < 3 {
         return None;
     }
     entries
-        .filter(|entry| {
-            entry.name.as_deref().is_some_and(|display| {
-                let display = squash(display);
-                display.contains(&wanted) || (display.len() >= 3 && wanted.contains(&display))
-            })
+        .into_iter()
+        .filter_map(|entry| {
+            let display = squash(entry.name.as_deref()?);
+            display
+                .contains(&wanted)
+                .then(|| (display.len() - wanted.len(), entry))
         })
-        .min_by_key(|entry| entry.name.as_ref().map_or(usize::MAX, String::len))
+        .min_by_key(|(gap, _)| *gap)
+        .map(|(_, entry)| entry.clone())
 }
 
 fn squash(text: &str) -> String {
@@ -272,8 +313,11 @@ mod tests {
             qbittorrent.folder(),
             Some(r"C:\Program Files\qBittorrent".into())
         );
-        qbittorrent.install_location = Some(r"D:\Apps\qBittorrent".to_owned());
-        assert_eq!(qbittorrent.folder(), Some(r"D:\Apps\qBittorrent".into()));
+        qbittorrent.install_location = Some(r"C:\Program Files\qBittorrent\".to_owned());
+        assert_eq!(
+            qbittorrent.folder(),
+            Some(r"C:\Program Files\qBittorrent\".into())
+        );
     }
 
     #[test]
@@ -283,6 +327,19 @@ mod tests {
         assert_eq!(shared.folder(), None);
         shared.install_location = Some(r"C:\Program Files\".to_owned());
         assert_eq!(shared.folder(), None);
+
+        // Some Squirrel installers name the whole of `AppData\Local`.
+        let local = std::env::var("LOCALAPPDATA").unwrap();
+        let mut squirrel = entry(r"HKCU\x\app", "App", "1");
+        squirrel.display_icon = Some(format!(r"{local}\app\app.exe"));
+        squirrel.install_location = Some(local.clone());
+        assert_eq!(squirrel.folder(), None);
+        squirrel.install_location = Some(format!(r"{local}\app\"));
+        assert!(squirrel.folder().is_some());
+
+        // A location that holds neither the program nor its uninstaller is someone else's.
+        squirrel.install_location = Some(r"D:\Tools\Other".to_owned());
+        assert_eq!(squirrel.folder(), None);
     }
 
     #[test]
@@ -301,7 +358,7 @@ mod tests {
         let before = map(&[entry(r"HKLM\x\qBittorrent", "qBittorrent", "5.3.0")]);
         let after = map(&[entry(r"HKLM\x\qBittorrent", "qBittorrent", "5.3.1")]);
         assert_eq!(
-            pick("anything", &before, &after, None)
+            pick("qbittorrent", &before, &after, None)
                 .unwrap()
                 .version
                 .as_deref(),
@@ -334,5 +391,55 @@ mod tests {
         );
         let after = map(&[hidden]);
         assert_eq!(pick("part", &HashMap::new(), &after, None), None);
+    }
+
+    #[test]
+    fn a_bundled_redistributable_never_replaces_the_recorded_entry() {
+        let app = entry(r"HKLM\x\app", "App", "1");
+        let redist = |version| entry(r"HKLM\x\{VC}", "Visual C++ Redistributable", version);
+        let before = map(&[app.clone(), redist("14.1")]);
+        let after = map(&[app, redist("14.2")]);
+        assert_eq!(
+            pick("zzz", &before, &after, Some(r"HKLM\x\app"))
+                .unwrap()
+                .key,
+            r"HKLM\x\app"
+        );
+        // With nothing recorded, an unrelated update is no evidence at all.
+        assert_eq!(pick("zzz", &before, &after, None), None);
+    }
+
+    #[test]
+    fn an_ambiguous_install_picks_nothing() {
+        let after = map(&[
+            entry(r"HKLM\x\{A}", "Alpha", "1"),
+            entry(r"HKLM\x\{B}", "Beta", "1"),
+        ]);
+        assert_eq!(pick("gamma", &HashMap::new(), &after, None), None);
+
+        // A reinstall that changed nothing is not attributed by name.
+        let same = map(&[entry(r"HKLM\x\Gamma", "Gamma", "1")]);
+        assert_eq!(pick("gamma", &same, &same, None), None);
+
+        // A lone new entry while the named program sits unchanged is likelier a bundled extra.
+        let mut after = same.clone();
+        after.extend(map(&[entry(r"HKLM\x\{VC}", "Redistributable", "14")]));
+        assert_eq!(pick("gamma", &same, &after, None), None);
+    }
+
+    #[test]
+    fn a_shorter_name_inside_the_dependencys_never_matches() {
+        use super::existing;
+        let git = entry(r"HKLM\x\Git_is1", "Git", "2.47");
+        let entries = map(&[
+            git.clone(),
+            entry(r"HKLM\x\{GHD}", "GitHub CLI Desktop Helper", "1"),
+            entry(r"HKLM\x\{GH}", "GitHub CLI", "2.60"),
+        ]);
+        assert_eq!(
+            existing("github-cli", &entries, None).unwrap().key,
+            r"HKLM\x\{GH}"
+        );
+        assert_eq!(existing("github-cli", &map(&[git]), None), None);
     }
 }

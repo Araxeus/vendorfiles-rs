@@ -10,7 +10,7 @@ use std::path::Path;
 use indexmap::IndexSet;
 
 use crate::error::{Result, VendorError};
-use crate::lockfile::{Lockfile, read_lockfile, to_json, write_string};
+use crate::lockfile::{Lockfile, VendorLock, read_lockfile, to_json, write_string};
 use crate::ops::Session;
 
 impl Session {
@@ -44,7 +44,18 @@ impl Session {
             return Ok(());
         };
         let before = lockfile.len();
-        lockfile.retain(|name, _| self.workspace.dependencies.contains_key(name));
+        let config = &self.workspace.file.settings.path;
+        let config_dir = config.parent().unwrap_or_else(|| Path::new("."));
+        // An entry is this config's when it names it, or, unnamed, when it sits in its folder.
+        // Another config's entries in a shared lockfile stay.
+        let owned = |entry: &VendorLock| {
+            entry.config.as_deref().map_or_else(
+                || lockfile_path.starts_with(config_dir),
+                |owner| Path::new(owner) == config,
+            )
+        };
+        lockfile
+            .retain(|name, entry| self.workspace.dependencies.contains_key(name) || !owned(entry));
         if lockfile.len() == before {
             return Ok(());
         }

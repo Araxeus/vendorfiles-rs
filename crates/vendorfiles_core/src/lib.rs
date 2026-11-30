@@ -33,6 +33,7 @@ pub mod installer;
 pub mod lockfile;
 pub mod model;
 pub mod ops;
+pub mod ownership;
 pub mod progress;
 pub mod registry;
 pub mod remote_zip;
@@ -41,6 +42,7 @@ pub mod shortcuts;
 pub mod template;
 #[cfg(test)]
 mod test_server;
+pub mod trust;
 pub mod ui;
 pub mod url_source;
 
@@ -53,6 +55,27 @@ pub use model::{
 pub use ops::{
     InstallOptions, InstallPlan, Mode, PlannedDownload, Session, SyncOptions, UninstallPlan,
 };
+
+/// The outcome of a task joined back from the runtime.
+///
+/// A panic inside the task resumes here, so it surfaces as the panic it was.
+pub(crate) fn joined<T>(joined: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
+    joined.map_err(|error| {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        VendorError::TaskFailed
+    })
+}
+
+/// Runs blocking work on the blocking pool and waits for it.
+pub(crate) async fn blocking<T, F>(work: F) -> Result<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    joined(tokio::task::spawn_blocking(work).await)
+}
 
 /// The version reported by `vendor --version`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

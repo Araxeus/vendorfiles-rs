@@ -437,6 +437,94 @@ mod tests {
         assert!(!found, "the caller has to fall back, not see an error");
     }
 
+    /// The route end to end against a local server: the release lookup, the `HEAD` probe, and
+    /// a member read through `Range` requests.
+    #[tokio::test]
+    async fn a_member_is_read_through_ranges_from_a_server_that_serves_them() {
+        use crate::test_server::{release_json, route, serve};
+
+        let bytes = zip_with_padding("bin/tool", "bulk.bin", 8 * 1024 * 1024);
+        let size = bytes.len();
+        let base = serve(vec![
+            route(
+                "/repos/o/r/releases/tags/v1",
+                200,
+                "",
+                &release_json("v1", &[("a.zip", 7, size, None)]),
+            ),
+            route("/download/a.zip", 200, "Accept-Ranges: bytes\r\n", &bytes),
+        ]);
+        let github = crate::GitHubClient::new(None)
+            .unwrap()
+            .with_roots(&base, &base);
+        let repo = crate::Repository {
+            owner: "o".to_owned(),
+            name: "r".to_owned(),
+        };
+
+        let asset = github
+            .asset_range_source(&repo, "a.zip", "v1", None, super::WORTH_RANGING)
+            .await
+            .expect("the asset resolves")
+            .expect("the server serves ranges");
+        assert_eq!(asset.size, size as u64);
+
+        let (arrivals, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+        let source = github.range_source(asset, Some(arrivals));
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("out");
+        let target = dest.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            extract_members(source, &target, &["bin/tool".to_owned()])
+        })
+        .await
+        .unwrap()
+        .expect("the ranges are served");
+
+        assert!(found, "the archive holds the member");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("bin/tool")).unwrap(),
+            "hi"
+        );
+        let mut transferred = 0;
+        while let Some(bytes) = arrived.recv().await {
+            transferred += bytes;
+        }
+        assert!(
+            transferred < size as u64 / 10,
+            "transferred {transferred} of {size}"
+        );
+    }
+
+    #[tokio::test]
+    async fn storage_without_accept_ranges_sends_the_caller_to_a_download() {
+        use crate::test_server::{release_json, route, serve};
+
+        let size = 8 * 1024 * 1024;
+        let base = serve(vec![
+            route(
+                "/repos/o/r/releases/tags/v1",
+                200,
+                "",
+                &release_json("v1", &[("a.zip", 7, size, None)]),
+            ),
+            route("/download/a.zip", 200, "", b""),
+        ]);
+        let github = crate::GitHubClient::new(None)
+            .unwrap()
+            .with_roots(&base, &base);
+        let repo = crate::Repository {
+            owner: "o".to_owned(),
+            name: "r".to_owned(),
+        };
+
+        let asset = github
+            .asset_range_source(&repo, "a.zip", "v1", None, super::WORTH_RANGING)
+            .await
+            .expect("the asset resolves");
+        assert!(asset.is_none());
+    }
+
     /// Proves the whole route against GitHub's real release storage: the redirect to a signed
     /// URL, the `Accept-Ranges` probe, and a member read out of a 13 MB asset for a few
     /// kilobytes of traffic.

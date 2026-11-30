@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use super::{ArchiveKind, S_IFMT, Selection, enclosed, read_head, sniff};
+use super::{ArchiveKind, S_IFMT, Selection, member_out, read_head, sniff, write_member};
 use crate::error::{Result, VendorError};
 
 const RPM_MAGIC: &[u8] = &[0xed, 0xab, 0xee, 0xdb];
@@ -56,16 +56,10 @@ pub(super) fn extract(
     // A hard-linked file carries its data in the last of its links. The earlier ones have no
     // data, so their paths wait here for it, keyed by inode, with their mode.
     let mut waiting: HashMap<u32, (u32, Vec<PathBuf>)> = HashMap::new();
+    let mut written = 0;
 
     while let Some(entry) = next_entry(&mut cpio)? {
-        let out = selection.as_deref().map_or_else(
-            || enclosed(&entry.name).map(|relative| dest.join(relative)),
-            |wanted| {
-                wanted
-                    .target(dest, &entry.name)
-                    .filter(|_| enclosed(&entry.name).is_some())
-            },
-        );
+        let out = member_out(selection.as_deref_mut(), dest, &entry.name);
         let kind = entry.mode & S_IFMT;
         if kind == S_IFDIR {
             if let (Some(out), None) = (&out, &selection) {
@@ -98,7 +92,14 @@ pub(super) fn extract(
             skip_data(&mut cpio, entry.size)?;
             continue;
         }
-        write_file(&mut cpio, entry.size, entry.mode, &targets)?;
+        write_file(
+            &mut cpio,
+            entry.size,
+            entry.mode,
+            dest,
+            &targets,
+            &mut written,
+        )?;
         if let Some(wanted) = selection.as_deref_mut() {
             for target in &targets {
                 wanted.claim(target);
@@ -111,7 +112,7 @@ pub(super) fn extract(
 
     // An empty hard-linked file has no link with data, so its links are still waiting.
     for (mode, targets) in waiting.into_values() {
-        write_file(&mut std::io::empty(), 0, mode, &targets)?;
+        write_file(&mut std::io::empty(), 0, mode, dest, &targets, &mut written)?;
         if let Some(wanted) = selection.as_deref_mut() {
             for target in &targets {
                 wanted.claim(target);
@@ -268,7 +269,9 @@ fn next_entry(cpio: &mut impl Read) -> Result<Option<Entry>> {
     cpio.read_exact(&mut name)
         .map_err(|_| error("its payload ends early"))?;
     name.truncate(name_len.saturating_sub(1));
-    let name = super::package_path(&String::from_utf8_lossy(&name)).to_owned();
+    // `/` separators, as for 7z and RAR, so listing and extraction agree on every platform.
+    let name = String::from_utf8_lossy(&name).replace('\\', "/");
+    let name = super::package_path(&name).to_owned();
 
     if name == CPIO_TRAILER {
         return Ok(None);
@@ -297,36 +300,24 @@ fn skip(cpio: &mut impl Read, length: u64) -> Result<()> {
 }
 
 /// Writes an entry's data to each of `targets`, then reads past its padding.
-fn write_file(cpio: &mut impl Read, size: u64, mode: u32, targets: &[PathBuf]) -> Result<()> {
+fn write_file(
+    cpio: &mut impl Read,
+    size: u64,
+    mode: u32,
+    dest: &Path,
+    targets: &[PathBuf],
+    written: &mut u64,
+) -> Result<()> {
     let (first, rest) = targets
         .split_first()
         .expect("write_file is called with at least one target");
-    if let Some(parent) = first.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut sink = File::create(first)?;
-    let written = std::io::copy(&mut cpio.take(size), &mut sink)?;
-    sink.flush()?;
-    drop(sink);
-    if written < size {
+    if write_member(dest, first, &mut cpio.take(size), Some(mode), written)? < size {
         return Err(error("its payload ends early"));
     }
     skip(cpio, size.next_multiple_of(4) - size)?;
-
     for path in rest {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(first, path)?;
+        write_member(dest, path, &mut File::open(first)?, Some(mode), written)?;
     }
-    #[cfg(unix)]
-    for path in targets {
-        use std::os::unix::fs::PermissionsExt;
-        // Permission bits only. Setuid, setgid and sticky stay off, as the tar extraction does.
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
     Ok(())
 }
 
@@ -626,6 +617,47 @@ mod tests {
         let picked = dir.path().join("picked");
         extract_members(&path, &picked, &["usr/bin/gh".to_owned()]).unwrap();
         assert_eq!(std::fs::read(picked.join("usr/bin/gh")).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn backslashed_names_never_land_outside_the_destination() {
+        let names = [r"./a\..\..\..\escaped", r"\escaped", r"\\h\s\escaped"];
+        let entries: Vec<_> = (1..)
+            .zip(names)
+            .map(|(ino, name)| file(name, ino, b"x"))
+            .collect();
+        let payload = cpio(&entries, "070701");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evil.rpm");
+        std::fs::write(&path, rpm(&gzip(&payload))).unwrap();
+
+        let out = dir.path().join("a/b/c/out");
+        // A wanted name the package does not hold, as a crafted package would arrange.
+        let _ = extract_members(&path, &out, &["usr/bin/tool".to_owned()]);
+        extract(&path, &out).unwrap();
+        let mut stray = Vec::new();
+        for entry in walk(dir.path()) {
+            if entry.file_name().is_some_and(|name| name == "escaped") && !entry.starts_with(&out) {
+                stray.push(entry);
+            }
+        }
+        assert!(stray.is_empty(), "{stray:?}");
+    }
+
+    /// Every path under `root`.
+    fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                found.push(path);
+            }
+        }
+        found
     }
 
     #[test]

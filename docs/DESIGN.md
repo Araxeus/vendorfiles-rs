@@ -105,9 +105,10 @@ merge order must be reproduced exactly (first insertion wins position, later val
 
 ```rust
 pub struct Workspace {
-    pub config: VendorConfig,                          // { vendorFolder }
-    pub dependencies: IndexMap<String, VendorDependency>, // defaults already merged
-    pub file: ConfigFile,                              // path, format, indent, newline, document
+    pub config: VendorConfig,                          // { vendorFolder, singleLockfile, ... }
+    pub dependencies: IndexMap<String, RawDependency>, // defaults already merged
+    pub defaults: DefaultOptions,                      // the `default` block, for write-back
+    pub file: ConfigFile,                              // path, format, newline, document
 }
 ```
 
@@ -153,11 +154,12 @@ keeps `Workspace` `Send` and its `clone` a real copy. New YAML entries are writt
 `yaml_emit` in the reference style; `yaml-edit` always indents an inserted block two columns past
 its key, so the entry is emitted in two-space steps and widened to the file's step afterwards.
 
-Mutation surface is deliberately tiny (three operations), which is what makes keeping the
+Mutation surface is deliberately tiny (four operations), which is what makes keeping the
 three representations honest tractable:
 
 * `set_dependency_version(name, version)`
-* `upsert_dependency(name, &VendorDependency)`
+* `set_dependency_value(name, key, value)`
+* `upsert_dependency(name, &RawDependency)`
 * `remove_dependency(name)`
 
 Typed reads go through a canonical `serde_json::Value` produced at load time, so all three
@@ -167,13 +169,20 @@ formats share one validation path and one set of error messages.
 
 ```rust
 pub struct GitHubClient {
-    api: octocrab::Octocrab,   // REST: releases, commits, search
-    http: reqwest::Client,     // streaming: raw contents + release assets
+    rest: octocrab::Octocrab,  // REST: releases, commits, search
+    api: reqwest::Client,      // JSON the typed calls do not cover; counted against the quota
+    download: reqwest::Client, // every byte download: no credentials, no gzip decoding
     token: Option<Token>,      // redacted in Debug
     releases: Mutex<IndexMap<ReleaseKey, Arc<OnceCell<Arc<Release>>>>>,
     warned: Once,              // the rate-limit warning fires at most once
 }
 ```
+
+Both reqwest clients have connect and read timeouts and refuse a redirect from `https` to
+`http`. `send` adds the token only for GitHub's own roots, and charges every request to the API
+root against the quota. An anonymous run downloads release assets from `browser_download_url`,
+which is not metered, and every asset download is checked against the `sha256` digest GitHub
+publishes for it, when there is one.
 
 `reqwest` is built with `rustls-no-provider` and `github::http` installs `ring` as the process
 provider. Its `rustls` feature would hard-wire aws-lc-rs, compiling a second crypto backend
@@ -279,8 +288,18 @@ of completion order, a strict narrowing of what the TS tool could emit.
 On the first error, remaining download tasks are aborted, so nothing downloads that will never
 be committed.
 
-Downloads stream to disk (`reqwest` byte stream → `tokio::fs::File`); nothing is buffered whole
-in memory except archives that must be sniffed and extracted.
+Every check that can stop an install without writing anything (`Prepared::preflight`) runs for
+every dependency before any is cleared. A dependency whose folders and lockfile no other one
+touches then clears its old files on its own task, just before its download, so a failed delete
+elsewhere never leaves it removed. Dependencies that share a folder or a lockfile clear up front,
+in config order, as before.
+
+A mutating command holds an advisory lock named after the config's path, in the temporary folder,
+so two `vendor` runs on one config take turns. Staged writes get a name unique to the process and
+write.
+
+Downloads stream to disk (`reqwest` byte stream → `tokio::fs::File`), and archives extract from
+there as streams. Nothing is buffered whole in memory.
 
 Measured against `vendorfiles@1.4.2` on a config with 8 dependencies:
 
@@ -293,151 +312,53 @@ Measured against `vendorfiles@1.4.2` on a config with 8 dependencies:
 
 ### 4.1 Reporting
 
--
-
-
-
 `progress` owns the display. Each dependency holds an `Arc<progress::Dependency>` - shared
-
-
 because the download task and the ordered `commit` describe the same line. `fsx::stream_to_file`
-
-
 advances that line per chunk, so it tracks bytes actually written.
--
-
-
-
 
 The display is a fixed region at the bottom of the terminal, drawn with ratatui's inline viewport
--
--
 and redrawn from a snapshot of `RunState` on an 80 ms tick. Four modules, one of which touches a
-
-
-terminal:-
--
-
-
-
+terminal:
 
 | Module | Responsibility |
-
-
 | --- | --- |
-
-
 | `state` | `RunState`, `Stage`, row assignment, byte accounting. Plain data. |
-
-
 | `view` | `view(&RunState, tick, area, buf)` - pure, so frames are asserted cell by cell in tests. |
-
-
 | `driver` | The render thread: owns the `Terminal`, ticks, inserts lines above, tears down. |
--
-
 | `ansi` | Parses our own SGR strings back into ratatui text. |
 
-
-
-
-
 The region is `5 + rows` lines and at most `REGION_WIDTH` columns: frame, summary bar, worker rows,
-
-
 rule, footer. `rows` is fixed once, after staleness is known, at
-
-
 `min(MAX_CONCURRENT_DOWNLOADS, stale, rows_that_fit(terminal))`; at zero - `outdated`, or a project
-
-
-already up to date - the rule and footer go and the box is three lines.-
-
-
-
-
+already up to date - the rule and footer go and the box is three lines.
 
 Rows are places, not a list. `RunState::assign` gives a dependency a row and it keeps that row
-
-
 until it has nothing left to show; a freed row is refilled in place and an empty row stays empty,
-
-
 so no row moves for an event that concerned another. Empty rows are filled by `Stage::priority` -
-
-
 committing, then active, then waiting, then settled - and then by config order. Anything in flight
-
-
 without a row is counted in the footer.
 
-
-
-
-
 A settled dependency reports on its own row; its outcome line is held until `Reporter::end` prints
-
-
 them all as the region comes down. Emitting them as they happen pushes the region a row down the
-
-
 screen each time, since `insert_before` only scrolls above the region when the region already sits
-
-
 on the last row. Warnings and errors still go up immediately.
--
-
-
-
 
 Every terminal write goes through `print_out` or `print_err`, which hand the line to the render
-
-
 thread; a raw `println!` lands wherever the cursor happens to be. `driver::wipe` returns the cursor
-
-
 to the region's first row after clearing, since `Terminal::clear` leaves it at the bottom.
---
-
-
-
 
 Animation requires **stdout** to be a terminal and `--pr` to be off. Stdout rather than stderr is
-
-
 forced: anchoring an inline viewport asks for the cursor position, and crossterm sends that query to
-
-
-stdout w-atever the backend holds. When it does not animate, a dependency buffers its `INFO:` lines
-
-
+stdout whatever the backend holds. When it does not animate, a dependency buffers its `INFO:` lines
 and flushes them as it settles, so piped output keeps the bytes and ordering it had before the
+display existed.
 
-
-display existed.-
-
-
-
-
--
-The region is wiped and the cu-sor restored on every exit - `end()` on each of `sync`'s error paths,
-
-
+The region is wiped and the cursor restored on every exit - `end()` on each of `sync`'s error paths,
 a `Drop` on the driver, and a panic hook, since `draw` hides the cursor.
 
-
-
-
-
 Within a dependency, `record` notes destinations after each batch of transfers joins rather than
-
-
 as each one lands, so the piped record follows the `files` array even though the network decides
-
-
 completion order. `ui` routes every line through the render thread, so a warning arriving
-
--
 mid-run appears above the region instead of being overwritten.
 
 ## 5. Parity contract
@@ -676,7 +597,57 @@ code and the complete resulting file tree (including binary payloads). Covered:
    copy themselves to the temporary folder and exit, so an uninstall waits for any process that
    started during it and runs from there. A dialog the silent switches cannot suppress then shows
    as an uninstall still running, not a finished one.
+   An MSI with no `scope` is elevated unless its own properties declare a per-user install
+   (`ALLUSERS` unset on a package whose summary needs no elevation, or `ALLUSERS=2` with
+   `MSIINSTALLPERUSER=1`). A standard user who answers UAC with an administrator's credentials
+   runs the installer as that administrator, so anything it writes to `HKCU` lands in the
+   administrator's hive. vendor then finds no Apps & Features entry and warns that it cannot
+   track the install.
    Running an installer runs downloaded code, so only the user's own config runs one by default.
-   That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
+   That is the config `-c` names, or `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
-   searching needs `--allow-installers`, so `git clone && vendor sync` cannot run anything.
+   searching needs trust (§26), so `git clone && vendor sync` runs no installer unasked.
+   A lockfile travels with its project, so it never authorizes anything destructive outside the
+   dependency folder. vendor keeps a local ownership record per dependency, keyed on a hash of
+   the canonical config path and the dependency's name (`ownership.rs`, under
+   `%LOCALAPPDATA%\vendorfiles` or `$XDG_STATE_HOME/vendorfiles`). It lists the Apps & Features
+   key, MSIX family or Linux package an install created, the Start-menu shortcuts written, and
+   the fonts registered. `uninstall` runs an uninstaller only when that record names the program;
+   otherwise, and for an `installed` block written on another system, it forgets the program
+   with a note. A program vendor found installed, or only upgraded, is tracked in the lockfile
+   but never recorded, so it stays the user's. Moving the workspace loses its records, and vendor
+   then leaves those things alone. Installs from builds before the record existed are treated
+   the same way: unowned, with the note saying so. Writing files has its own gate,
+   in §26.
+26. **A project's config and lockfile stay inside the project.** The reference takes every path at
+   its word, so a cloned `vendor.yml` could write `~/.bashrc`, and a committed lockfile could make
+   a stale install delete it. The trust model:
+   * The user's own config (`personal`, §25) is trusted, and so is any config given
+     `--trust` for that run. Its paths are taken at their word, as before.
+   * Any other config may write only inside the folder that holds it, and may run no installer.
+     `Prepared::preflight` computes a `trust::Need` per dependency with work to do: the outside
+     dependency folder, lockfile and outputs (a path under another listed one is dropped), or
+     the installer's source. A need refuses with `VendorError::Untrusted`, carrying a
+     `TrustRequest`, before anything is cleared. `sync` gathers every dependency's need into
+     one request. Fonts default to the user's font folder, so a cloned font dependency needs
+     trust too.
+   * Core never prompts. The CLI catches `Untrusted`, and when it can ask (stdin and stderr are
+     terminals, no `--plain`, `--json` or `--pr`) it lists the outside paths and installers once.
+     A yes calls `TrustRequest::record`, then runs the same core operation again. The rerun is
+     safe because nothing before preflight writes: version lookups and archive expansion only
+     touch temporary folders, and the config and lockfile are written in `commit`. Commands that
+     loop (`install a b`, `update a b`, `uninstall name:variant`) retry only the operation that
+     failed. `uninstall` never asks, since it only skips what an untrusted config cannot vouch
+     for. `--dry-run` never asks; `InstallPlan::untrusted` and `PlannedInstaller::Refused` show
+     what would need trust.
+   * A yes is kept in the dependency's ownership record (§25) as `trusted`, a SHA-256 of the
+     sorted outside paths and the installer's source. A later need with the same hash passes
+     preflight without asking. Any change, like a pull that adds a path, asks again. Keyed per
+     dependency rather than per config, so updating one dependency does not invalidate another's
+     answer. A recorded trust lifts only this gate: `delete_root` still treats the config as
+     untrusted. `VENDOR_STATE_DIR` relocates the state folder, which the tests use.
+   * A lockfile is data anyone can commit, so it never authorises a delete outside the folder it
+     describes. `lockfile::delete_root` honours a recorded `savePath` only when it is the
+     dependency's current folder, lies inside the config's folder, or the config is trusted.
+     An output that climbs out of that folder, or is absolute, is deleted only when the config
+     declares the same path too. `clear_previous` and `uninstall` both go through this rule.

@@ -64,6 +64,7 @@ fn restore_terminal_on_interrupt() {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    vendorfiles_core::ui::enable_escapes();
 
     match help::intercept(&args) {
         Intercept::Print(text) => {

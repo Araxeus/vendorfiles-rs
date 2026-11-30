@@ -68,6 +68,26 @@ pub fn join_normalized(base: &Path, parts: &[&str]) -> PathBuf {
     normalize(Path::new(&joined))
 }
 
+/// `path` as a plain relative path with `/` separators, or `None` when it could reach outside
+/// the folder it is joined to.
+///
+/// `./bin/tool`, `/bin/tool`, `bin\tool` and `bin//tool` all read as `bin/tool`, because none
+/// of them changes where anything lands. A `..` segment, a colon (a drive letter or an NTFS
+/// stream), and a path with nothing left after normalising are refused.
+#[must_use]
+pub fn safe_relative(path: &str) -> Option<String> {
+    let mut segments = Vec::new();
+    for segment in path.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return None,
+            _ if segment.contains(':') => return None,
+            _ => segments.push(segment),
+        }
+    }
+    (!segments.is_empty()).then(|| segments.join("/"))
+}
+
 /// Where a declared path lands, given the folder it belongs to.
 ///
 /// A relative path hangs off `folder`, which is the ordinary case and keeps a checked-in project
@@ -115,12 +135,35 @@ pub fn expand_home(path: &str) -> String {
     )
 }
 
+/// An XDG base folder: the variable `var` when it holds an absolute path, else `fallback` under
+/// the home folder. The spec says to ignore a relative value.
+#[must_use]
+pub fn xdg_folder(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(expand_home(fallback)))
+}
+
 /// Whether `text` begins with a plain drive root such as `C:\`.
 fn starts_with_drive(text: &str) -> bool {
     let mut chars = text.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic())
         && chars.next() == Some(':')
         && chars.next() == Some('\\')
+}
+
+/// Whether Windows reserves `name` for a device. It does so whatever the extension, and a write
+/// to one goes nowhere.
+#[must_use]
+pub fn is_reserved_on_windows(name: &str) -> bool {
+    let stem = name[..name.find('.').unwrap_or(name.len())].to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| ('1'..='9').contains(&c)))
 }
 
 /// Strips Windows' `\\?\` verbatim prefix from a simple drive path.
@@ -177,7 +220,7 @@ pub fn is_running_executable(path: &Path) -> bool {
 pub async fn replace_running_executable(staged: &Path) -> Result<()> {
     let staged = staged.to_path_buf();
     let display = staged.display().to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::blocking(move || {
         // `self-replace` does not document what it does with permissions, so the staged file is
         // given the mode of the binary it is about to become rather than whatever it inherited
         // from the archive or the temporary directory.
@@ -187,8 +230,7 @@ pub async fn replace_running_executable(staged: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&staged);
         outcome
     })
-    .await
-    .map_err(|joined| VendorError::Http(joined.to_string()))?
+    .await?
     .map_err(|source| VendorError::SaveFailed {
         path: display,
         source,
@@ -217,7 +259,7 @@ const fn copy_executable_mode(_staged: &Path) -> std::result::Result<(), std::io
 
 /// Whether `head` opens like a native executable or a script: ELF, Mach-O (thin or fat) or `#!`.
 #[cfg(unix)]
-fn looks_executable(head: &[u8]) -> bool {
+pub(crate) fn looks_executable(head: &[u8]) -> bool {
     const MAGICS: [&[u8]; 8] = [
         b"\x7fELF",
         b"#!",
@@ -396,12 +438,19 @@ pub async fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
 }
 
 /// A temporary path next to `target`, so the swap never crosses a filesystem.
+///
+/// Unique to this process and write, so two writers never share one staged file.
 fn staged_beside(target: &Path) -> PathBuf {
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let directory = target.parent().unwrap_or_else(|| Path::new("."));
     let name = target
         .file_name()
         .map_or_else(|| "vendor".into(), |name| name.to_string_lossy());
-    directory.join(format!(".{name}.vendorfiles-update"))
+    let write = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    directory.join(format!(
+        ".{name}.{}-{write}.vendorfiles-update",
+        std::process::id()
+    ))
 }
 
 /// Removes a symlink at `path`, so a write replaces the link rather than the file it points to.
@@ -464,6 +513,26 @@ async fn write_bytes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_safe_relative_path_is_normalised_and_one_that_could_escape_is_refused() {
+        use super::safe_relative;
+
+        for (path, plain) in [
+            ("bin/tool", "bin/tool"),
+            ("./bin/tool", "bin/tool"),
+            ("/bin/tool", "bin/tool"),
+            ("bin\\tool", "bin/tool"),
+            ("bin//tool/", "bin/tool"),
+        ] {
+            assert_eq!(safe_relative(path).as_deref(), Some(plain), "for {path}");
+        }
+        for path in [
+            "", ".", "./", "../x", "a/../b", "a\\..\\b", "C:/x", "C:x", "a:b",
+        ] {
+            assert_eq!(safe_relative(path), None, "for {path}");
+        }
+    }
+
     use super::{
         anchor, expand_home, home_dir, is_running_executable, join_normalized, normalize, simplify,
         staged_beside, stream_to_file, write_atomic,
@@ -471,16 +540,22 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[tokio::test]
-    async fn a_failed_write_leaves_the_old_contents() {
+    async fn a_failed_write_leaves_the_old_contents_and_nothing_beside() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vendor.json");
-        std::fs::write(&path, "old").unwrap();
-
-        // A folder in the staging file's place makes the write fail.
-        std::fs::create_dir(staged_beside(&path)).unwrap();
+        // A folder holding a file cannot be renamed over, so the write fails at the swap.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("old"), "old").unwrap();
 
         assert!(write_atomic(&path, "new").await.is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(path.join("old")).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn every_staged_write_gets_its_own_file() {
+        let path = Path::new("dir/vendor.json");
+        assert_ne!(staged_beside(path), staged_beside(path));
     }
 
     #[tokio::test]

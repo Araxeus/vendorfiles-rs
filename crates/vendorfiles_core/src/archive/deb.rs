@@ -1,7 +1,7 @@
 //! Debian packages: an `ar` archive whose `data.tar` member holds the installed files.
 //!
-//! Only regular files and folders come out. Symlinks and hard links are left out, as for an RPM,
-//! since a package is full of them and Windows refuses a symlink without privileges.
+//! `data.tar` extracts like any other tar: hard links come out, as an RPM's do, and a symlink only
+//! when it stays inside the folder and never on Windows.
 
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read};
@@ -33,20 +33,6 @@ pub(super) fn names(archive: &Path) -> Result<Vec<String>> {
         }
     }
     Ok(names)
-}
-
-/// Writes out the package's regular files and folders.
-pub(super) fn extract(archive: &Path, dest: &Path) -> Result<()> {
-    let mut tarball = tar::Archive::new(data_tar(archive)?);
-    for entry in tarball.entries()? {
-        let mut entry = entry?;
-        let kind = entry.header().entry_type();
-        // `unpack_in` drops a leading `/` and refuses `..`.
-        if kind.is_file() || kind.is_dir() {
-            entry.unpack_in(dest)?;
-        }
-    }
-    Ok(())
 }
 
 /// The package's `data.tar`, decompressed.
@@ -167,15 +153,20 @@ mod tests {
                 header.set_cksum();
                 builder.append(&header, content).unwrap();
             }
-            for (name, kind) in [
-                ("./usr/bin/tool-link", tar::EntryType::Symlink),
-                ("./usr/bin/tool-hard", tar::EntryType::Link),
+            // A symlink's target is relative to its folder, and a hard link's to the root.
+            for (name, kind, target) in [
+                ("./usr/bin/tool-link", tar::EntryType::Symlink, "tool"),
+                (
+                    "./usr/bin/tool-hard",
+                    tar::EntryType::Link,
+                    "./usr/bin/tool",
+                ),
             ] {
                 let mut header = tar::Header::new_gnu();
                 header.set_entry_type(kind);
                 header.set_size(0);
                 header.set_mode(0o777);
-                header.set_link_name("tool").unwrap();
+                header.set_link_name(target).unwrap();
                 header.set_cksum();
                 builder.append_data(&mut header, name, &[][..]).unwrap();
             }
@@ -305,8 +296,16 @@ Version: 1.0
             extract_members(&path, &picked, &["usr/bin/tool".to_owned()]).unwrap();
             assert_eq!(std::fs::read(picked.join("usr/bin/tool")).unwrap(), b"hi");
             assert!(!picked.join("usr/share").exists(), "{data_name}");
-            assert!(!all.join("usr/bin/tool-link").exists(), "{data_name}");
-            assert!(!all.join("usr/bin/tool-hard").exists(), "{data_name}");
+            assert_eq!(
+                std::fs::symlink_metadata(all.join("usr/bin/tool-link")).is_ok(),
+                cfg!(unix),
+                "{data_name}"
+            );
+            assert_eq!(
+                std::fs::read(all.join("usr/bin/tool-hard")).unwrap(),
+                b"hi",
+                "{data_name}"
+            );
 
             #[cfg(unix)]
             {

@@ -180,9 +180,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
-                long: "--allow-installers",
+                long: "--trust",
                 arity: Arity::None,
-                display: "--allow-installers",
+                display: "--trust",
             },
         ],
         help: include_str!("help/sync.txt"),
@@ -225,9 +225,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
-                long: "--allow-installers",
+                long: "--trust",
                 arity: Arity::None,
-                display: "--allow-installers",
+                display: "--trust",
             },
         ],
         help: include_str!("help/update.txt"),
@@ -288,9 +288,9 @@ pub const COMMANDS: &[CommandSpec] = &[
             },
             OptionSpec {
                 short: None,
-                long: "--allow-installers",
+                long: "--trust",
                 arity: Arity::None,
-                display: "--allow-installers",
+                display: "--trust",
             },
         ],
         help: include_str!("help/install.txt"),
@@ -458,6 +458,57 @@ mod tests {
                 .find(&needle)
                 .unwrap_or_else(|| panic!("`{}` is missing from the root help", command.name));
             searched_from += found + needle.len();
+        }
+    }
+
+    /// The arity the scanner should use for a clap argument.
+    fn arity(arg: &clap::Arg) -> super::Arity {
+        if !arg.get_action().takes_values() {
+            super::Arity::None
+        } else if arg
+            .get_num_args()
+            .is_some_and(|range| range.max_values() > 1)
+        {
+            super::Arity::Many
+        } else {
+            super::Arity::Optional
+        }
+    }
+
+    /// Asserts that every long option clap knows is in `options` with the same arity, and in
+    /// `help`.
+    fn check(command: &str, args: &[&clap::Arg], options: &[super::OptionSpec], help: &str) {
+        for arg in args {
+            let Some(long) = arg.get_long() else {
+                continue;
+            };
+            let long = format!("--{long}");
+            let option = options
+                .iter()
+                .find(|option| option.long == long)
+                .unwrap_or_else(|| panic!("`{command} {long}` is missing from spec.rs"));
+            assert_eq!(option.arity, arity(arg), "`{command} {long}` arity");
+            assert!(
+                help.contains(&long),
+                "`{command} {long}` is missing from the help"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spec_and_the_help_agree_with_clap() {
+        use clap::CommandFactory;
+        let cli = crate::cli::Cli::command();
+        let root: Vec<&clap::Arg> = cli.get_arguments().collect();
+        check("vendor", &root, super::ROOT_OPTIONS, super::ROOT_HELP);
+        for command in cli.get_subcommands() {
+            let name = command.get_name();
+            let spec = find(name).unwrap_or_else(|| panic!("`{name}` is missing from spec.rs"));
+            let args: Vec<&clap::Arg> = command
+                .get_arguments()
+                .filter(|arg| !arg.is_global_set())
+                .collect();
+            check(name, &args, spec.options, spec.help);
         }
     }
 

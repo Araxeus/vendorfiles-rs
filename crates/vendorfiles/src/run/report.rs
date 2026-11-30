@@ -33,6 +33,17 @@ pub(super) fn print_all(plans: &[InstallPlan]) {
     }
 }
 
+/// Prints only the version each entry would move to, for `update --no-install --dry-run`.
+pub(super) fn print_versions(plans: &[InstallPlan]) {
+    let moving: Vec<&InstallPlan> = plans.iter().filter(|plan| plan.config_change).collect();
+    if moving.is_empty() {
+        print_out("everything is up to date");
+    }
+    for plan in moving {
+        print_out(&heading(plan));
+    }
+}
+
 /// Says an offline `update` dry run kept the configured versions, when it was one.
 pub(super) fn print_offline_update_note(offline: bool) {
     if offline {
@@ -169,7 +180,7 @@ fn details(plan: &InstallPlan) -> String {
         line(
             &mut out,
             "installer",
-            "would not run, since this config is not your own. --allow-installers runs it",
+            "would not run until you trust this config. --trust runs it",
         );
     } else if plan.installer == PlannedInstaller::Runs {
         line(
@@ -185,6 +196,14 @@ fn details(plan: &InstallPlan) -> String {
     }
     paths(&mut out, "shortcuts", &plan.shortcuts, &plan.folder);
     paths(&mut out, "deletes", &plan.removed, &plan.folder);
+    paths(&mut out, "outside", &plan.untrusted, &plan.folder);
+    if !plan.untrusted.is_empty() {
+        line(
+            &mut out,
+            "",
+            "would not be written until you trust this config. --trust writes them",
+        );
+    }
     out.trim_end().to_owned()
 }
 

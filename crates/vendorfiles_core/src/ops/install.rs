@@ -20,8 +20,9 @@ use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, s
 use crate::github::GitHubClient;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_entry,
-    retire_folder_entry, save_path, saved_folder, write_lockfile,
+    LockFiles, VendorLock, config_files_to_lock_files, delete_root, flat_files, literal_outputs,
+    mark_pending, previous_from, read_entry, retire_folder_entry, save_path, saved_folder,
+    write_lockfile,
 };
 use crate::model::{
     Dependency, FileSpec, FileTarget, RawDependency, Repository, Source, files_config_value,
@@ -33,6 +34,7 @@ use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
 use crate::template::{is_release_path, replace_version, strip_release_prefix};
+use crate::trust::{Need, TrustRequest};
 use crate::ui;
 use crate::url_source::{self, UrlSource};
 
@@ -71,6 +73,13 @@ pub struct Prepared {
     pub folder: PathBuf,
     pub lockfile_path: PathBuf,
     config_path: PathBuf,
+    /// The `savePath` the lock entry records, with `singleLockfile` only.
+    save_path: Option<String>,
+    /// The config that owns the lock entry, recorded when the lockfile lies outside its folder.
+    owner: Option<String>,
+    /// Whether the config may run installers and write outside its own folder: it is the user's
+    /// own, or `--trust` vouches for it.
+    trusted: bool,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -79,8 +88,6 @@ pub struct Prepared {
     /// This dependency's line in the display. Shared because the download stage runs on its
     /// own task while `commit` waits to settle the same line.
     pub progress: Arc<progress::Dependency>,
-    /// For an installer that may not run, the config that asked for it.
-    pub refused_installer: Option<String>,
     /// Where an installer is downloaded, outside the dependency folder. Set by [`download`] and
     /// deleted once `commit` has run it.
     pub staging: Option<tempfile::TempDir>,
@@ -96,6 +103,105 @@ impl Prepared {
     pub const fn has_work(&self) -> bool {
         self.needs_update && matches!(self.options.mode, Mode::Install)
     }
+
+    /// Checks everything that can stop the install before any file is removed or written.
+    ///
+    /// `sync` runs this for every dependency before clearing any, so one entry's mistake never
+    /// leaves another's files deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the install cannot go ahead: a folder or pattern that selects nothing, an
+    /// installer this config may not run, a link that would replace an installed file, or a
+    /// link name someone else's file holds.
+    pub async fn preflight(&mut self) -> Result<()> {
+        if !self.has_work() {
+            return Ok(());
+        }
+        // A config that needs trust fails the command as a whole, so no row is blamed for it.
+        match self.check().await {
+            Err(error) if !matches!(error, VendorError::Untrusted(_)) => {
+                Err(blame(&self.progress, error))
+            }
+            checked => checked,
+        }
+    }
+
+    async fn check(&mut self) -> Result<()> {
+        let dependency = &self.dependency;
+        if let Some(error) = self.blocked.take() {
+            return Err(error);
+        }
+        if let Some(need) = self.untrusted() {
+            return Err(VendorError::Untrusted(Box::new(TrustRequest {
+                config: self.config_path.clone(),
+                needs: vec![need],
+            })));
+        }
+        if dependency.installer.is_some() {
+            return Ok(());
+        }
+        // Validation sees only literal outputs. A folder or pattern's are known once expanded.
+        if let Some(plan) = &self.plan {
+            bin_links::check(&dependency.name, &dependency.bin, &flat_files(&plan.files))?;
+        }
+        let owned = self
+            .previous
+            .as_ref()
+            .map(|previous| previous.bin.as_slice())
+            .unwrap_or_default();
+        bin_links::check_free(&dependency.name, &self.folder, &dependency.links(), owned).await
+    }
+
+    /// The folders the install writes to or clears: its own, and the last install's.
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        let lock_dir = self
+            .lockfile_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let previous = self
+            .previous
+            .as_ref()
+            .and_then(|previous| saved_folder(lock_dir, previous));
+        std::iter::once(self.folder.clone())
+            .chain(previous)
+            .collect()
+    }
+
+    /// The folder of the config this dependency comes from.
+    fn project(&self) -> &Path {
+        self.config_path.parent().unwrap_or_else(|| Path::new("."))
+    }
+
+    /// What this install needs trust for, or `None` when the config is trusted or the user
+    /// trusted exactly this before.
+    fn untrusted(&self) -> Option<Need> {
+        if self.trusted {
+            return None;
+        }
+        let files = lock_files(false, self.plan.as_ref(), &self.dependency, &self.version);
+        let files = flat_files(&files);
+        let writes = [self.folder.clone(), self.lockfile_path.clone()]
+            .into_iter()
+            .chain(files.iter().map(|file| anchor(&self.folder, file)));
+        Need::of(&self.dependency, self.project(), writes)
+            .filter(|need| !need.is_recorded(&self.config_path))
+    }
+
+    /// The lock entry of an install that has started writing `files` and not finished.
+    fn pending_entry(&self, files: LockFiles) -> VendorLock {
+        let dependency = &self.dependency;
+        VendorLock {
+            repository: (!dependency.is_url()).then(|| dependency.repository.clone()),
+            url: dependency.is_url().then(|| dependency.repository.clone()),
+            version: self.version.clone(),
+            files,
+            save_path: self.save_path.clone(),
+            config: self.owner.clone(),
+            pending: true,
+            ..VendorLock::default()
+        }
+    }
 }
 
 impl Session {
@@ -109,6 +215,10 @@ impl Session {
     /// Returns whichever [`VendorError`](crate::VendorError) the version lookup, the downloads,
     /// the archive extraction or the config/lockfile write produced.
     pub async fn install(&mut self, dependency: Dependency, options: InstallOptions) -> OpResult {
+        let _held = match options.mode {
+            Mode::Outdated => None,
+            _ => Some(self.workspace.lock().await?),
+        };
         self.progress.begin(1);
         let progress = Arc::new(
             self.progress
@@ -147,7 +257,11 @@ impl Session {
         // The two stages below report their own failures, so there is nothing to add here.
         let mut prepared = prepared;
         self.expand(&mut prepared).await;
-        let outcome = match clear_previous(&mut prepared).await {
+        let cleared = match prepared.preflight().await {
+            Ok(()) => clear_previous(&mut prepared).await,
+            Err(error) => Err(error),
+        };
+        let outcome = match cleared {
             Ok(()) => download(Arc::clone(&self.github), prepared).await,
             Err(error) => Err(error),
         };
@@ -197,6 +311,7 @@ impl Session {
             .workspace
             .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
+        let locked = read_entry(&dependency.name, &lockfile_path).await;
         // A config-only bump compares against the config alone, since the lockfile may belong
         // to another machine.
         let needs_update = if options.mode == Mode::ConfigOnly {
@@ -205,31 +320,46 @@ impl Session {
             options.force
                 || (options.mode != Mode::Outdated
                     && self.entry_change(&dependency, &version).any())
-                || self
-                    .needs_update(&dependency, &lockfile_path, &folder, &version)
-                    .await
+                || self.needs_update(
+                    &dependency,
+                    locked.as_ref(),
+                    &lockfile_path,
+                    &folder,
+                    &version,
+                )
         };
-        let previous = previous_entry(
+        let previous = previous_from(
+            locked,
             &dependency.name,
             &folder,
             &lockfile_path,
             self.workspace.config.single_lockfile.is_some(),
         )
         .await;
-        let refused_installer = (dependency.installer.is_some() && !self.allow_installers)
-            .then(|| self.workspace.file.display_path());
+        let config_path = self.workspace.file.settings.path.clone();
+        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        let save_path = self
+            .workspace
+            .config
+            .single_lockfile
+            .is_some()
+            .then(|| save_path(lock_dir, config_dir, &folder));
+        let owner = (!lock_dir.starts_with(config_dir)).then(|| config_path.display().to_string());
 
         Prepared {
             dependency,
             options,
             folder,
             lockfile_path,
-            config_path: self.workspace.file.settings.path.clone(),
+            config_path,
+            save_path,
+            owner,
+            trusted: self.trust,
             version,
             needs_update,
             previous,
             progress,
-            refused_installer,
             staging: None,
             plan: None,
             blocked: None,
@@ -257,6 +387,8 @@ impl Session {
             previous,
             staging,
             plan,
+            save_path,
+            owner,
             ..
         } = prepared;
 
@@ -314,10 +446,7 @@ impl Session {
         )
         .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
-        let single_lock = self.workspace.config.single_lockfile.is_some();
-        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
-        let save_path = single_lock.then(|| save_path(lock_dir, config_dir, &folder));
+        let single_lock = save_path.is_some();
         write_lockfile(
             &dependency.name,
             VendorLock {
@@ -329,6 +458,7 @@ impl Session {
                 bin: link_files(&dependency, installed.is_some()),
                 installed,
                 save_path,
+                config: owner,
                 pending: false,
                 values: found_values(&dependency),
                 shortcut_targets: crate::shortcuts::targets(&dependency.shortcuts),
@@ -641,13 +771,6 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
     if !prepared.has_work() {
         return Ok(prepared);
     }
-    if let Some(path) = &prepared.refused_installer {
-        let error = VendorError::InstallersNotAllowed {
-            name: prepared.dependency.name.clone(),
-            path: path.clone(),
-        };
-        return Err(blame(&prepared.progress, error));
-    }
     if prepared.dependency.installer.is_some() {
         match tempfile::Builder::new()
             .prefix("vendorfiles-installer-")
@@ -685,7 +808,9 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
 ///
 /// The lock entry is marked pending before any file goes, listing the files this install may
 /// write as well, and `commit` writes the finished entry last. A run that stops anywhere in
-/// between leaves a pending entry, so the next install reinstalls and clears all of it.
+/// between leaves a pending entry, so the next install reinstalls and clears all of it. A first
+/// install gets a pending entry too, and an entry keeps the blobs of kept files only, so a file
+/// cut short is never reused.
 ///
 /// # Errors
 ///
@@ -694,34 +819,14 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
     if !prepared.has_work() {
         return Ok(());
     }
-    if let Some(error) = prepared.blocked.take() {
-        return Err(blame(&prepared.progress, error));
-    }
-    // Before anything is removed or downloaded, so a refused link leaves the install as it was.
-    if prepared.dependency.installer.is_none() {
-        let owned = prepared
-            .previous
-            .as_ref()
-            .map(|previous| previous.bin.as_slice())
-            .unwrap_or_default();
-        if let Err(error) = bin_links::check_free(
-            &prepared.dependency.name,
-            &prepared.folder,
-            &prepared.dependency.links(),
-            owned,
-        )
-        .await
-        {
-            return Err(blame(&prepared.progress, error));
-        }
-    }
     prepared.progress.status("clearing previous install");
     // An installer's download never lands in the dependency folder, so it adds nothing to clear.
-    let incoming = match &prepared.plan {
-        _ if prepared.dependency.installer.is_some() => LockFiles::new(),
-        Some(plan) => plan.files.clone(),
-        None => config_files_to_lock_files(&prepared.dependency.files, &prepared.version),
-    };
+    let incoming = lock_files(
+        prepared.dependency.installer.is_some(),
+        prepared.plan.as_ref(),
+        &prepared.dependency,
+        &prepared.version,
+    );
     if let Some(plan) = prepared.plan.as_mut()
         && !prepared.options.force
     {
@@ -745,31 +850,35 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         );
     }
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
-    // They are where the lock says, which a moved folder makes differ from the new one.
-    if prepared.dependency.fonts
-        && let Some(previous) = prepared.previous.as_ref()
-    {
+    // An install from before the ownership record falls back to where the lock says they are.
+    if let Some(previous) = prepared.previous.as_ref() {
         let lock_dir = prepared
             .lockfile_path
             .parent()
             .unwrap_or_else(|| Path::new("."));
         let folder = saved_folder(lock_dir, previous).unwrap_or_else(|| prepared.folder.clone());
-        crate::fonts::unregister(
-            &prepared.dependency.name,
-            &anchored(&folder, &previous.files),
-        );
+        let fallback = if prepared.dependency.fonts {
+            anchored(&folder, &previous.files)
+        } else {
+            Vec::new()
+        };
+        crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback);
     }
-    let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
+    let pending = prepared.pending_entry(incoming);
+    let kept_sources = prepared
+        .plan
+        .as_ref()
+        .map(Planned::kept_sources)
+        .unwrap_or_default();
+    let marked = mark_pending(
+        &prepared.dependency.name,
+        &prepared.lockfile_path,
+        pending,
+        &kept_sources,
+    )
+    .await;
     let cleared = match marked {
-        Ok(()) => {
-            remove_previously_installed(
-                &prepared.folder,
-                &prepared.lockfile_path,
-                prepared.previous.as_ref(),
-                &kept,
-            )
-            .await
-        }
+        Ok(()) => remove_previously_installed(prepared, &kept).await,
         Err(error) => Err(error),
     };
     cleared.map_err(|error| blame(&prepared.progress, error))
@@ -830,7 +939,7 @@ async fn run_installer(
     let name = dependency.name.clone();
     let release = version.to_owned();
     let previous = previous.and_then(|lock| lock.installed.clone());
-    let outcome = tokio::task::spawn_blocking(move || {
+    let outcome = crate::blocking(move || {
         installer::install(
             &name,
             &path,
@@ -840,26 +949,25 @@ async fn run_installer(
             previous.as_ref(),
         )
     })
-    .await
-    .map_err(|error| VendorError::Http(error.to_string()))??;
+    .await??;
+    let config = workspace.file.settings.path.clone();
+    let (dependency_name, recorded) = (dependency.name.clone(), outcome.clone());
+    let owned =
+        crate::blocking(move || installer::record(&config, &dependency_name, &recorded)).await??;
     let installed = &outcome.installed;
+    let shown = installed.shown().unwrap_or(&dependency.name);
+    let stays = if owned || !installed.is_tracked() {
+        ""
+    } else {
+        ", and vendor did not install it, so `vendor uninstall` leaves it installed"
+    };
     if !outcome.ran {
         progress.note(format!(
-            "{} is already installed at this version, so its installer did not run",
-            installed
-                .package
-                .as_deref()
-                .filter(|_| installed.kind == installer::InstallerKind::Package)
-                .or(installed.display_name.as_deref())
-                .unwrap_or(&dependency.name)
+            "{shown} is already installed at this version, so its installer did not run{stays}"
         ));
         return Ok(outcome.installed);
     }
-    if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
-        installer::package::record(&workspace.file.settings.path, &dependency.name, installed)
-            .await?;
-    }
-    progress.note(match (&installed.display_name, &installed.package) {
+    let ran = match (&installed.display_name, &installed.package) {
         // A package names the manager that installed it.
         (Some(manager), Some(package)) if installed.kind == installer::InstallerKind::Package => {
             format!("Installed the {package} package with {manager}")
@@ -867,7 +975,8 @@ async fn run_installer(
         (Some(display), _) => format!("Ran the {} installer for {display}", installed.kind),
         (None, Some(package)) => format!("Installed the {package} package"),
         (None, None) => format!("Ran the {} installer", installed.kind),
-    });
+    };
+    progress.note(format!("{ran}{stays}"));
     if outcome.reboot {
         ui::warning(format!(
             "Restart Windows to finish installing {}",
@@ -900,23 +1009,44 @@ fn blame(progress: &progress::Dependency, error: VendorError) -> VendorError {
 ///
 /// With `singleLockfile` the entry records where it was installed, which may no longer be
 /// `folder` (the dependency's `vendorFolder` changed); the old files are removed from there.
+///
+/// The lockfile never authorises a delete outside the folder it describes: a file it records
+/// elsewhere goes only when the config declares it too. See [`delete_root`].
 async fn remove_previously_installed(
-    folder: &Path,
-    lockfile_path: &Path,
-    previous: Option<&VendorLock>,
+    prepared: &Prepared,
     kept: &std::collections::HashSet<String>,
 ) -> Result<()> {
-    let Some(locked) = previous else {
+    let Some(locked) = prepared.previous.as_ref() else {
         return Ok(());
     };
-    let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-    let old_folder = saved_folder(lock_dir, locked).unwrap_or_else(|| folder.to_path_buf());
+    let folder = prepared.folder.as_path();
+    let lock_dir = prepared
+        .lockfile_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let Some(old_folder) = delete_root(
+        lock_dir,
+        locked,
+        folder,
+        prepared.project(),
+        prepared.trusted,
+    ) else {
+        return Ok(());
+    };
+    let declared: std::collections::HashSet<PathBuf> =
+        literal_outputs(&prepared.dependency.files, &prepared.version)
+            .iter()
+            .map(|file| anchor(folder, file))
+            .collect();
     for file in locked.outputs() {
         // A file the new install would download unchanged stays where it is.
         if kept.contains(&file) {
             continue;
         }
         let path = anchor(&old_folder, file.as_str());
+        if !path.starts_with(&old_folder) && !declared.contains(&path) {
+            continue;
+        }
         // `symlink_metadata`, so a link whose target is gone is still removed.
         if tokio::fs::symlink_metadata(&path).await.is_err() {
             continue;
@@ -1092,9 +1222,7 @@ async fn download_repo_file(
         })?;
 
     let save_path = anchor(folder, output.as_str());
-    let transfer = progress.transfer(response.content_length());
-    stream_to_file(response, &save_path, Some(&transfer)).await?;
-    drop(transfer);
+    save(response, &save_path, progress).await?;
     Ok(save_path)
 }
 
@@ -1118,9 +1246,15 @@ async fn download_release_file(
             unreachable!("extraction_pairs returns None only for Rename");
         };
         // The asset itself is the file, so all of it is wanted.
-        let response = fetch_asset(github, dependency, repo, &asset, version).await?;
+        let (response, digest) = fetch_asset(github, dependency, repo, &asset, version).await?;
         let save_path = anchor(folder, replace_version(output, version).as_str());
         save(response, &save_path, progress).await?;
+        if let Some(digest) = &digest
+            && let Err(error) = url_source::verify(&save_path, digest, &asset).await
+        {
+            let _ = tokio::fs::remove_file(&save_path).await;
+            return Err(error);
+        }
         return Ok(vec![save_path]);
     };
 
@@ -1175,10 +1309,25 @@ pub(super) async fn place_members(
             )
         })
         .collect();
+    // Every member must resolve inside the extraction, checked before anything moves. A link,
+    // or a folder on the way that is one, could otherwise copy a host file into the vendor folder.
+    let root = tokio::fs::canonicalize(extracted).await.ok();
     let mut moves = Vec::with_capacity(pairs.len());
     for (from, to) in pairs {
         let source = join_normalized(extracted, &[replace_version(from, version).as_str()]);
         let destination = anchor(folder, replace_version(to, version).as_str());
+        if let (Some(root), Ok(real)) = (&root, tokio::fs::canonicalize(&source).await)
+            && !real.starts_with(root)
+        {
+            return Err(VendorError::MoveFailed {
+                from: source.display().to_string(),
+                to: destination.display().to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "it resolves outside the extracted archive",
+                ),
+            });
+        }
         let is_link = tokio::fs::symlink_metadata(&source)
             .await
             .is_ok_and(|meta| meta.file_type().is_symlink());
@@ -1273,6 +1422,15 @@ async fn download_urls(
     progress: &progress::Dependency,
 ) -> Result<()> {
     let specs = flatten_files(&dependency.files);
+    for spec in &specs {
+        let url = source.download_url(&spec.input, version);
+        let verified = source.checksum().is_some() && source.is_url_download(&spec.input, version);
+        if !verified && url.to_ascii_lowercase().starts_with("http://") {
+            ui::warning(format!(
+                "{url} is plain http with no published checksum, so nothing checks what it serves"
+            ));
+        }
+    }
     progress.status(format!("downloading {} file(s)", specs.len()));
     let saved = futures_util::future::try_join_all(specs.iter().map(|spec| async {
         match listed(plan, spec) {
@@ -1311,7 +1469,12 @@ fn settle(
     installer: bool,
 ) -> Result<Vec<String>> {
     if dependency.fonts {
-        crate::fonts::register(&dependency.name, folder, &anchored(folder, files))?;
+        crate::fonts::register(
+            &dependency.name,
+            config_path,
+            folder,
+            &anchored(folder, files),
+        )?;
     }
     if installer {
         return Ok(Vec::new());
@@ -1416,32 +1579,29 @@ pub(crate) fn archive_name(url: &str) -> String {
         .chars()
         .map(|c| if unsafe_in_names(c) { '_' } else { c })
         .collect();
-    // Windows reserves these names whatever the extension, and a write to one goes nowhere.
-    let stem_len = name.find('.').unwrap_or(name.len());
-    let stem = name[..stem_len].to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.ends_with(|c: char| ('1'..='9').contains(&c)));
-    if reserved {
-        name.insert(stem_len, '_');
+    if fsx::is_reserved_on_windows(&name) {
+        name.insert(name.find('.').unwrap_or(name.len()), '_');
     }
     name
 }
 
-/// Starts a streaming download of one of a dependency's release assets.
+/// Starts a streaming download of one of a dependency's release assets, with the digest GitHub
+/// publishes for it.
 async fn fetch_asset(
     github: &GitHubClient,
     dependency: &Dependency,
     repo: &Repository,
     asset: &str,
     version: &str,
-) -> Result<reqwest::Response> {
-    github
-        .download_release_asset(repo, asset, version, dependency.release_regex.as_deref())
-        .await
+) -> Result<(reqwest::Response, Option<url_source::Checksum>)> {
+    let regex = dependency.release_regex.as_deref();
+    let digest = github
+        .release_asset_digest(repo, asset, version, regex)
+        .await?;
+    let response = github
+        .download_release_asset(repo, asset, version, regex)
+        .await?;
+    Ok((response, digest))
 }
 
 /// Pulls the wanted members straight out of the asset over HTTP range requests.
@@ -1496,9 +1656,8 @@ async fn read_remotely(
 
     let destination = extracted.to_path_buf();
     let wanted = wanted.to_vec();
-    let reading = tokio::task::spawn_blocking(move || {
-        remote_zip::extract_members(source, &destination, &wanted)
-    });
+    let reading =
+        crate::blocking(move || remote_zip::extract_members(source, &destination, &wanted));
     // Ends when the blocking task drops the source, and with it the sender.
     let counting = async {
         while let Some(bytes) = arrived.recv().await {
@@ -1527,8 +1686,8 @@ async fn download_and_extract(
     // Said again because the range route may have set its own status before handing the work
     // back: what happens next is a download, and the line has to say so.
     progress.status(format!("downloading {asset}"));
-    let response = fetch_asset(github, dependency, repo, asset, version).await?;
-    save_and_extract(response, asset, wanted, temp, None, progress).await
+    let (response, digest) = fetch_asset(github, dependency, repo, asset, version).await?;
+    save_and_extract(response, asset, wanted, temp, digest.as_ref(), progress).await
 }
 
 /// Saves an archive into `temp` under `archive_name` and extracts the wanted members into
@@ -1557,16 +1716,29 @@ async fn save_and_extract(
         url_source::verify(&archive_path, checksum, archive_name).await?;
     }
 
-    let extract_target = temp.join("extracted");
-    let wanted = wanted.to_vec();
-    progress.status(format!("extracting {archive_name}"));
-    let name = archive_name.to_owned();
-    tokio::task::spawn_blocking(move || {
-        archive::extract_members(&archive_path, &extract_target, &wanted)
-    })
+    extract(
+        archive_path,
+        archive_name,
+        wanted,
+        temp.join("extracted"),
+        progress,
+    )
     .await
-    .map_err(|e| VendorError::Http(e.to_string()))?
-    .map_err(|source| cannot_extract(&name, source))
+}
+
+/// Extracts the `wanted` members of the archive at `path` into `target`.
+pub(super) async fn extract(
+    path: PathBuf,
+    name: &str,
+    wanted: &[String],
+    target: PathBuf,
+    progress: &progress::Dependency,
+) -> Result<()> {
+    progress.status(format!("extracting {name}"));
+    let wanted = wanted.to_vec();
+    crate::blocking(move || archive::extract_members(&path, &target, &wanted))
+        .await?
+        .map_err(|source| cannot_extract(name, source))
 }
 
 /// The reference's wording for an archive that would not open, over the reason it would not.
@@ -1753,6 +1925,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_repository_at_the_same_tag_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        installed(dir.path());
+        let config = first_config("").replace(REPOSITORY, "https://github.com/fork/b");
+        let session = session(dir.path(), &config).await;
+        let mut fork = dependency("first", "v1", "LICENSE");
+        fork.repository = "https://github.com/fork/b".to_owned();
+        assert!(stale(&session, fork).await);
+
+        let mut slashed = dependency("first", "v1", "LICENSE");
+        slashed.repository = format!("{REPOSITORY}/");
+        let session = super::tests::session(dir.path(), &first_config("")).await;
+        assert!(!stale(&session, slashed).await);
+    }
+
+    #[tokio::test]
     async fn files_the_lockfile_does_not_record_are_stale() {
         let dir = tempfile::tempdir().unwrap();
         installed(dir.path());
@@ -1846,6 +2034,92 @@ mod tests {
             .into_keys()
             .collect();
         assert_eq!(names, ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn uninstalling_an_entry_never_installed_leaves_another_entrys_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("LICENSE"), "first's").unwrap();
+        let lock = json!({ "first": {
+            "repository": REPOSITORY, "version": "v1", "files": { "LICENSE": "LICENSE" },
+        }});
+        std::fs::write(shared.join("vendor-lock.json"), lock.to_string()).unwrap();
+        let entry = json!({
+            "repository": REPOSITORY, "version": "v1", "files": ["LICENSE"],
+            "vendorFolder": "./shared",
+        });
+        let config = json!({ "vendorDependencies": { "first": entry, "second": entry } });
+        let mut session = session(dir.path(), &config.to_string()).await;
+
+        session.uninstall("second", false).await.unwrap();
+
+        assert!(shared.join("LICENSE").exists());
+    }
+
+    #[tokio::test]
+    async fn pruning_a_shared_lockfile_keeps_other_configs_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let shared = dir.path().join("shared");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let entry = json!({
+            "repository": REPOSITORY, "version": "v1", "files": ["LICENSE"],
+            "vendorFolder": "../shared",
+        });
+        let config = json!({ "vendorDependencies": { "first": entry } });
+        let session = session(&project, &config.to_string()).await;
+        let ours = session.workspace.file.display_path();
+        let lock = json!({
+            "other": { "repository": REPOSITORY, "version": "v1", "files": {} },
+            "gone": { "repository": REPOSITORY, "version": "v1", "files": {}, "config": ours },
+        });
+        std::fs::write(shared.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+        session.prune_lockfiles().await.unwrap();
+
+        let names: Vec<_> = read_lockfile(&shared.join("vendor-lock.json"))
+            .await
+            .unwrap()
+            .into_keys()
+            .collect();
+        assert_eq!(names, ["other"]);
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_fails_leaves_the_other_dependencies_installed() {
+        let base = serve(vec![
+            route("/1/f.txt", 200, "", b"one"),
+            route("/2/f.txt", 200, "", b"two"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |version: &str| {
+            json!({
+                "url": format!("{base}/{{version}}/f.txt"), "version": version,
+                "files": [{ "{url}": "f.txt" }],
+            })
+        };
+        let config = |version: &str| {
+            json!({ "vendorDependencies": { "a": entry(version), "b": entry(version) } })
+                .to_string()
+        };
+        let mut first = session(dir.path(), &config("1")).await;
+        sync(&mut first, false, false).await.unwrap();
+        // A folder where b's file was cannot be deleted as a file.
+        let held = dir.path().join("vendor/b/f.txt");
+        std::fs::remove_file(&held).unwrap();
+        std::fs::create_dir_all(held.join("x")).unwrap();
+
+        let mut second = session(dir.path(), &config("2")).await;
+        let error = sync(&mut second, false, false).await.unwrap_err();
+
+        assert!(matches!(error, VendorError::DeleteFailed { .. }), "{error}");
+        assert_eq!(
+            std::fs::read(dir.path().join("vendor/a/f.txt")).unwrap(),
+            b"two"
+        );
     }
 
     #[tokio::test]
@@ -2225,6 +2499,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_link_on_a_pattern_output_fails_before_anything_is_written() {
+        let exe = if cfg!(windows) { ".exe" } else { "" };
+        let archive = zip_bytes(&[
+            (format!("dist/tool{exe}").as_str(), b"dist"),
+            (format!("x/tool{exe}").as_str(), b"tool"),
+        ]);
+        let base = serve(vec![Route {
+            path: "/a.zip",
+            status: 200,
+            headers: "",
+            body: archive,
+        }]);
+        let dir = tempfile::tempdir().unwrap();
+        let config = tool_config(&json!({
+            "url": base, "version": "1",
+            "files": [{ "{url}/a.zip": {
+                "dist/*": "./",
+                format!("x/tool{exe}"): format!("libexec/x/tool{exe}"),
+            } }],
+            "bin": [format!("libexec/x/tool{exe}")],
+        }));
+        let mut session = session(dir.path(), &config).await;
+
+        let error = sync(&mut session, false, false).await.unwrap_err();
+        assert!(
+            error.to_string().contains("would replace the file"),
+            "{error}"
+        );
+        assert!(!dir.path().join("vendor/tool").exists());
+    }
+
+    #[tokio::test]
     async fn bin_links_a_command_out_of_its_tree_and_uninstall_removes_both() {
         let exe = if cfg!(windows) { ".exe" } else { "" };
         let command = format!("tree/bin/tool{exe}");
@@ -2504,5 +2810,36 @@ mod tests {
             "{error}"
         );
         assert!(!dir.path().join("vendor/tool/tool.bin").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_member_that_resolves_outside_the_extraction_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "host file").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("tool"), "host tool").unwrap();
+
+        let extracted = dir.path().join("extracted");
+        std::fs::create_dir(&extracted).unwrap();
+        std::os::unix::fs::symlink(&secret, extracted.join("LICENSE")).unwrap();
+        // A folder on the way that is a link leads out as well.
+        std::os::unix::fs::symlink(&outside, extracted.join("bin")).unwrap();
+
+        let folder = dir.path().join("vendor");
+        for member in ["LICENSE", "bin/tool"] {
+            let pairs = [(member.to_owned(), member.to_owned())];
+            let error = super::place_members(&extracted, &pairs, "1", &folder)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("outside the extracted archive"),
+                "{error}"
+            );
+            assert!(!folder.join(member).exists(), "{member}");
+        }
+        assert!(outside.join("tool").exists());
     }
 }

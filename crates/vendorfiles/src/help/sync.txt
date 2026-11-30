@@ -6,7 +6,7 @@ Options:
   -f, --force          Force sync
   --dry-run            Print what syncing does, change nothing
   --offline            With --dry-run, skip the network
-  --allow-installers   Run installers from a config that is not your own
+  --trust              Trust this config for this run: run installers, write outside its folder
   -h, --help           display help for command
 
 Examples:

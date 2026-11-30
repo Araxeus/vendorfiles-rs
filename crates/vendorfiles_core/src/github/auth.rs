@@ -337,7 +337,7 @@ pub async fn status() -> Result<()> {
 
     let Some((origin, token, shadowed)) = found.active() else {
         let client = super::http::client()?;
-        if let Some(quota) = super::fetch_quota(&client).await {
+        if let Some(quota) = super::fetch_quota(&client, super::API_ROOT).await {
             ui::info(format!(
                 "Anonymous: {}",
                 describe_quota(quota.remaining, quota.limit, quota.reset, super::now())

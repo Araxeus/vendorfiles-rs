@@ -282,7 +282,9 @@ pub fn is_in_place(folder: &Path, link: &Link) -> bool {
 /// Whether the file at `path` is what `link` would write.
 ///
 /// A shim counts whichever vendor build wrote it, so upgrading vendor doesn't make every link
-/// look missing. The next install of its dependency rewrites it.
+/// look missing. The next install of its dependency rewrites it. The shim records no owner, so in
+/// a shared `vendorFolder` two dependencies whose shims point at the same target can each claim
+/// the other's; the clash on the target files surfaces first in practice.
 #[must_use]
 pub fn is_ours(path: &Path, link: &Link) -> bool {
     match link.kind {

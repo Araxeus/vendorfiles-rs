@@ -4,7 +4,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::delete_file_and_empty_folders;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    Lockfile, VendorLock, literal_outputs, previous_entry, read_lockfile, retire_folder_entry,
+    Lockfile, delete_root, literal_outputs, previous_from, read_lockfile, retire_folder_entry,
     saved_folder, to_json, write_string,
 };
 use crate::model::RawDependency;
@@ -31,6 +31,7 @@ impl Session {
     /// [`VendorError::DeleteFailed`] for a file that could not be removed, or a write error if
     /// the lockfile or config cannot be updated.
     pub async fn uninstall(&mut self, name: &str, keep: bool) -> Result<()> {
+        let _held = self.workspace.lock().await?;
         let outcome = self.remove(name, keep).await;
 
         // Closed before the error leaves, so earlier outcome rows print above it.
@@ -64,31 +65,17 @@ impl Session {
 
         let single = self.workspace.config.single_lockfile.is_some();
         let lockfile = read_lockfile(&lockfile_path).await.ok();
-        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single).await;
+        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single, self).await;
         if let Some(installed) = owned.installed.clone() {
-            if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
-                let recorded = installer::package::uninstall_owned(
-                    &self.workspace.file.settings.path,
-                    name,
-                    installed,
-                    keep,
-                )
-                .await
-                .inspect_err(|error| progress.failed(&error.brief()))?;
-                if !keep && !recorded {
-                    progress.note(
-                        "Leaving the system package installed because this workspace has no local ownership record"
-                            .to_owned(),
-                    );
-                }
-            } else if !keep {
+            if !keep {
                 progress.status("running uninstaller");
-                let program = name.to_owned();
-                tokio::task::spawn_blocking(move || installer::uninstall(&program, &installed))
+            }
+            let removal =
+                installer::uninstall(&self.workspace.file.settings.path, name, installed, keep)
                     .await
-                    .map_err(|error| VendorError::Http(error.to_string()))
-                    .and_then(|outcome| outcome)
                     .inspect_err(|error| progress.failed(&error.brief()))?;
+            if let installer::Removal::Forgotten(Some(note)) = removal {
+                progress.note(note);
             }
         }
         if !keep {
@@ -100,9 +87,8 @@ impl Session {
                 );
             }
             let fonts = dependency.installs_fonts();
-            if fonts {
-                crate::fonts::unregister(name, &owned.paths());
-            }
+            let fallback = if fonts { owned.paths() } else { Vec::new() };
+            crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback);
             owned
                 .delete()
                 .await
@@ -148,7 +134,8 @@ pub struct UninstallPlan {
     pub program: Option<String>,
     /// Where the system records that program: its Apps & Features key, or its package name.
     pub registered: Option<String>,
-    /// A Linux package this workspace has no ownership record for, which stays installed.
+    /// A program or package vendor has no record of installing here for this workspace, which
+    /// stays installed.
     pub unowned_package: Option<String>,
     /// Menu shortcuts that would go.
     pub shortcuts: Vec<PathBuf>,
@@ -178,7 +165,7 @@ impl Session {
             .dependency_folder(dependency.folder_key(), name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
         let single = self.workspace.config.single_lockfile.is_some();
-        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single).await;
+        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single, self).await;
         let mut plan = UninstallPlan {
             name: name.to_owned(),
             version: dependency.version.clone(),
@@ -205,21 +192,14 @@ impl Session {
         }
 
         if let Some(installed) = owned.installed.clone() {
-            let shown = installed
-                .display_name
-                .clone()
-                .or_else(|| installed.package.clone())
-                .unwrap_or_else(|| name.to_owned());
-            let package =
-                cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package;
-            if package
-                && !installer::package::owns(&self.workspace.file.settings.path, name, &installed)
-                    .await
+            let shown = installed.shown().unwrap_or(name).to_owned();
+            if installer::runs_here(installed.kind)
+                && installer::owns(&self.workspace.file.settings.path, name, &installed).await
             {
-                plan.unowned_package = Some(shown);
-            } else {
                 plan.program = Some(shown);
                 plan.registered = installed.uninstall_key.or(installed.package);
+            } else {
+                plan.unowned_package = Some(shown);
             }
         }
         if let Some(locked) = locked {
@@ -261,21 +241,48 @@ impl Owned {
         folder: &Path,
         lockfile_path: &Path,
         single: bool,
+        session: &Session,
     ) -> Self {
-        let locked = previous_entry(name, folder, lockfile_path, single).await;
+        // A config that is not the user's own stays inside its folder, and its lockfile inside
+        // the folder each entry describes.
+        let trusted = session.trust;
+        let config = &session.workspace.file.settings.path;
+        let project = config.parent().unwrap_or_else(|| Path::new("."));
+        let lockfile = read_lockfile(lockfile_path).await.unwrap_or_default();
+        let found = lockfile.get(name).cloned();
+        let locked = previous_from(found, name, folder, lockfile_path, single).await;
 
         // With `singleLockfile` the files may sit where the entry was installed, not where the
         // config points today.
         let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-        let locked_folder = locked
+        let literal: std::collections::HashSet<PathBuf> = literal_outputs(
+            dependency.files.as_deref().unwrap_or_default(),
+            dependency.version.as_deref().unwrap_or_default(),
+        )
+        .iter()
+        .map(|file| crate::fsx::anchor(folder, file))
+        .filter(|path| trusted || path.starts_with(project))
+        .collect();
+        let root = locked
             .as_ref()
-            .and_then(|entry| saved_folder(lock_dir, entry))
-            .unwrap_or_else(|| folder.to_path_buf());
-        let locked_files = locked.as_ref().map(VendorLock::outputs).unwrap_or_default();
+            .and_then(|entry| delete_root(lock_dir, entry, folder, project, trusted));
+        let locked_folder = root.clone().unwrap_or_else(|| folder.to_path_buf());
+        let locked_files = match (&locked, &root) {
+            (Some(entry), Some(root)) => entry
+                .outputs()
+                .into_iter()
+                .filter(|file| {
+                    let path = crate::fsx::anchor(root, file);
+                    path.starts_with(root) || literal.contains(&path)
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
 
-        // An installer's download never lands in the folder, so a file there under its name is
-        // someone else's.
-        let declared = if matches!(dependency.installer(name), Ok(Some(_))) {
+        // The lock entry is the record of what was installed, so the config is consulted only
+        // without one. An installer's download never lands in the folder, so a file there under
+        // its name is someone else's.
+        let declared = if locked.is_some() || matches!(dependency.installer(name), Ok(Some(_))) {
             Vec::new()
         } else {
             let mut declared = literal_outputs(
@@ -292,6 +299,23 @@ impl Owned {
                     })
                     .map(|link| link.file),
             );
+            // A folder many dependencies share holds files other entries installed.
+            let claimed: std::collections::HashSet<PathBuf> = lockfile
+                .iter()
+                .filter(|(other, _)| *other != name)
+                .flat_map(|(_, entry)| {
+                    let root =
+                        saved_folder(lock_dir, entry).unwrap_or_else(|| lock_dir.to_path_buf());
+                    entry
+                        .outputs()
+                        .into_iter()
+                        .map(move |file| crate::fsx::anchor(&root, &file))
+                })
+                .collect();
+            declared.retain(|file| {
+                let path = crate::fsx::anchor(folder, file);
+                !claimed.contains(&path) && (trusted || path.starts_with(project))
+            });
             declared
         };
         Self {

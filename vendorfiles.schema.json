@@ -160,6 +160,10 @@
             "stable"
           ]
         },
+        "name": {
+          "type": "string",
+          "description": "Kept for configs written for the reference tool. vendor names a dependency by its key"
+        },
         "locked": {
           "type": "boolean",
           "description": "When true, prevents this dependency from being updated by 'vendor update'. Useful for pinning specific versions",
@@ -168,9 +172,14 @@
         "install": { "$ref": "#/definitions/install" },
         "shortcut": { "$ref": "#/definitions/shortcut" },
         "bin": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 },
-          "uniqueItems": true,
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "uniqueItems": true
+            }
+          ],
           "description": "Installed files to run as commands, relative to the dependency folder. Each gets a link at the top of the folder: a symlink on Linux and macOS, and a .exe launcher on Windows, which also runs .cmd, .bat and .ps1 files",
           "examples": [["libexec/go/bin/go", "libexec/go/bin/gofmt"]]
         },
@@ -191,44 +200,46 @@
     },
     "vendorDependency": {
       "description": "Configuration for a single vendor dependency",
+      "$comment": "files and the source key are not required here, since the default block may supply them",
       "allOf": [
-        { "$ref": "#/definitions/vendorDependencyBase" }
-      ],
-      "required": ["files"],
-      "oneOf": [
+        { "$ref": "#/definitions/vendorDependencyBase" },
         {
           "description": "A GitHub dependency",
-          "required": ["repository"],
-          "not": {
-            "anyOf": [
-              { "required": ["url"] },
-              { "required": ["latest"] }
-            ]
-          }
+          "if": { "required": ["repository"] },
+          "then": { "not": { "required": ["latest"] } }
         },
         {
           "description": "A dependency downloaded from a url",
-          "required": ["url"],
-          "not": {
-            "anyOf": [
-              { "required": ["repository"] },
-              {
-                "required": ["releaseRegex"],
-                "properties": { "releaseRegex": { "minLength": 1 } }
-              },
-              {
-                "required": ["hashVersionFile"],
-                "properties": { "hashVersionFile": { "not": { "const": false } } }
-              }
-            ]
+          "if": { "required": ["url"] },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": ["releaseRegex"],
+                  "properties": { "releaseRegex": { "minLength": 1 } }
+                },
+                {
+                  "required": ["hashVersionFile"],
+                  "properties": { "hashVersionFile": { "not": { "const": false } } }
+                }
+              ]
+            }
           }
         }
-      ]
+      ],
+      "not": { "required": ["repository", "url"] }
     },
     "defaultOptions": {
       "description": "Default options that apply to all dependencies. Individual dependencies can override these values",
       "allOf": [{ "$ref": "#/definitions/vendorDependencyBase" }],
-      "not": { "required": ["alias"] }
+      "not": {
+        "anyOf": [
+          { "required": ["alias"] },
+          { "required": ["install"] },
+          { "required": ["shortcut"] },
+          { "required": ["bin"] }
+        ]
+      }
     },
     "install": {
       "description": "Where the downloaded files go instead of the vendor folder. `installer` runs the one downloaded file as an installer whose type is detected from the file, `font` installs the files as fonts for the current user, an installer type names it, and the object adds arguments and a scope. Installers run on Windows only for now.",

@@ -67,6 +67,11 @@ pub enum Command {
     Print(Vec<Line<'static>>),
     /// Change how many worker rows the region has, re-anchoring it.
     Resize(usize),
+    /// Wipe the region and stop drawing until `Resume`, so a child process can use the terminal.
+    /// Lines printed meanwhile are held. The sender hears once the region is gone.
+    Suspend(Sender<()>),
+    /// Anchor a fresh region where the cursor now is, print the held lines, and draw again.
+    Resume,
     /// Wipe the region and let the terminal go.
     Stop,
 }
@@ -165,28 +170,67 @@ pub fn fit(rows: usize) -> usize {
 fn run(mut terminal: Term, state: &Mutex<RunState>, inbox: &Receiver<Command>) {
     let mut tick = 0_usize;
     let mut rows = 0_usize;
+    let mut held: Option<Vec<Vec<Line<'static>>>> = None;
     loop {
         match inbox.recv_timeout(TICK) {
-            Ok(Command::Print(lines)) => {
-                let height = u16::try_from(lines.len()).unwrap_or(1).max(1);
-                let _ = terminal.insert_before(height, move |buf| {
-                    Paragraph::new(lines).render(buf.area, buf);
-                });
-            }
+            Ok(Command::Print(lines)) => match held.as_mut() {
+                Some(held) => held.push(lines),
+                None => print(&mut terminal, lines),
+            },
             Ok(Command::Resize(wanted)) => {
                 if wanted != rows {
                     rows = wanted;
-                    if let Some(replacement) = reopen(&mut terminal, rows) {
+                    if held.is_none()
+                        && let Some(replacement) = reopen(&mut terminal, rows)
+                    {
                         terminal = replacement;
+                    }
+                }
+            }
+            Ok(Command::Suspend(done)) => {
+                if held.is_none() {
+                    wipe(&mut terminal);
+                    let mut out = io::stdout();
+                    let _ = execute!(out, Show);
+                    let _ = out.flush();
+                    held = Some(Vec::new());
+                }
+                let _ = done.send(());
+            }
+            Ok(Command::Resume) => {
+                if let Some(lines) = held.take() {
+                    if let Some(replacement) = open(rows) {
+                        terminal = replacement;
+                    }
+                    for line in lines {
+                        print(&mut terminal, line);
                     }
                 }
             }
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => tick = tick.wrapping_add(1),
         }
-        draw(&mut terminal, state, tick);
+        if held.is_none() {
+            draw(&mut terminal, state, tick);
+        }
     }
-    close(&mut terminal);
+    match held {
+        // The region is already gone, so only the held lines are left to write.
+        Some(lines) => {
+            for line in lines.into_iter().flatten() {
+                println!("{line}");
+            }
+        }
+        None => close(&mut terminal),
+    }
+}
+
+/// Puts `lines` above the region, permanently.
+fn print(terminal: &mut Term, lines: Vec<Line<'static>>) {
+    let height = u16::try_from(lines.len()).unwrap_or(1).max(1);
+    let _ = terminal.insert_before(height, move |buf| {
+        Paragraph::new(lines).render(buf.area, buf);
+    });
 }
 
 /// Re-anchors the region at a new height.

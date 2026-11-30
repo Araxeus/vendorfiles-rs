@@ -1771,9 +1771,27 @@ vendorConfig:
 ```
 
 Running an installer runs code from the internet, so vendor only runs installers from your own
-config, which is the one `-c` names or the one `DEFAULT_VENDOR_CONFIG` points at. A config vendor
-finds by searching, like one in a project you cloned, needs `--allow-installers` on `sync`,
-`update` or `install`.
+config, which is the one `-c` names or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points
+at. A config vendor finds by searching, like one in a project you cloned, needs your trust first.
+Until you trust it, its `vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must
+also stay inside the folder that holds it.
+
+When such a config would run an installer or write outside its folder, vendor lists what it
+would do and asks once:
+
+```text
+vendor.json writes outside its folder: ~/.local/bin
+and runs installers for: gh
+Trust this config? [y/N]
+```
+
+vendor remembers a yes on this machine and asks again only when that list changes, like after a
+`git pull` adds a path. `--trust` trusts the config for one run without asking. Without a terminal,
+or with `--plain`, `--json` or `--pr`, vendor does not ask and the command fails, naming
+`--trust`. `--dry-run` never asks, and shows what would need trust.
+
+A lockfile never deletes a file outside the folder it describes unless the config declares that
+file too.
 
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
@@ -1961,12 +1979,19 @@ These go before or after the command name.
 | Option | What it does |
 | --- | --- |
 | `-c, --config <file/folder path>` | Use this config file, or the config in this folder |
-| `-p, --plain` | Print plain lines instead of the live display |
+| `-p, --plain` | Print plain lines instead of the live display, and ask no questions |
 | `-v, --version` | Print the version |
 | `-h, --help` | Print help |
 
 `VENDOR_CONFIG` sets the config path too, and `DEFAULT_VENDOR_CONFIG` is the fallback when no config
 is found. [Where vendor looks for the config](#where-vendor-looks-for-the-config) has the details.
+
+`--plain` also skips the questions `vendor` would otherwise ask, like whether to create a config,
+and takes the default answer instead. Set `NO_COLOR` to print without colours. Links to
+repositories and releases only appear when the output goes to a terminal.
+
+`vendor` exits with `0` when the command worked, `1` when it failed, and `130` when you stop it with
+Ctrl-C.
 
 ### Command list
 
@@ -2025,6 +2050,9 @@ what's out of date.
 would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
 show as written in the config, without sizes.
 
+`--trust` trusts a config that isn't your own for this run, so it may run
+[installers](#installers) and write outside its folder.
+
 ---
 
 ### `vendor update`
@@ -2037,20 +2065,29 @@ vendor update
 vendor update React Express
 ```
 
+`vendor update` checks every name before it changes anything, so a typo stops the whole run.
+
 `--pr` prints a Markdown summary of the changes, ready to use as a pull request description in your
-own workflow. For a ready-made one, see the [GitHub Action](#github-action).
-[Locked](#locking-a-dependency) dependencies are skipped.
+own workflow. It summarises a whole-project update, so it doesn't take names. For a ready-made
+workflow, see the [GitHub Action](#github-action). [Locked](#locking-a-dependency) dependencies are
+skipped.
 
 `--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
 installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
 lockfile and installs the new versions. A program that updated itself is already at the new
 version, so that sync records it and runs no installer.
 
-`--json` prints the version changes as a JSON list instead of the usual output, as
-[`vendor outdated --json`](#vendor-outdated) does.
+With `--dry-run`, `--no-install` lists only the versions it would write.
+
+`--json` prints the version changes as JSON instead of the usual output, in the shape
+[`vendor outdated --json`](#vendor-outdated) uses. If the update fails partway, the JSON lists the
+changes already written and the error.
 
 `--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
 With `--offline` it can't look for newer versions, so it shows the configured ones.
+
+`--trust` trusts a config that isn't your own for this run, so it may run
+[installers](#installers) and write outside its folder.
 
 ---
 
@@ -2059,23 +2096,30 @@ With `--offline` it can't look for newer versions, so it shows the configured on
 `vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
 version links to its release page and shows how long ago it came out.
 
-`--json` prints them as a JSON list instead, for scripts and CI. It lists only dependencies whose
-config version is behind, and prints `[]` when none are:
+`--json` prints them as JSON instead, for scripts and CI. `changes` lists only dependencies whose
+config version is behind, and is empty when none are:
 
 ```json
-[
-  {
-    "name": "ripgrep",
-    "source": "https://github.com/BurntSushi/ripgrep",
-    "from": "14.1.0",
-    "to": "14.1.1",
-    "releaseUrl": "https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1",
-    "publishedAt": "2024-09-09T00:00:00+00:00"
-  }
-]
+{
+  "changes": [
+    {
+      "name": "ripgrep",
+      "source": "https://github.com/BurntSushi/ripgrep",
+      "from": "14.1.0",
+      "to": "14.1.1",
+      "releaseUrl": "https://github.com/BurntSushi/ripgrep/releases/tag/14.1.1",
+      "publishedAt": "2024-09-09T00:00:00+00:00"
+    }
+  ]
+}
 ```
 
-`releaseUrl` and `publishedAt` are `null` when the version doesn't come from a GitHub release.
+- `source` is the repository, or for a [`url` dependency](#downloading-from-other-sites) the `url`
+  as the config writes it, with its `{version}` placeholder.
+- `from` is `null` when the config had no version yet.
+- `releaseUrl` and `publishedAt` are `null` when the version doesn't come from a GitHub release.
+- When the run fails, the JSON still lists the changes made before the failure, adds an `error`
+  with the message, and `vendor` exits with `1`.
 
 ---
 
@@ -2096,7 +2140,9 @@ source to a version with `source@version`, like `vendor add fd@v10.2.0`.
 
 `--dry-run` resolves the version and lists each download with its size, the files it writes, and
 any files from an earlier install that it would delete. That costs the one GitHub lookup a real
-install starts with. `--offline` skips it, and uses the pinned or configured version.
+install starts with. `--offline` skips it, and uses the pinned or configured version. It also reads
+only the cached program registry and never searches GitHub, so a name the registry doesn't know has
+to be written as `owner/repo`.
 
 When the folder has no config, `vendor install` offers to create one first, as
 [`vendor init`](#vendor-init) would.
@@ -2105,10 +2151,11 @@ When the folder has no config, `vendor install` offers to create one first, as
 | --- | --- |
 | `-f, --files <files...>` | The files to download. A registry program needs none. |
 | `-n, --name [name]` | The name to give the dependency in the config |
+| `--refresh` | Re-check the program registry rather than trusting the cached copy |
 | `--dry-run` | Print the entry and what installing it would do, and change nothing |
 | `--offline` | With `--dry-run`, skip the network |
-| `--list` | List the programs you can add by name, like `vendor search` |
-| `--refresh` | Check the program registry for changes now |
+| `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--trust`. |
+| `--trust` | Trust a config that isn't your own for this run, so it may run [installers](#installers) and write outside its folder |
 
 ```bash
 vendor add rg fd
@@ -2128,6 +2175,7 @@ the search works. `--refresh` checks the registry for changes first.
 ### `vendor uninstall`
 
 `vendor uninstall` deletes a dependency's files and removes it from the config and the lockfile.
+It checks every name before it removes anything.
 For an [installer](#installers), it runs the program's uninstaller instead. `--keep` only removes
 it from the config and the lockfile, and leaves its files or program in place.
 
@@ -2156,7 +2204,8 @@ vendor cfg edit "code --wait"
 
 ### `vendor login` and `vendor logout`
 
-`vendor login` saves a GitHub token. With no token given, it logs you in through your browser.
+`vendor login` saves a GitHub token. With no token given, it logs you in through your browser. That
+needs a terminal, so in CI pass the token or set `GITHUB_TOKEN` instead.
 `vendor auth status` shows which token is in use, whether GitHub accepts it, and how many requests
 are left. It exits with `1` when there is no token or GitHub rejects it.
 

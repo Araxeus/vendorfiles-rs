@@ -21,12 +21,21 @@ use crate::model::Repository;
 use crate::remote_zip::HttpRangeSource;
 use crate::selection::{is_asset_pattern, pick_asset};
 use crate::ui;
+use crate::url_source::Checksum;
 
 pub use auth::Token;
 pub use http::USER_AGENT;
 
 const API_ROOT: &str = "https://api.github.com";
 const RAW_ROOT: &str = "https://raw.githubusercontent.com";
+
+/// Hidden overrides for the two roots, so integration tests can point the binary at a local
+/// server. Undocumented on purpose: nothing but a test should set them.
+const API_OVERRIDE: &str = "VENDOR_GITHUB_API";
+const RAW_OVERRIDE: &str = "VENDOR_GITHUB_RAW";
+
+/// How many pages of 100 releases a `releaseRegex` lookup reads before it gives up.
+const MAX_RELEASE_PAGES: usize = 5;
 
 /// How many raw files may download at once, across the whole run.
 const MAX_RAW_DOWNLOADS: usize = 16;
@@ -87,6 +96,19 @@ pub struct AssetRange {
     pub size: u64,
 }
 
+/// A release asset resolved from its release JSON.
+#[derive(Debug, Clone)]
+struct ResolvedAsset {
+    /// Where its bytes download from.
+    url: String,
+    /// The release it belongs to, for error messages.
+    release_url: String,
+    size: u64,
+    name: String,
+    /// The `sha256:<hex>` digest GitHub publishes, absent on older assets.
+    digest: Option<String>,
+}
+
 /// Cache key for a resolved release.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum ReleaseKey {
@@ -114,8 +136,14 @@ type ReleaseSlot = Arc<OnceCell<Arc<Release>>>;
 /// collapse into a single request instead of racing - which matters because the anonymous
 /// rate limit is 60 requests an hour.
 pub struct GitHubClient {
-    api: Octocrab,
-    http: reqwest::Client,
+    /// Typed REST calls: releases, search, repositories.
+    rest: Octocrab,
+    /// JSON requests to the API that `rest` has no typed call for.
+    api: reqwest::Client,
+    /// Every download of bytes. It holds no credentials and never decodes a body, and it is the
+    /// client handed out for hosts other than GitHub. [`send`](Self::send) adds the token only
+    /// for requests to GitHub's own roots.
+    download: reqwest::Client,
     token: Option<Token>,
     releases: Mutex<IndexMap<ReleaseKey, ReleaseSlot>>,
     /// The quota lookup of an anonymous run, from the first request onwards.
@@ -144,31 +172,54 @@ impl GitHubClient {
     ///
     /// Returns [`VendorError::Http`] if the underlying HTTP clients cannot be built.
     pub fn new(token: Option<Token>) -> Result<Self> {
-        let mut builder = Octocrab::builder();
+        let root = |name: &str, default: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|root| !root.is_empty())
+                .map_or_else(
+                    || default.to_owned(),
+                    |root| root.trim_end_matches('/').to_owned(),
+                )
+        };
+        Self::with_roots_of(
+            token,
+            root(API_OVERRIDE, API_ROOT),
+            root(RAW_OVERRIDE, RAW_ROOT),
+        )
+    }
+
+    /// Builds a client that talks to `api_root` and `raw_root`.
+    fn with_roots_of(token: Option<Token>, api_root: String, raw_root: String) -> Result<Self> {
+        let mut builder = Octocrab::builder()
+            .base_uri(api_root.as_str())
+            .map_err(VendorError::from)?
+            .set_connect_timeout(Some(http::CONNECT_TIMEOUT))
+            .set_read_timeout(Some(http::READ_TIMEOUT));
         if let Some(token) = &token {
             builder = builder.personal_token(token.expose().to_owned());
         }
-        let api = builder.build().map_err(VendorError::from)?;
+        let rest = builder.build().map_err(VendorError::from)?;
 
         Ok(Self {
-            api,
-            http: http::client()?,
+            rest,
+            api: http::client()?,
+            download: http::download_client()?,
             token,
             releases: Mutex::new(IndexMap::new()),
             quota: Mutex::new(None),
             spent: AtomicU64::new(0),
             probing: Once::new(),
-            api_root: API_ROOT.to_owned(),
-            raw_root: RAW_ROOT.to_owned(),
+            api_root,
+            raw_root,
             raw_permits: tokio::sync::Semaphore::new(MAX_RAW_DOWNLOADS),
         })
     }
 
-    /// The plain HTTP client. It carries no credentials, so it is safe for hosts other than
+    /// The download client. It carries no credentials, so it is safe for hosts other than
     /// GitHub.
     #[must_use]
     pub const fn http(&self) -> &reqwest::Client {
-        &self.http
+        &self.download
     }
 
     /// Notes a request charged to the core rate limit, and starts the quota lookup if this is
@@ -201,8 +252,9 @@ impl GitHubClient {
             return;
         }
         self.probing.call_once(|| {
-            let client = self.http.clone();
-            let handle = tokio::spawn(async move { fetch_quota(&client).await });
+            let client = self.api.clone();
+            let root = self.api_root.clone();
+            let handle = tokio::spawn(async move { fetch_quota(&client, &root).await });
             if let Ok(mut slot) = self.quota.lock() {
                 *slot = Some(handle);
             }
@@ -271,7 +323,7 @@ impl GitHubClient {
         });
         slot.get_or_try_init(|| async {
             self.note_api_request();
-            self.api
+            self.rest
                 .repos(&repo.owner, &repo.name)
                 .releases()
                 .get_by_tag(tag)
@@ -302,7 +354,7 @@ impl GitHubClient {
         });
         slot.get_or_try_init(|| async {
             self.note_api_request();
-            self.api
+            self.rest
                 .repos(&repo.owner, &repo.name)
                 .releases()
                 .get_latest()
@@ -316,9 +368,12 @@ impl GitHubClient {
 
     /// The first release (newest first) whose tag or title matches `release_regex`.
     ///
+    /// Reads at most [`MAX_RELEASE_PAGES`] pages of the release list.
+    ///
     /// # Errors
     ///
-    /// Returns [`VendorError::NoMatchingRelease`] when nothing matches, or
+    /// Returns [`VendorError::InvalidReleaseRegex`] for a pattern that does not compile,
+    /// [`VendorError::NoMatchingRelease`] when nothing matches, or
     /// [`VendorError::RequestFailed`] if the release list cannot be fetched.
     pub async fn release_by_regex(&self, repo: &Repository, regex: &str) -> Result<Arc<Release>> {
         let slot = self.slot(ReleaseKey::Regex {
@@ -326,13 +381,18 @@ impl GitHubClient {
             regex: regex.to_owned(),
         });
         slot.get_or_try_init(|| async {
-            self.note_api_request();
             // `fancy_regex` accepts the JavaScript patterns users already have, lookaround
             // included.
             let compiled =
-                fancy_regex::Regex::new(regex).map_err(|e| VendorError::Http(e.to_string()))?;
-            let page = self
-                .api
+                fancy_regex::Regex::new(regex).map_err(|e| VendorError::InvalidReleaseRegex {
+                    regex: regex.to_owned(),
+                    reason: e.to_string(),
+                })?;
+            let matches = |text: &str| compiled.is_match(text).unwrap_or(false);
+
+            self.note_api_request();
+            let mut page = self
+                .rest
                 .repos(&repo.owner, &repo.name)
                 .releases()
                 .list()
@@ -340,19 +400,40 @@ impl GitHubClient {
                 .send()
                 .await
                 .map_err(VendorError::from)?;
-
-            let matches = |text: &str| compiled.is_match(text).unwrap_or(false);
-            page.items
-                .into_iter()
-                .find(|release| {
+            let mut searched = 0;
+            for read in 1.. {
+                searched += page.items.len();
+                let found = page.items.into_iter().find(|release| {
                     matches(&release.tag_name) || matches(release.name.as_deref().unwrap_or(""))
-                })
-                .map(Arc::new)
-                .ok_or_else(|| VendorError::NoMatchingRelease {
-                    regex: regex.to_owned(),
-                    owner: repo.owner.clone(),
-                    repo: repo.name.clone(),
-                })
+                });
+                if let Some(release) = found {
+                    return Ok(Arc::new(release));
+                }
+                if page.next.is_none() {
+                    searched = 0;
+                    break;
+                }
+                if read == MAX_RELEASE_PAGES {
+                    break;
+                }
+                self.note_api_request();
+                let Some(next) = self
+                    .rest
+                    .get_page::<Release>(&page.next)
+                    .await
+                    .map_err(VendorError::from)?
+                else {
+                    searched = 0;
+                    break;
+                };
+                page = next;
+            }
+            Err(VendorError::NoMatchingRelease {
+                regex: regex.to_owned(),
+                owner: repo.owner.clone(),
+                repo: repo.name.clone(),
+                searched,
+            })
         })
         .await
         .cloned()
@@ -378,7 +459,7 @@ impl GitHubClient {
             encode_query(path)
         );
         let commits: Vec<Commit> = self
-            .api
+            .rest
             .get(route, None::<&()>)
             .await
             .map_err(VendorError::from)?;
@@ -404,7 +485,7 @@ impl GitHubClient {
     /// failing anyway and nothing at all on the ordinary one.
     pub async fn repository_exists(&self, repo: &Repository) -> Option<bool> {
         self.note_api_request();
-        match self.api.repos(&repo.owner, &repo.name).get().await {
+        match self.rest.repos(&repo.owner, &repo.name).get().await {
             Ok(_) => Some(true),
             Err(error) => match VendorError::from(error) {
                 VendorError::RequestFailed { status: 404, .. } => Some(false),
@@ -424,9 +505,9 @@ impl GitHubClient {
         path: &str,
         git_ref: Option<&str>,
     ) -> Result<reqwest::Response> {
-        self.note_api_request();
         let mut url = format!(
-            "{API_ROOT}/repos/{}/{}/contents/{}",
+            "{}/repos/{}/{}/contents/{}",
+            self.api_root,
             repo.owner,
             repo.name,
             encode_path(path)
@@ -435,7 +516,8 @@ impl GitHubClient {
             url.push_str("?ref=");
             url.push_str(&encode_query(git_ref));
         }
-        self.send(url, "application/vnd.github.raw").await
+        self.send(&self.download, url, "application/vnd.github.raw")
+            .await
     }
 
     /// Starts a streaming download of a named release asset.
@@ -455,17 +537,38 @@ impl GitHubClient {
         version: &str,
         release_regex: Option<&str>,
     ) -> Result<reqwest::Response> {
-        let (url, release_url, _, _) = self
+        let asset = self
             .release_asset_url(repo, asset_name, version, release_regex)
             .await?;
-        self.send(url, "application/octet-stream")
+        self.send(&self.download, asset.url, "application/octet-stream")
             .await
             .map_err(|error| {
                 unless_the_request_failed(error, || VendorError::ReleaseAssetDownloadFailed {
                     asset: asset_name.to_owned(),
-                    url: release_url,
+                    url: asset.release_url,
                 })
             })
+    }
+
+    /// The digest GitHub publishes for a release asset, or `None` for an asset too old to have
+    /// one.
+    ///
+    /// Read from the release the download already looked up, so it costs no request.
+    ///
+    /// # Errors
+    ///
+    /// As [`release_asset_name`](Self::release_asset_name).
+    pub async fn release_asset_digest(
+        &self,
+        repo: &Repository,
+        asset_name: &str,
+        version: &str,
+        release_regex: Option<&str>,
+    ) -> Result<Option<Checksum>> {
+        let asset = self
+            .release_asset_url(repo, asset_name, version, release_regex)
+            .await?;
+        Ok(asset.digest.as_deref().and_then(parse_digest))
     }
 
     /// The name of the release asset `asset_name` refers to: itself, or the one asset a pattern
@@ -488,10 +591,10 @@ impl GitHubClient {
         if !is_asset_pattern(asset_name) {
             return Ok(asset_name.to_owned());
         }
-        let (_, _, _, name) = self
+        let asset = self
             .release_asset_url(repo, asset_name, version, release_regex)
             .await?;
-        Ok(name)
+        Ok(asset.name)
     }
 
     /// The name and size of the release asset `asset_name` refers to, from the release JSON the
@@ -507,14 +610,17 @@ impl GitHubClient {
         version: &str,
         release_regex: Option<&str>,
     ) -> Result<(String, u64)> {
-        let (_, _, size, name) = self
+        let asset = self
             .release_asset_url(repo, asset_name, version, release_regex)
             .await?;
-        Ok((name, size))
+        Ok((asset.name, asset.size))
     }
 
-    /// The API endpoint for a named release asset, the release it belongs to, its size and its
-    /// name.
+    /// Where a named release asset downloads from, with what its release JSON says about it.
+    ///
+    /// An anonymous run downloads from `browser_download_url`, which costs no API quota. With a
+    /// token the API endpoint is used instead, because it is the one that serves private
+    /// repositories.
     ///
     /// Split out so a download and a range probe agree on which asset they mean, and so
     /// resolving one costs a single release lookup either way. The size comes from the release
@@ -532,7 +638,7 @@ impl GitHubClient {
         asset_name: &str,
         version: &str,
         release_regex: Option<&str>,
-    ) -> Result<(String, String, u64, String)> {
+    ) -> Result<ResolvedAsset> {
         let release = if version.is_empty() {
             self.latest_release(repo, release_regex).await?
         } else {
@@ -566,39 +672,45 @@ impl GitHubClient {
                 }
             },
         )?;
-        let asset_id = asset.id;
-
-        Ok((
+        let url = if self.token.is_some() {
             format!(
-                "{API_ROOT}/repos/{}/{}/releases/assets/{asset_id}",
-                repo.owner, repo.name
-            ),
+                "{}/repos/{}/{}/releases/assets/{}",
+                self.api_root, repo.owner, repo.name, asset.id
+            )
+        } else {
+            asset.browser_download_url.to_string()
+        };
+
+        Ok(ResolvedAsset {
+            url,
             release_url,
-            u64::try_from(asset.size).unwrap_or(0),
-            asset.name.clone(),
-        ))
+            size: u64::try_from(asset.size).unwrap_or(0),
+            name: asset.name.clone(),
+            digest: asset.digest.clone(),
+        })
     }
 
     /// Where an asset's bytes can be range-fetched from, when its storage will serve ranges.
     ///
-    /// The API's asset endpoint redirects to a signed URL on GitHub's release storage, and it is
-    /// *that* URL the ranges go to rather than the endpoint itself. Two reasons, both of which
-    /// would otherwise sink the idea:
+    /// Both download URLs redirect to a signed URL on GitHub's release storage, and it is *that*
+    /// URL the ranges go to rather than the one asked for. Two reasons, both of which would
+    /// otherwise sink the idea:
     ///
-    /// - Every request through `api.github.com` counts against the rate limit, which is 60 an
-    ///   hour without a token. Reading an asset in four ranges instead of downloading it once
-    ///   would cost four times the quota to save bandwidth, which is the wrong trade.
+    /// - Every request through `api.github.com` counts against the rate limit. Reading an asset
+    ///   in four ranges instead of downloading it once would cost four times the quota to save
+    ///   bandwidth, which is the wrong trade.
     /// - The signed URL carries its own authorisation and rejects a request that also bears a
     ///   bearer token. Nothing is sent to it: reqwest drops the `Authorization` header when a
     ///   redirect crosses to another host, which is exactly what is wanted here.
     ///
-    /// An asset smaller than `minimum` is refused before anything is sent: the release JSON
-    /// already records every asset's size, so an asset too small to be worth ranging costs no
-    /// request at all to rule out.
+    /// The size is the one the release JSON records. A `HEAD` response cannot supply it, because
+    /// hyper reads every `HEAD` body as empty and reqwest reports that as the length. So an asset
+    /// smaller than `minimum` is refused before anything is sent, and the probe only asks
+    /// whether ranges are served and where the bytes really live.
     ///
-    /// `None` means ranges are not on offer - too small, no `Accept-Ranges`, no length to read
-    /// the index against - and the caller should download the asset instead. An error means the
-    /// asset could not be resolved at all, which is the caller's problem either way.
+    /// `None` means ranges are not on offer - too small, no `Accept-Ranges` - and the caller
+    /// should download the asset instead. An error means the asset could not be resolved at all,
+    /// which is the caller's problem either way.
     ///
     /// # Errors
     ///
@@ -612,16 +724,19 @@ impl GitHubClient {
         release_regex: Option<&str>,
         minimum: u64,
     ) -> Result<Option<AssetRange>> {
-        let (url, _, recorded, _) = self
+        let asset = self
             .release_asset_url(repo, asset_name, version, release_regex)
             .await?;
-        if recorded < minimum {
+        if asset.size < minimum {
             return Ok(None);
         }
 
+        if asset.url.starts_with(&self.api_root) {
+            self.note_api_request();
+        }
         let mut request = self
-            .http
-            .head(url)
+            .download
+            .head(asset.url)
             .header(reqwest::header::ACCEPT, "application/octet-stream")
             .header("X-GitHub-Api-Version", "2022-11-28");
         if let Some(token) = &self.token {
@@ -642,14 +757,13 @@ impl GitHubClient {
             .get(reqwest::header::ACCEPT_RANGES)
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.eq_ignore_ascii_case("bytes"));
-        let size = response.content_length().unwrap_or(0);
-        if !serves_ranges || size < minimum {
+        if !serves_ranges {
             return Ok(None);
         }
 
         Ok(Some(AssetRange {
             url: response.url().to_string(),
-            size,
+            size: asset.size,
         }))
     }
 
@@ -664,7 +778,7 @@ impl GitHubClient {
         arrivals: Option<tokio::sync::mpsc::UnboundedSender<u64>>,
     ) -> HttpRangeSource {
         HttpRangeSource::new(
-            self.http.clone(),
+            self.download.clone(),
             asset.url,
             asset.size,
             tokio::runtime::Handle::current(),
@@ -681,7 +795,7 @@ impl GitHubClient {
     pub async fn find_repo_url(&self, name: &str) -> Result<String> {
         self.note_search_request();
         let page = self
-            .api
+            .rest
             .search()
             .repositories(name)
             .per_page(1)
@@ -713,7 +827,6 @@ impl GitHubClient {
     ///
     /// Returns [`VendorError::RequestFailed`] if the API rejects the request.
     pub async fn commit_sha(&self, repo: &Repository, git_ref: &str) -> Result<String> {
-        self.note_api_request();
         let url = format!(
             "{}/repos/{}/{}/commits/{}",
             self.api_root,
@@ -721,7 +834,9 @@ impl GitHubClient {
             repo.name,
             encode_query(git_ref)
         );
-        let response = self.send(url, "application/vnd.github.sha").await?;
+        let response = self
+            .send(&self.api, url, "application/vnd.github.sha")
+            .await?;
         let sha = response
             .text()
             .await
@@ -751,7 +866,6 @@ impl GitHubClient {
             truncated: bool,
         }
 
-        self.note_api_request();
         let folder = folder.trim_end_matches('/');
         let object = if folder.is_empty() {
             git_ref.to_owned()
@@ -765,7 +879,9 @@ impl GitHubClient {
             repo.name,
             encode_query(&object)
         );
-        let response = self.send(url, "application/vnd.github+json").await?;
+        let response = self
+            .send(&self.api, url, "application/vnd.github+json")
+            .await?;
         let body = response
             .bytes()
             .await
@@ -818,7 +934,7 @@ impl GitHubClient {
             encode_query(git_ref),
             encode_path(path)
         );
-        self.send(url, "*/*").await
+        self.send(&self.download, url, "*/*").await
     }
 
     /// Waits for a turn to download from the raw host. Held until the file is written.
@@ -828,20 +944,33 @@ impl GitHubClient {
 
     /// Points the client at local servers, for tests.
     #[cfg(test)]
-    pub(crate) fn with_roots(mut self, api_root: &str, raw_root: &str) -> Self {
-        api_root.clone_into(&mut self.api_root);
-        raw_root.clone_into(&mut self.raw_root);
-        self
+    pub(crate) fn with_roots(self, api_root: &str, raw_root: &str) -> Self {
+        Self::with_roots_of(self.token, api_root.to_owned(), raw_root.to_owned()).expect("a client")
     }
 
-    /// Issues an authenticated GET and rejects non-2xx responses.
-    async fn send(&self, url: String, accept: &str) -> Result<reqwest::Response> {
-        let mut request = self
-            .http
+    /// Issues a GET on `client` and rejects non-2xx responses.
+    ///
+    /// The token goes only to GitHub's own roots, never to a `browser_download_url` or anything
+    /// else a release JSON names.
+    ///
+    /// A request to the API root is charged to the core limit here, so no caller can forget to.
+    async fn send(
+        &self,
+        client: &reqwest::Client,
+        url: String,
+        accept: &str,
+    ) -> Result<reqwest::Response> {
+        let to_api = url.starts_with(&self.api_root);
+        let to_github = to_api || url.starts_with(&self.raw_root);
+        if to_api {
+            self.note_api_request();
+        }
+        let token = self.token.as_ref().filter(|_| to_github);
+        let mut request = client
             .get(url)
             .header(reqwest::header::ACCEPT, accept)
             .header("X-GitHub-Api-Version", "2022-11-28");
-        if let Some(token) = &self.token {
+        if let Some(token) = token {
             request = request.header(
                 reqwest::header::AUTHORIZATION,
                 format!("Bearer {}", token.expose()),
@@ -903,9 +1032,9 @@ fn unless_the_request_failed(
 ///
 /// Unauthenticated on purpose - see [`GitHubClient::begin_quota_lookup`] - and free: this
 /// endpoint does not itself count against the limit it reports.
-async fn fetch_quota(client: &reqwest::Client) -> Option<Quota> {
+async fn fetch_quota(client: &reqwest::Client, api_root: &str) -> Option<Quota> {
     let response = client
-        .get(format!("{API_ROOT}/rate_limit"))
+        .get(format!("{api_root}/rate_limit"))
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
@@ -1032,6 +1161,15 @@ fn header_number(headers: &reqwest::header::HeaderMap, name: &str) -> Option<u64
     headers.get(name)?.to_str().ok()?.parse().ok()
 }
 
+/// The checksum in a GitHub asset digest like `sha256:<hex>`, or `None` for any other form.
+fn parse_digest(digest: &str) -> Option<Checksum> {
+    let hex = digest.strip_prefix("sha256:")?;
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit())).then(|| Checksum {
+        algorithm: "sha256",
+        hex: hex.to_ascii_lowercase(),
+    })
+}
+
 /// Percent-encodes a path, keeping `/` separators intact.
 fn encode_path(path: &str) -> String {
     path.split('/')
@@ -1059,9 +1197,12 @@ fn encode_query(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        LOW_QUOTA, Quota, VendorError, encode_path, encode_query, quota_warning, resets_in,
-        unless_the_request_failed,
+        LOW_QUOTA, Quota, VendorError, encode_path, encode_query, parse_digest, quota_warning,
+        resets_in, unless_the_request_failed,
     };
+    use crate::GitHubClient;
+    use crate::github::Token;
+    use crate::test_server::{release_json, route, serve, serve_counted};
 
     /// A reading with `remaining` left and a window an hour out from `now`.
     fn reading(remaining: u64) -> Quota {
@@ -1187,6 +1328,155 @@ mod tests {
         assert!(warning.contains("vendor login"), "{warning}");
     }
 
+    fn repo() -> crate::Repository {
+        crate::Repository {
+            owner: "o".to_owned(),
+            name: "r".to_owned(),
+        }
+    }
+
+    /// A page of the release list, one release per tag.
+    fn release_page(tags: &[&str]) -> Vec<u8> {
+        let releases: Vec<String> = tags
+            .iter()
+            .map(|tag| String::from_utf8(release_json(tag, &[])).unwrap())
+            .collect();
+        format!("[{}]", releases.join(",")).into_bytes()
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_asset_download_costs_no_api_request_and_carries_its_digest() {
+        let digest = format!("sha256:{}", "ab".repeat(32));
+        let (base, _) = serve_counted(vec![
+            route(
+                "/api/repos/o/r/releases/tags/v1",
+                200,
+                "",
+                &release_json("v1", &[("a.bin", 7, 2, Some(digest.as_str()))]),
+            ),
+            route("/download/a.bin", 200, "", b"hi"),
+        ]);
+        let github = GitHubClient::new(None)
+            .unwrap()
+            .with_roots(&format!("{base}/api"), &base);
+
+        let response = github
+            .download_release_asset(&repo(), "a.bin", "v1", None)
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "hi");
+        // The release lookup is the only request charged to the core limit.
+        assert_eq!(github.spent.load(super::Ordering::Relaxed), 1);
+
+        let checksum = github
+            .release_asset_digest(&repo(), "a.bin", "v1", None)
+            .await
+            .unwrap()
+            .expect("a digest");
+        assert_eq!(checksum.hex, "ab".repeat(32));
+    }
+
+    #[tokio::test]
+    async fn an_authenticated_asset_download_goes_through_the_api_and_is_counted() {
+        let (base, _) = serve_counted(vec![
+            route(
+                "/repos/o/r/releases/tags/v1",
+                200,
+                "",
+                &release_json("v1", &[("a.bin", 7, 2, None)]),
+            ),
+            route("/repos/o/r/releases/assets/7", 200, "", b"hi"),
+        ]);
+        let github = GitHubClient::new(Some(Token::new("test")))
+            .unwrap()
+            .with_roots(&base, &base);
+
+        let response = github
+            .download_release_asset(&repo(), "a.bin", "v1", None)
+            .await
+            .unwrap();
+        assert_eq!(response.text().await.unwrap(), "hi");
+        assert_eq!(github.spent.load(super::Ordering::Relaxed), 2);
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "the test server's {base}"
+    )]
+    async fn a_release_regex_follows_the_list_onto_later_pages() {
+        let base = serve(vec![
+            route(
+                "/repos/o/r/releases?per_page=100",
+                200,
+                "Link: <{base}/repos/o/r/releases?per_page=100&page=2>; rel=\"next\"\r\n",
+                &release_page(&["nightly-2", "nightly-1"]),
+            ),
+            route(
+                "/repos/o/r/releases?per_page=100&page=2",
+                200,
+                "",
+                &release_page(&["nightly-0", "v1.0.0"]),
+            ),
+        ]);
+        let github = GitHubClient::new(Some(Token::new("test")))
+            .unwrap()
+            .with_roots(&base, &base);
+
+        let release = github.release_by_regex(&repo(), "^v").await.unwrap();
+        assert_eq!(release.tag_name, "v1.0.0");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "the test server's {base}"
+    )]
+    async fn a_release_regex_stops_after_its_page_cap_and_says_so() {
+        // The second page links to itself, so the list never ends.
+        let (base, hits) = serve_counted(vec![
+            route(
+                "/repos/o/r/releases?per_page=100",
+                200,
+                "Link: <{base}/repos/o/r/releases?per_page=100&page=2>; rel=\"next\"\r\n",
+                &release_page(&["nightly-1"]),
+            ),
+            route(
+                "/repos/o/r/releases?per_page=100&page=2",
+                200,
+                "Link: <{base}/repos/o/r/releases?per_page=100&page=2>; rel=\"next\"\r\n",
+                &release_page(&["nightly-0"]),
+            ),
+        ]);
+        let github = GitHubClient::new(Some(Token::new("test")))
+            .unwrap()
+            .with_roots(&base, &base);
+
+        let error = github.release_by_regex(&repo(), "^v").await.unwrap_err();
+        assert!(
+            matches!(error, VendorError::NoMatchingRelease { searched: 5, .. }),
+            "{error}"
+        );
+        assert!(error.to_string().contains("newest 5 releases"), "{error}");
+        assert_eq!(hits.load(super::Ordering::SeqCst), super::MAX_RELEASE_PAGES);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_release_regex_is_a_config_error_and_costs_no_request() {
+        let (base, hits) = serve_counted(Vec::new());
+        let github = GitHubClient::new(Some(Token::new("test")))
+            .unwrap()
+            .with_roots(&base, &base);
+
+        let error = github.release_by_regex(&repo(), "(").await.unwrap_err();
+        assert!(
+            matches!(error, VendorError::InvalidReleaseRegex { .. }),
+            "{error}"
+        );
+        assert_eq!(hits.load(super::Ordering::SeqCst), 0);
+        assert_eq!(github.spent.load(super::Ordering::Relaxed), 0);
+    }
+
     #[test]
     fn reset_times_read_as_english() {
         assert_eq!(resets_in(10_030, 10_000), "resets in under a minute");
@@ -1194,6 +1484,17 @@ mod tests {
         assert_eq!(resets_in(10_800, 10_000), "resets in 13 min");
         // A window already past is not a negative duration.
         assert_eq!(resets_in(9_000, 10_000), "resets in under a minute");
+    }
+
+    #[test]
+    fn only_a_well_formed_sha256_digest_is_read() {
+        let hex = "AB".repeat(32);
+        let checksum = parse_digest(&format!("sha256:{hex}")).expect("a checksum");
+        assert_eq!(checksum.algorithm, "sha256");
+        assert_eq!(checksum.hex, "ab".repeat(32));
+        assert!(parse_digest(&format!("sha512:{hex}")).is_none());
+        assert!(parse_digest("sha256:abc").is_none());
+        assert!(parse_digest("").is_none());
     }
 
     #[test]

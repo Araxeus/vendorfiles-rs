@@ -6,17 +6,21 @@ mod init;
 mod install;
 mod report;
 mod search;
+mod trust;
 
 use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::progress::Reporter;
-use vendorfiles_core::{GitHubClient, InstallOptions, Mode, Session, SyncOptions, Workspace, auth};
+use vendorfiles_core::{
+    GitHubClient, InstallOptions, InstallPlan, Mode, Session, SyncOptions, Workspace, auth,
+};
 
 use crate::cli::{Cli, Command, ConfigCommand};
 use completions::completions;
 use config::{edit_config, list_dependencies};
 use install::{Preview, install_all};
 use search::search;
+use trust::trusting;
 
 /// Answers the commands that need no config file, or only its path.
 ///
@@ -69,6 +73,11 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
         Command::Login { token } => match token.as_deref() {
             Some("status") => auth::status().await.map_err(Into::into),
             Some(token) => auth::login_with_token(token).await.map_err(Into::into),
+            // The device flow needs someone to read a code and open a browser, so without a
+            // terminal it would only poll until the code expired.
+            None if !init::can_ask(false) => Err(anyhow::anyhow!(
+                "vendor login needs a terminal to log in through the browser. Pass a token: vendor login <token>, or set GITHUB_TOKEN"
+            )),
             None => auth::login_with_device_flow().await.map_err(Into::into),
         },
         Command::Logout => auth::logout().await.map_err(Into::into),
@@ -88,26 +97,20 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
 
 /// Loads the workspace and runs the requested command.
 pub async fn dispatch(cli: Cli) -> Result<()> {
+    let flags = cli.command.flags();
+    if let Some(complaint) = cli.command.misuse() {
+        bail!(complaint);
+    }
     if let Some(result) = dispatch_without_workspace(&cli).await {
         return result;
     }
 
-    if let Some(complaint) = cli.command.dry_run_misuse() {
-        bail!(complaint);
-    }
-
     // Set before the session builds its display: `--pr` means stdout is a machine-readable
-    // summary, so nothing should animate. It only applies to a whole-project update, matching
-    // the reference.
-    if let Command::Update {
-        names, pr: true, ..
-    } = &cli.command
-        && names.is_empty()
-    {
-        vendorfiles_core::ui::set_pr_mode(true);
-    }
-    let json = cli.command.json();
+    // summary, so nothing should animate.
+    vendorfiles_core::ui::set_pr_mode(flags.pr);
+    let json = flags.json;
     vendorfiles_core::ui::set_json_mode(json);
+    trust::allow_asking(cli.plain, flags.pr || json);
 
     let config_location = cli.config;
     let workspace = match Workspace::load(config_location.as_deref()).await {
@@ -146,11 +149,16 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     } else {
         Session::new(github, workspace)
     };
-    session.allow_installers |= cli.command.allows_installers();
+    session.trust |= flags.trust;
 
     let outcome = run_command(&mut session, cli.command).await;
-    if json && outcome.is_ok() {
-        println!("{}", serde_json::to_string_pretty(&session.changes)?);
+    // Printed on failure too: the changes made before it are already in the config.
+    if json {
+        let mut report = serde_json::json!({ "changes": session.changes });
+        if let Err(error) = &outcome {
+            report["error"] = error.to_string().into();
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
     }
 
     let already_said = outcome
@@ -230,9 +238,9 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 mode: Mode::Install,
             };
             if dry_run {
-                report_all(session, &options, offline).await?;
+                report_all(session, &options, offline, false).await?;
             } else {
-                session.sync(options).await?;
+                trusting!(session.sync(options.clone()).await)?;
             }
         }
 
@@ -252,16 +260,21 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                     Mode::Install
                 },
             };
-            if dry_run && names.is_empty() {
-                report_all(session, &options, offline).await?;
-            } else if dry_run {
-                report_named(session, names, offline).await?;
-            } else if names.is_empty() {
-                session.sync(options).await?;
+            if names.is_empty() {
+                if dry_run {
+                    report_all(session, &options, offline, no_install).await?;
+                } else {
+                    trusting!(session.sync(options.clone()).await)?;
+                }
             } else {
-                for name in names {
-                    let name = config_name(session, name);
-                    upgrade_one(session, &name, options.mode).await?;
+                // Every name is checked before the first one changes anything.
+                let dependencies = upgradables(session, names)?;
+                if dry_run {
+                    report_named(session, dependencies, offline, no_install).await?;
+                } else {
+                    for dependency in dependencies {
+                        upgrade_one(session, dependency, options.mode).await?;
+                    }
                 }
             }
         }
@@ -328,6 +341,31 @@ fn config_name(session: &Session, typed: String) -> String {
         .map_or(typed, str::to_owned)
 }
 
+/// The config keys `typed` names, once every one of them is known to name a dependency.
+///
+/// Fails before anything changes, listing every name the config doesn't have.
+fn known_names(session: &Session, typed: Vec<String>) -> Result<Vec<String>> {
+    let names: Vec<String> = typed
+        .into_iter()
+        .map(|name| config_name(session, name))
+        .collect();
+    let unknown: Vec<&str> = names
+        .iter()
+        .filter(|name| !session.workspace.dependencies.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    let path = session.workspace.file.display_path();
+    match unknown.as_slice() {
+        [] => Ok(names),
+        [name] => Err(VendorError::DependencyNotFound {
+            name: (*name).to_owned(),
+            path,
+        }
+        .into()),
+        many => bail!("Dependencies {} not found in {path}", many.join(", ")),
+    }
+}
+
 /// `uninstall`, or with `dry_run` what it would do.
 async fn uninstall_all(
     session: &mut Session,
@@ -335,16 +373,18 @@ async fn uninstall_all(
     keep: bool,
     dry_run: bool,
 ) -> Result<()> {
-    if names.is_empty() {
-        bail!(VendorError::NoPackageNames);
+    // `name:variant` removes one variant of a registry program. Every name is checked before the
+    // first one changes anything.
+    let (variants, whole): (Vec<String>, Vec<String>) =
+        names.into_iter().partition(|name| name.contains(':'));
+    let mut removals: Vec<Removal> = known_names(session, whole)?
+        .into_iter()
+        .map(Removal::Whole)
+        .collect();
+    for name in variants {
+        removals.push(variant_removal(session, &name, keep).await?);
     }
-    for name in names {
-        // `name:variant` removes one variant of a registry program.
-        let removal = if name.contains(':') {
-            variant_removal(session, &name, keep).await?
-        } else {
-            Removal::Whole(config_name(session, name))
-        };
+    for removal in removals {
         match removal {
             Removal::Whole(name) if dry_run => {
                 report::print_uninstall(&session.plan_uninstall(&name, keep).await?);
@@ -364,7 +404,10 @@ async fn uninstall_all(
                 // The files changed, so the install clears the old ones, unloading any fonts,
                 // and puts the rest back at the recorded version. The config changes once that
                 // has worked.
-                Box::pin(session.install(entry.resolve(&name)?, InstallOptions::default())).await?;
+                let dependency = entry.resolve(&name)?;
+                trusting!(
+                    Box::pin(session.install(dependency.clone(), InstallOptions::default())).await
+                )?;
                 session
                     .workspace
                     .file
@@ -415,7 +458,10 @@ async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Resu
         .dependencies
         .get(&name)
         .cloned()
-        .ok_or_else(|| VendorError::NoDependencyNamed(name.clone()))?;
+        .ok_or_else(|| VendorError::DependencyNotFound {
+            name: name.clone(),
+            path: session.workspace.file.display_path(),
+        })?;
     let held = entry.files.clone().unwrap_or_default();
     let files: Vec<_> = held
         .iter()
@@ -448,62 +494,83 @@ async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Resu
 }
 
 /// `sync --dry-run` and `update --dry-run` for the whole config.
-async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> Result<()> {
+async fn report_all(
+    session: &Session,
+    options: &SyncOptions,
+    offline: bool,
+    no_install: bool,
+) -> Result<()> {
     let plans = session.plan_all(options, offline).await?;
     if plans.is_empty() {
         vendorfiles_core::ui::info(session.workspace.no_dependencies_notice());
         return Ok(());
     }
-    report::print_all(&plans);
-    report::print_config_note(&plans, &session.workspace.file.display_path());
-    report::print_offline_update_note(offline && options.should_update);
-    report::print_nothing_written();
+    finish_report(
+        session,
+        &plans,
+        offline && options.should_update,
+        no_install,
+    );
     Ok(())
 }
 
+/// Prints the plans of a dry run and its footer. `no_install` shows only the version changes.
+fn finish_report(session: &Session, plans: &[InstallPlan], offline_update: bool, no_install: bool) {
+    if no_install {
+        report::print_versions(plans);
+    } else {
+        report::print_all(plans);
+    }
+    report::print_config_note(plans, &session.workspace.file.display_path());
+    report::print_offline_update_note(offline_update);
+    report::print_nothing_written();
+}
+
 /// `update <names> --dry-run`.
-async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> Result<()> {
+async fn report_named(
+    session: &Session,
+    dependencies: Vec<vendorfiles_core::Dependency>,
+    offline: bool,
+    no_install: bool,
+) -> Result<()> {
     let options = InstallOptions {
         should_update: true,
         ..InstallOptions::default()
     };
-    let mut plans = Vec::with_capacity(names.len());
-    for name in names {
-        let name = config_name(session, name);
-        let dependency = upgradable(session, &name)?;
+    let mut plans = Vec::with_capacity(dependencies.len());
+    for dependency in dependencies {
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
     }
-    report::print_all(&plans);
-    report::print_config_note(&plans, &session.workspace.file.display_path());
-    report::print_offline_update_note(offline);
-    report::print_nothing_written();
+    finish_report(session, &plans, offline, no_install);
     Ok(())
 }
 
 /// `vendor update <name>` - re-resolve one dependency to its latest version.
-async fn upgrade_one(session: &mut Session, name: &str, mode: Mode) -> Result<()> {
-    let dependency = upgradable(session, name)?;
-    session
-        .install(
-            dependency,
-            InstallOptions {
-                should_update: true,
-                mode,
-                ..InstallOptions::default()
-            },
-        )
-        .await?;
+async fn upgrade_one(
+    session: &mut Session,
+    dependency: vendorfiles_core::Dependency,
+    mode: Mode,
+) -> Result<()> {
+    let options = InstallOptions {
+        should_update: true,
+        mode,
+        ..InstallOptions::default()
+    };
+    trusting!(session.install(dependency.clone(), options.clone()).await)?;
     Ok(())
+}
+
+/// The dependencies `update <names>` would move, once every one is known to be one that can.
+fn upgradables(session: &Session, names: Vec<String>) -> Result<Vec<vendorfiles_core::Dependency>> {
+    known_names(session, names)?
+        .iter()
+        .map(|name| upgradable(session, name))
+        .collect()
 }
 
 /// The dependency `update <name>` would move, once it is known to be one that can move.
 fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Dependency> {
-    let entry = session
-        .workspace
-        .dependencies
-        .get(name)
-        .cloned()
-        .ok_or_else(|| VendorError::NoDependencyNamed(name.to_owned()))?;
+    let entry = session.workspace.dependencies[name].clone();
 
     if entry.repository.is_none() && !entry.is_url() {
         bail!(VendorError::NoRepositoryForDependency(name.to_owned()));

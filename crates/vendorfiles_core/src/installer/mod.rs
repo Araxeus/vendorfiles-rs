@@ -13,6 +13,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{Result, VendorError};
+use crate::ownership::{Owner, Record};
 
 mod detect;
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -20,7 +21,7 @@ pub(crate) mod package;
 #[cfg(windows)]
 mod windows;
 
-pub use detect::{detect, msix_identity};
+pub use detect::{detect, msix_family};
 
 /// The installer technologies vendor knows how to run silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -188,7 +189,8 @@ pub struct Installed {
         skip_serializing_if = "Option::is_none"
     )]
     pub display_name: Option<String>,
-    /// An MSIX package's identity name.
+    /// An MSIX package's family name, like `28488.ImageGlass_8wekyb3d8bbwe`. Builds before the
+    /// family was recorded wrote the identity name alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
 }
@@ -201,6 +203,27 @@ pub struct Outcome {
     pub reboot: bool,
     /// Whether the installer ran. It does not when the release is already installed.
     pub ran: bool,
+    /// Whether the program was on the machine before this install. vendor does not take
+    /// ownership of a program it only upgraded.
+    pub preexisting: bool,
+}
+
+impl Installed {
+    /// Whether the record names something to look up: an Apps & Features key or a package.
+    #[must_use]
+    pub const fn is_tracked(&self) -> bool {
+        self.uninstall_key.is_some() || self.package.is_some()
+    }
+
+    /// The name to show for the program: a Linux package's own name, else the Apps & Features
+    /// name or the MSIX package.
+    #[must_use]
+    pub fn shown(&self) -> Option<&str> {
+        if self.kind == InstallerKind::Package {
+            return self.package.as_deref();
+        }
+        self.display_name.as_deref().or(self.package.as_deref())
+    }
 }
 
 /// Runs the installer at `path` silently and works out what it installed. Blocking.
@@ -283,44 +306,144 @@ fn numbers(text: &str) -> Vec<u64> {
 /// Whether what an install recorded is still on the machine.
 ///
 /// An entry with nothing to look up counts as present, since there is no evidence otherwise.
-#[cfg(windows)]
+/// A record from another system counts as present, since it cannot be looked up here.
 #[must_use]
 pub fn is_present(installed: &Installed) -> bool {
-    windows::is_present(installed)
-}
-
-/// Off Windows only a Linux package can be looked up. Anything else counts as present.
-#[cfg(not(windows))]
-#[must_use]
-pub fn is_present(installed: &Installed) -> bool {
-    if cfg!(target_os = "linux") && installed.kind == InstallerKind::Package {
-        return package::is_present(installed);
+    if !runs_here(installed.kind) {
+        return true;
     }
-    true
+    #[cfg(windows)]
+    {
+        windows::is_present(installed)
+    }
+    #[cfg(not(windows))]
+    {
+        package::is_present(installed)
+    }
 }
 
-/// Runs the uninstaller for what an install recorded, and waits until it is gone. Blocking.
+/// Whether installers of `kind` run on this system: Linux packages on Linux, the rest on Windows.
+#[must_use]
+#[allow(
+    clippy::needless_bool,
+    clippy::if_same_then_else,
+    reason = "each branch is a platform constant"
+)]
+pub const fn runs_here(kind: InstallerKind) -> bool {
+    if matches!(kind, InstallerKind::Package) {
+        cfg!(target_os = "linux")
+    } else {
+        cfg!(windows)
+    }
+}
+
+/// Records whether vendor owns what an install produced, and returns that. Blocking.
 ///
-/// Something already removed by hand counts as uninstalled.
+/// vendor owns a program it installed fresh, and keeps owning one it installed before. A program
+/// it found installed, or only upgraded, stays the user's.
+///
+/// # Errors
+///
+/// An I/O error when the local record cannot be written.
+pub fn record(config: &Path, name: &str, outcome: &Outcome) -> Result<bool> {
+    Owner::new(config, name)?.update(|record| claim(record, outcome))
+}
+
+fn claim(record: &mut Record, outcome: &Outcome) -> bool {
+    let owned = record.owns(&outcome.installed) || (outcome.ran && !outcome.preexisting);
+    let owned = owned && outcome.installed.is_tracked();
+    record.installed = owned.then(|| outcome.installed.clone());
+    owned
+}
+
+/// Whether this machine's record says vendor installed `installed` for this dependency.
+pub async fn owns(config: &Path, name: &str, installed: &Installed) -> bool {
+    let (config, name, installed) = (config.to_owned(), name.to_owned(), installed.clone());
+    tokio::task::spawn_blocking(move || {
+        Owner::new(&config, &name).is_ok_and(|owner| owner.load().owns(&installed))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// What [`uninstall`] did with a program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Removal {
+    /// Its uninstaller ran and it is gone.
+    Removed,
+    /// It stays installed, and vendor no longer tracks it. The note says why, when the user
+    /// asked for it to go.
+    Forgotten(Option<String>),
+}
+
+/// Removes the program an install recorded, when vendor installed it on this machine.
+///
+/// This machine's ownership record has to name the program for this dependency. With `keep`, or
+/// without that record, the program stays and vendor only forgets it. A lockfile alone never runs
+/// an uninstaller, since it can come from another machine.
 ///
 /// # Errors
 ///
 /// Returns [`VendorError::UninstallFailed`] when the uninstaller fails or the program is still
 /// there afterwards, [`VendorError::InstallerDeclined`] when the UAC prompt was refused, or
-/// [`VendorError::InstallersUnsupported`] off Windows.
-#[cfg(windows)]
-pub fn uninstall(name: &str, installed: &Installed) -> Result<()> {
-    windows::uninstall(name, installed)
+/// [`VendorError::PackageManagerFailed`] when a package manager fails.
+pub async fn uninstall(
+    config: &Path,
+    name: &str,
+    installed: Installed,
+    keep: bool,
+) -> Result<Removal> {
+    let owner = Owner::new(config, name)?;
+    let name = name.to_owned();
+    crate::blocking(move || uninstall_with(&owner, &name, &installed, keep, remove)).await?
 }
 
-/// System packages are removed through a workspace's local ownership record.
-///
-/// # Errors
-///
-/// Always returns [`VendorError::InstallersUnsupported`].
-#[cfg(not(windows))]
-pub const fn uninstall(_name: &str, _installed: &Installed) -> Result<()> {
-    Err(VendorError::InstallersUnsupported)
+fn uninstall_with(
+    owner: &Owner,
+    name: &str,
+    installed: &Installed,
+    keep: bool,
+    remove: impl FnOnce(&str, &Installed) -> Result<()>,
+) -> Result<Removal> {
+    let mut record = owner.load();
+    let ours = record.owns(installed);
+    let shown = installed.shown().unwrap_or(name);
+    let note = if keep {
+        None
+    } else if !runs_here(installed.kind) {
+        Some(format!(
+            "Leaving {shown} alone because another system installed it, so vendor only forgets it here"
+        ))
+    } else if !ours {
+        Some(format!(
+            "Leaving {shown} installed because vendor has no record of installing it from this config on this machine"
+        ))
+    } else {
+        remove(name, installed)?;
+        None
+    };
+    if ours {
+        record.installed = None;
+        owner.save(&record)?;
+    }
+    Ok(if ours && !keep && note.is_none() {
+        Removal::Removed
+    } else {
+        Removal::Forgotten(note)
+    })
+}
+
+/// Runs the uninstaller for `installed` and waits until it is gone. Blocking.
+fn remove(name: &str, installed: &Installed) -> Result<()> {
+    #[cfg(windows)]
+    {
+        windows::uninstall(name, installed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        package::remove(installed)
+    }
 }
 
 fn file_name(path: &Path) -> String {
@@ -385,5 +508,106 @@ mod tests {
         let font: InstallKey = serde_json::from_str(r#""font""#).unwrap();
         assert!(font.is_font() && font.options().is_none());
         assert_eq!(font.as_value(), serde_json::json!("font"));
+    }
+
+    fn nsis(key: &str) -> super::Installed {
+        super::Installed {
+            kind: InstallerKind::Nsis,
+            uninstall_key: Some(key.to_owned()),
+            display_name: Some("App".to_owned()),
+            package: None,
+        }
+    }
+
+    #[test]
+    fn vendor_owns_only_what_it_installed_fresh_or_owned_before() {
+        use super::{Outcome, claim};
+        use crate::ownership::Record;
+        let outcome = |ran, preexisting| Outcome {
+            installed: nsis(r"HKCU\x\App"),
+            reboot: false,
+            ran,
+            preexisting,
+        };
+        let mut record = Record::default();
+        assert!(!claim(&mut record, &outcome(false, true)), "adopted");
+        assert!(!claim(&mut record, &outcome(true, true)), "upgraded");
+        assert_eq!(record.installed, None);
+        assert!(claim(&mut record, &outcome(true, false)), "installed");
+        assert!(claim(&mut record, &outcome(true, true)), "upgraded its own");
+        assert!(claim(&mut record, &outcome(false, true)), "already current");
+        let untracked = Outcome {
+            installed: super::Installed {
+                uninstall_key: None,
+                ..nsis("")
+            },
+            ..outcome(true, false)
+        };
+        assert!(!claim(&mut record, &untracked));
+        assert_eq!(record.installed, None);
+    }
+
+    #[test]
+    fn only_a_matching_local_record_runs_the_uninstaller() {
+        use super::{Removal, uninstall_with};
+        use crate::ownership::Owner;
+        let folder = tempfile::tempdir().unwrap();
+        let owner = Owner::at(folder.path().join("record.json"));
+        let app = nsis(r"HKCU\x\App");
+        let ran = std::cell::Cell::new(0);
+        let remove = |_: &str, _: &super::Installed| {
+            ran.set(ran.get() + 1);
+            Ok(())
+        };
+
+        // A lockfile alone, as a cloned project brings one.
+        let removal = uninstall_with(&owner, "app", &app, false, remove).unwrap();
+        assert!(
+            matches!(&removal, Removal::Forgotten(Some(note)) if note.contains("no record")
+                || note.contains("another system")),
+            "{removal:?}"
+        );
+        owner
+            .update(|record| record.installed = Some(nsis(r"HKCU\x\Other")))
+            .unwrap();
+        uninstall_with(&owner, "app", &app, false, remove).unwrap();
+        assert_eq!(ran.get(), 0);
+
+        owner
+            .update(|record| record.installed = Some(app.clone()))
+            .unwrap();
+        let removal = uninstall_with(&owner, "app", &app, false, remove).unwrap();
+        if super::runs_here(app.kind) {
+            assert_eq!(removal, Removal::Removed);
+            assert_eq!(ran.get(), 1);
+        }
+        assert_eq!(owner.load().installed, None);
+    }
+
+    #[test]
+    fn a_record_from_another_system_is_forgotten_with_a_note() {
+        use super::{Removal, uninstall_with};
+        use crate::ownership::Owner;
+        let folder = tempfile::tempdir().unwrap();
+        let owner = Owner::at(folder.path().join("record.json"));
+        let foreign = if cfg!(windows) {
+            super::Installed {
+                kind: InstallerKind::Package,
+                uninstall_key: None,
+                display_name: Some("apt".to_owned()),
+                package: Some("gh".to_owned()),
+            }
+        } else {
+            nsis(r"HKCU\x\App")
+        };
+        let removal = uninstall_with(&owner, "gh", &foreign, false, |_, _| {
+            panic!("nothing runs for another system's record")
+        })
+        .unwrap();
+        assert!(
+            matches!(&removal, Removal::Forgotten(Some(note)) if note.contains("another system")),
+            "{removal:?}"
+        );
+        assert!(super::is_present(&foreign));
     }
 }

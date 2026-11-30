@@ -90,6 +90,21 @@ pub fn print_err(text: &str) {
     eprintln!("{text}");
 }
 
+/// Runs `work` with the display paused, for a child process that owns the terminal, like a
+/// package manager whose `sudo` asks for a password. Lines printed meanwhile wait until after.
+pub fn suspended<T>(work: impl FnOnce() -> T) -> T {
+    let (done, wiped) = std::sync::mpsc::channel();
+    let paused = dispatch(Command::Suspend(done));
+    if paused {
+        let _ = wiped.recv_timeout(std::time::Duration::from_secs(2));
+    }
+    let result = work();
+    if paused {
+        dispatch(Command::Resume);
+    }
+    result
+}
+
 /// Puts the terminal back the way it was found, as far as is possible in a hurry.
 ///
 /// A signal runs no destructor: not [`Reporter::end`], not `Drop`, not the panic hook. Without

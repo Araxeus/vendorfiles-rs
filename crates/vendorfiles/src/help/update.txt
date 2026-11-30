@@ -3,13 +3,16 @@ Usage: vendor update|upgrade|bump|up|u [options] [names...]
 Update all/selected dependencies to their latest version (the tag of the latest
 release)
 
+Arguments:
+  names                Dependencies to update (default: all)
+
 Options:
   --pr                 Output pull request text for gh action (default: false)
   --no-install         Write the new versions to the config, download nothing
   --json               Print the version changes as JSON
   --dry-run            Print what updating does, change nothing
   --offline            With --dry-run, skip the network
-  --allow-installers   Run installers from a config that is not your own
+  --trust              Trust this config for this run: run installers, write outside its folder
   -h, --help           display help for command
 
 Examples:
@@ -18,4 +21,6 @@ Examples:
     vendor update React Express
     vendor update --dry-run
     vendor update --no-install
+    vendor update --json
+    vendor update --pr
 

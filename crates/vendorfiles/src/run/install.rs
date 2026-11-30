@@ -1,12 +1,13 @@
 //! `vendor install` - resolve sources and add them to the config.
 
 use anyhow::{Result, bail};
+use vendorfiles_core::config::ConfigDocument;
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::model::{Aliases, DefaultOptions, HashVersionFile, RawDependency};
 use vendorfiles_core::template::{
     is_github_url, is_owner_repo_shorthand, owner_and_name_from_repo_url,
 };
-use vendorfiles_core::{FileEntry, InstallOptions, Session, Workspace, registry, ui};
+use vendorfiles_core::{ConfigFormat, FileEntry, InstallOptions, Session, Workspace, registry, ui};
 
 use crate::{known, source};
 
@@ -27,7 +28,7 @@ async fn resolve_source(
     session: &Session,
     source: &str,
     files_given: bool,
-    refresh: bool,
+    preview: Preview,
 ) -> Result<Source> {
     // A name this tool knows needs neither a search nor `--files`. Anything explicit the user
     // passed still wins.
@@ -53,7 +54,7 @@ async fn resolve_source(
         && !is_github_url(source)
         && (variant || !is_owner_repo_shorthand(source));
     let (listed, unlisted) = if bare_name {
-        look_up_registry(source, refresh).await?
+        look_up_registry(source, preview).await?
     } else {
         (None, NOT_LISTED)
     };
@@ -72,6 +73,10 @@ async fn resolve_source(
         Some(source.to_owned())
     } else if is_owner_repo_shorthand(source) {
         Some(format!("https://github.com/{source}"))
+    } else if preview.offline {
+        bail!(
+            "'{source}' {unlisted}, and --offline can't search GitHub for it. Name it as owner/repo"
+        );
     } else {
         let found = search_github(session, source, unlisted).await?;
         searched = Some(unlisted);
@@ -90,14 +95,19 @@ async fn resolve_source(
 const NOT_LISTED: &str = "is not in the program registry";
 const REGISTRY_UNREACHABLE: &str = "could not be looked up in the program registry";
 
-/// Looks `source` up in the hosted registry.
+/// Looks `source` up in the hosted registry, or only in the cached copy with `--offline`.
 ///
 /// Returns the entry, if any, and the reason to give if the search after it also misses.
 async fn look_up_registry(
     source: &str,
-    refresh: bool,
+    preview: Preview,
 ) -> Result<(Option<registry::Entry>, &'static str)> {
-    let registry = match registry::load(refresh).await {
+    let loaded = if preview.offline {
+        registry::load_cached().await
+    } else {
+        registry::load(preview.refresh).await
+    };
+    let registry = match loaded {
         Ok(registry) => registry,
         Err(error) => {
             ui::warning(error);
@@ -187,7 +197,7 @@ pub(super) struct Preview {
     pub(super) refresh: bool,
     /// Resolve and report, but download nothing and write nothing.
     pub(super) dry_run: bool,
-    /// With `dry_run`, report only what the config says, asking GitHub nothing.
+    /// With `dry_run`, ask the network nothing: the cached registry only, and no GitHub search.
     pub(super) offline: bool,
 }
 
@@ -245,6 +255,9 @@ pub(super) async fn install_all(
         )
         .await?;
     }
+    if preview.dry_run {
+        super::report::print_nothing_written();
+    }
     Ok(())
 }
 
@@ -262,7 +275,7 @@ async fn install(
         known,
         listed,
         searched,
-    } = resolve_source(session, source, files.is_some(), preview.refresh).await?;
+    } = resolve_source(session, source, files.is_some(), preview).await?;
 
     let Some(repository) = repository else {
         let listed = listed.expect("only a registry entry comes without a repository");
@@ -368,7 +381,7 @@ async fn install(
         .await;
     }
 
-    Box::pin(session.install(dependency, options)).await?;
+    super::trusting!(Box::pin(session.install(dependency.clone(), options.clone())).await)?;
     Ok(())
 }
 
@@ -461,7 +474,7 @@ async fn install_listed_url(
         ))
         .await;
     }
-    Box::pin(session.install(dependency, options)).await?;
+    super::trusting!(Box::pin(session.install(dependency.clone(), options.clone())).await)?;
     Ok(())
 }
 
@@ -755,17 +768,7 @@ async fn report_plan(
     if version.is_some() {
         entry.version.clone_from(&version);
     }
-    let mut wrapper = serde_json::Map::new();
-    wrapper.insert(
-        name.to_owned(),
-        entry
-            .config_value()
-            .map_err(|source| VendorError::SerializeConfig {
-                path: name.to_owned(),
-                message: source.to_string(),
-            })?,
-    );
-    let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(wrapper))?;
+    let rendered = render_entry(&session.workspace, name, &entry)?;
 
     let config = session.workspace.file.display_path();
     match &version {
@@ -774,8 +777,26 @@ async fn report_plan(
     }
     vendorfiles_core::progress::print_out(&rendered);
     super::report::print_details(&plan);
-    super::report::print_nothing_written();
     Ok(())
+}
+
+/// `entry` under `name`, written the way the config's own format would hold it.
+fn render_entry(workspace: &Workspace, name: &str, entry: &RawDependency) -> Result<String> {
+    let settings = &workspace.file.settings;
+    if settings.format == ConfigFormat::Json {
+        let value = entry
+            .config_value()
+            .map_err(|source| VendorError::SerializeConfig {
+                path: name.to_owned(),
+                message: source.to_string(),
+            })?;
+        return Ok(serde_json::to_string_pretty(
+            &serde_json::json!({ name: value }),
+        )?);
+    }
+    let mut document = ConfigDocument::parse(settings.format, "", &settings.path)?;
+    document.upsert_dependency(name, entry)?;
+    Ok(document.render())
 }
 
 #[cfg(test)]

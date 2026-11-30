@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sevenz_rust2::EntryDecision;
 
@@ -42,6 +42,10 @@ const SEVEN_ZIP_MAGIC: &[u8] = b"7z\xbc\xaf\x27\x1c";
 const ZSTD_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 /// RAR 4 follows this with `0x00`, and RAR 5 with `0x01 0x00`.
 const RAR_MAGIC: &[u8] = b"Rar!\x1a\x07";
+
+/// The most memory an xz stream may ask for. `xz -9` needs 65 MiB to decode, and a stream header
+/// may otherwise declare a dictionary of up to 4 GiB.
+const XZ_MEMORY_LIMIT_KIB: u32 = 256 * 1024;
 
 /// The 7z attribute bit that says the high 16 bits hold a Unix mode.
 const SEVEN_ZIP_UNIX_EXTENSION: u32 = 0x8000;
@@ -130,13 +134,15 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
 
     let (file, kind) = open_sniffed(archive)?;
     match kind {
-        Some(ArchiveKind::Zip) | None => unzip(file, dest),
-        Some(ArchiveKind::Crx) => unzip_crx(archive, dest),
-        Some(ArchiveKind::Tar) => untar(file, dest),
-        Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
+        Some(ArchiveKind::Zip) | None => unzip(open_zip(BufReader::new(file), kind)?, dest, None),
+        Some(ArchiveKind::Crx) => unzip(open_zip(crx_zip(archive)?, kind)?, dest, None),
+        Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, None),
+        Some(ArchiveKind::Compressed(compression)) => {
+            uncompress(archive, compression, file, dest, None)
+        }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
-        Some(ArchiveKind::Deb) => deb::extract(archive, dest),
+        Some(ArchiveKind::Deb) => untar(deb::data_tar(archive)?, dest, None),
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, None),
     }
 }
@@ -150,11 +156,10 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
 /// [`extract`] does and writes out only the names asked for, stopping the moment the last one is
 /// found - which for a tar stream means the tail is never decompressed at all.
 ///
-/// Only regular files are pulled out selectively. A directory, a symlink, or a name that would
-/// escape `dest` is left to [`extract`], as is any member that was asked for but not matched:
-/// when this pass has not satisfied every name, the whole archive is extracted the old way. So
-/// the fast path can only ever be an optimisation - anything it does not recognise degrades to
-/// the behaviour that was there before it, rather than to a failure.
+/// Only regular files are pulled out selectively. A wanted name the archive holds as something
+/// else - a directory, a link, a name that would escape `dest` - is left to [`extract`], which
+/// then runs over the whole archive. A wanted name the archive does not hold at all runs nothing
+/// more, and the caller's own "member missing" error is the verdict.
 ///
 /// `wanted` names members as they appear inside the archive, already version-substituted. An
 /// empty `wanted` means the caller has nothing to select by, and the whole archive comes out.
@@ -175,32 +180,32 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
     let (file, kind) = open_sniffed(archive)?;
     match kind {
         Some(ArchiveKind::Zip) | None => {
-            unzip_selected(BufReader::new(file), dest, &mut selection)?;
+            unzip(
+                open_zip(BufReader::new(file), kind)?,
+                dest,
+                Some(&mut selection),
+            )?;
         }
-        Some(ArchiveKind::Crx) => {
-            let bytes = std::fs::read(archive)?;
-            let start = crx_payload_offset(&bytes)
-                .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-            unzip_selected(std::io::Cursor::new(&bytes[start..]), dest, &mut selection)?;
-        }
-        Some(ArchiveKind::Tar) => untar_selected(BufReader::new(file), dest, &mut selection)?,
+        Some(ArchiveKind::Crx) => unzip(
+            open_zip(crx_zip(archive)?, kind)?,
+            dest,
+            Some(&mut selection),
+        )?,
+        Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, Some(&mut selection))?,
         Some(ArchiveKind::Compressed(compression)) => {
-            uncompress_selected(archive, compression, file, dest, &mut selection)?;
+            uncompress(archive, compression, file, dest, Some(&mut selection))?;
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, Some(&mut selection))?,
-        Some(ArchiveKind::Deb) => untar_selected(deb::data_tar(archive)?, dest, &mut selection)?,
+        Some(ArchiveKind::Deb) => untar(deb::data_tar(archive)?, dest, Some(&mut selection))?,
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, Some(&mut selection))?,
     }
 
-    if selection.satisfied() {
-        return Ok(());
+    if selection.skipped_any() {
+        extract(archive, dest)
+    } else {
+        Ok(())
     }
-    // Something was asked for that the selective pass did not produce. Rather than decide why -
-    // a spelling the archive disagrees with, a member that turned out to be a directory, a
-    // container this does not walk - hand the archive to the extraction that predates this one
-    // and let the caller's own "member is missing" error be the verdict, as before.
-    extract(archive, dest)
 }
 
 /// [`extract_members`] for a ZIP that is not a local file: something that seeks is all it takes.
@@ -226,7 +231,11 @@ pub fn extract_zip_members(
     }
     std::fs::create_dir_all(dest)?;
     let mut selection = Selection::new(dest, wanted);
-    unzip_selected(reader, dest, &mut selection)?;
+    unzip(
+        open_zip(reader, Some(ArchiveKind::Zip))?,
+        dest,
+        Some(&mut selection),
+    )?;
     Ok(selection.satisfied())
 }
 
@@ -236,6 +245,8 @@ pub fn extract_zip_members(
 /// and `bin/tool` are the same member - a raw string comparison would miss one of them.
 struct Selection {
     pending: HashSet<PathBuf>,
+    /// The pending members the archive holds, as themselves or as a folder of entries.
+    seen: HashSet<PathBuf>,
 }
 
 impl Selection {
@@ -245,7 +256,23 @@ impl Selection {
                 .iter()
                 .map(|name| join_normalized(dest, &[name]))
                 .collect(),
+            seen: HashSet::new(),
         }
+    }
+
+    /// Records that the archive holds an entry called `name`.
+    fn see(&mut self, dest: &Path, name: &str) {
+        let path = join_normalized(dest, &[name]);
+        for ancestor in path.ancestors() {
+            if self.pending.contains(ancestor) {
+                self.seen.insert(ancestor.to_path_buf());
+            }
+        }
+    }
+
+    /// Whether the archive holds a wanted member this pass did not write out.
+    fn skipped_any(&self) -> bool {
+        self.pending.iter().any(|path| self.seen.contains(path))
     }
 
     /// Where `name` would land, if it is a member still being looked for.
@@ -265,53 +292,73 @@ impl Selection {
     }
 }
 
-/// Writes out the selected members of a ZIP, opening no entry it was not asked for.
-fn unzip_selected(reader: impl Read + Seek, dest: &Path, selection: &mut Selection) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| VendorError::Http(e.to_string()))?;
-    // Matched against the index alone, before anything is opened. Opening an entry reads its
-    // local file header, so doing that to *every* entry just to learn its name would cost a
-    // round trip per member of the archive when the ZIP is being read over the network - which
-    // is most of what [`crate::remote_zip`] exists to avoid.
-    let mut targets: Vec<(String, PathBuf)> = Vec::new();
-    for name in archive.file_names() {
-        let name = name.map_err(|e| VendorError::Http(e.to_string()))?;
-        if let Some(out) = selection.target(dest, &name) {
-            targets.push((name.into_owned(), out));
+/// Opens a ZIP. Content that matched no format is tried as one too, since a self-extracting ZIP
+/// opens with an executable, so a failure there says the content was not recognised at all.
+fn open_zip<R: Read + Seek>(reader: R, kind: Option<ArchiveKind>) -> Result<zip::ZipArchive<R>> {
+    zip::ZipArchive::new(reader).map_err(|error| match kind {
+        Some(_) => VendorError::Http(error.to_string()),
+        None => VendorError::Http("not a recognised archive".to_owned()),
+    })
+}
+
+/// Writes out a ZIP's members: all of them, or only the regular files `selection` still wants.
+///
+/// A selective pass opens no entry it was not asked for. Names are matched against the index
+/// alone: opening an entry reads its local file header, which costs a round trip per member when
+/// [`crate::remote_zip`] reads the ZIP over the network.
+fn unzip(
+    mut archive: zip::ZipArchive<impl Read + Seek>,
+    dest: &Path,
+    mut selection: Option<&mut Selection>,
+) -> Result<()> {
+    let mut chosen = Vec::new();
+    for (index, name) in archive.file_names().enumerate() {
+        // Some Windows tools write `\` between folders, which the ZIP format forbids.
+        let name = name
+            .map_err(|e| VendorError::Http(e.to_string()))?
+            .replace('\\', "/");
+        if let Some(out) = member_out(selection.as_deref_mut(), dest, &name) {
+            chosen.push((index, name, out));
         }
     }
 
-    for (name, out) in targets {
+    let mut written = 0;
+    for (index, name, out) in chosen {
         let mut entry = archive
-            .by_name(&name)
+            .by_index(index)
             .map_err(|e| VendorError::Http(e.to_string()))?;
-        // Regular files only, and only ones whose name stays inside `dest`. Everything else is
-        // the full extraction's business.
-        if entry.is_dir() || entry.is_symlink() || entry.enclosed_name().is_none() {
+        if entry.is_dir() {
+            if selection.is_none() {
+                std::fs::create_dir_all(&out)?;
+            }
             continue;
         }
-        if let Some(parent) = out.parent() {
-            std::fs::create_dir_all(parent)?;
+        if entry.is_symlink() {
+            if selection.is_none() {
+                let mut target = String::new();
+                entry.read_to_string(&mut target)?;
+                if link_stays_inside(&name, Some(Path::new(&target))) {
+                    write_link(dest, &out, Path::new(&target))?;
+                }
+            }
+            continue;
         }
-        let mut sink = File::create(&out)?;
-        std::io::copy(&mut entry, &mut sink)?;
-        sink.flush()?;
-        drop(sink);
-        // Carried across the way the `zip` crate's own `extract` carries it, or a binary pulled
-        // out of an archive would land without its executable bit.
-        #[cfg(unix)]
-        if let Some(mode) = entry.unix_mode() {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode))?;
+        let mode = entry.unix_mode();
+        write_member(dest, &out, &mut entry, mode, &mut written)?;
+        if let Some(wanted) = selection.as_deref_mut() {
+            wanted.claim(&out);
         }
-        selection.claim(&out);
     }
     Ok(())
 }
 
-/// Writes out the selected members of a tar stream, stopping at the last one.
+/// Writes out a tar's members: all of them, or only the regular files `selection` still wants.
 ///
-/// The early stop is what makes this worth doing for a `.tar.gz`: the entries after the last
-/// wanted one are never pulled through the decompressor.
+/// A full pass writes regular files, folders and hard links. A symlink comes out only when its
+/// target stays inside `dest`, and never on Windows, which refuses one without privileges.
+///
+/// A selective pass stops at the last wanted member, which is what makes it worth doing for a
+/// `.tar.gz`. The entries after the last wanted one are never pulled through the decompressor.
 ///
 /// It does mean the stream's own trailer - a gzip CRC, an xz check - goes unverified, which is
 /// the opposite of the choice [`members`] makes a few functions down. Deliberate, and the
@@ -320,53 +367,110 @@ fn unzip_selected(reader: impl Read + Seek, dest: &Path, selection: &mut Selecti
 /// pays nothing to read on. Here the bytes wanted are already out and checked - tar carries a
 /// checksum in every header - and reading to the end would give up the entire saving to
 /// validate blocks nothing is taken from.
-fn untar_selected(reader: impl Read, dest: &Path, selection: &mut Selection) -> Result<()> {
+fn untar(reader: impl Read, dest: &Path, mut selection: Option<&mut Selection>) -> Result<()> {
+    // A full pass writes under the canonical folder, as tar's own `unpack` does. On Windows its
+    // `\\?\` prefix lifts the 260-character path limit.
+    let canonical;
+    let dest = if selection.is_none() {
+        canonical = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+        canonical.as_path()
+    } else {
+        dest
+    };
     let mut tarball = tar::Archive::new(reader);
+    let mut written = 0;
     for entry in tarball.entries()? {
         let mut entry = entry?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
+        let kind = entry.header().entry_type();
         let name = entry.path()?.to_string_lossy().into_owned();
-        let Some(out) = selection.target(dest, &name) else {
+        let Some(out) = member_out(selection.as_deref_mut(), dest, package_path(&name)) else {
             continue;
         };
-        // `unpack_in` refuses to write outside `dest` and carries the entry's mode across; a
-        // refusal leaves the member unclaimed, so the full extraction gets its turn.
-        if entry.unpack_in(dest)? {
-            selection.claim(&out);
-        }
-        if selection.satisfied() {
-            break;
+        if kind.is_file() {
+            let mode = entry.header().mode().ok();
+            write_member(dest, &out, &mut entry, mode, &mut written)?;
+            if let Some(wanted) = selection.as_deref_mut() {
+                wanted.claim(&out);
+                if wanted.satisfied() {
+                    break;
+                }
+            }
+        } else if selection.is_some() {
+            // Only regular files come out selectively.
+        } else if kind.is_dir() {
+            std::fs::create_dir_all(out)?;
+        } else if kind.is_hard_link()
+            || (kind.is_symlink() && link_stays_inside(&name, entry.link_name()?.as_deref()))
+        {
+            // `unpack_in` checks that a hard link's source lies inside `dest`.
+            entry.unpack_in(dest)?;
         }
     }
     Ok(())
 }
 
-/// [`uncompress`], writing out only the selected members.
-fn uncompress_selected(
+/// Whether a symlink named `name` that points at `target` resolves inside the folder it is
+/// extracted to. Always false on Windows, which refuses a symlink without privileges.
+///
+/// Lexical, so a chain of links can still lead out. Installation resolves every member before
+/// moving it and refuses one that does.
+fn link_stays_inside(name: &str, target: Option<&Path>) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let Some(target) = target.and_then(Path::to_str) else {
+        return false;
+    };
+    if target.starts_with('/') {
+        return false;
+    }
+    let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut depth = 0usize;
+    for part in folder.split('/').chain(target.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return false,
+            },
+            _ => depth += 1,
+        }
+    }
+    true
+}
+
+/// A compressed stream is a tarball when it decompresses to a tar; otherwise it is a lone file,
+/// named after the archive.
+fn uncompress(
     archive: &Path,
     compression: Compression,
     file: File,
     dest: &Path,
-    selection: &mut Selection,
+    selection: Option<&mut Selection>,
 ) -> Result<()> {
     let mut decoder = compression.decoder(file)?;
     let head = read_head(&mut decoder)?;
 
     if is_tar(&head) {
-        return untar_selected(std::io::Cursor::new(head).chain(decoder), dest, selection);
+        return untar(std::io::Cursor::new(head).chain(decoder), dest, selection);
     }
 
-    // A lone compressed file: one member, under the archive's own name. If that is not what was
-    // asked for, nothing in here is - and not decompressing it is the whole point.
-    let Some(out) = selection.target(dest, &lone_file_name(archive, compression.suffix())) else {
-        return Ok(());
+    let name = lone_file_name(archive, compression.suffix());
+    let out = match selection {
+        None => dest.join(&name),
+        Some(wanted) => {
+            wanted.see(dest, &name);
+            // One member. If that is not what was asked for, nothing in here is, and not
+            // decompressing it is the whole point.
+            let Some(out) = wanted.target(dest, &name) else {
+                return Ok(());
+            };
+            wanted.claim(&out);
+            out
+        }
     };
-    let mut sink = File::create(&out)?;
-    sink.write_all(&head)?;
-    std::io::copy(&mut decoder, &mut sink)?;
-    selection.claim(&out);
+    let mut stream = std::io::Cursor::new(head).chain(decoder);
+    write_member(dest, &out, &mut stream, None, &mut 0)?;
     Ok(())
 }
 
@@ -450,39 +554,13 @@ fn lone_file_name(archive: &Path, suffix: &str) -> String {
     name.strip_suffix(suffix).unwrap_or(&name).to_owned()
 }
 
-fn unzip(file: File, dest: &Path) -> Result<()> {
-    let mut archive =
-        zip::ZipArchive::new(BufReader::new(file)).map_err(|e| VendorError::Http(e.to_string()))?;
-    archive
-        .extract(dest)
-        .map_err(|e| VendorError::Http(e.to_string()))
-}
-
-fn untar(file: File, dest: &Path) -> Result<()> {
-    tar::Archive::new(BufReader::new(file)).unpack(dest)?;
-    Ok(())
-}
-
-/// A compressed stream is a tarball when it decompresses to a tar; otherwise it is a lone file.
-fn uncompress(archive: &Path, compression: Compression, file: File, dest: &Path) -> Result<()> {
-    let mut decoder = compression.decoder(file)?;
-    let head = read_head(&mut decoder)?;
-
-    if is_tar(&head) {
-        tar::Archive::new(std::io::Cursor::new(head).chain(decoder)).unpack(dest)?;
-        return Ok(());
-    }
-
-    let mut out = File::create(dest.join(lone_file_name(archive, compression.suffix())))?;
-    out.write_all(&head)?;
-    std::io::copy(&mut decoder, &mut out)?;
-    Ok(())
-}
-
 /// The *file* paths an archive contains, without writing any of them out.
 ///
 /// Listing rather than extracting: checking that an archive holds a named file never costs the
 /// disk space of everything else in it, whatever the payload decompresses to.
+///
+/// Only regular files are listed, in every format: a link is what a selective extraction leaves
+/// out, so listing one would call a member present that extraction then refuses.
 ///
 /// Directory entries are left out. A member is something installation *moves into place*, and
 /// [`crate::ops`] copies it when a rename cannot cross filesystems - which fails on a directory.
@@ -495,13 +573,8 @@ fn uncompress(archive: &Path, compression: Compression, file: File, dest: &Path)
 pub fn members(archive: &Path) -> Result<Vec<String>> {
     let (file, kind) = open_sniffed(archive)?;
     match kind {
-        Some(ArchiveKind::Zip) | None => zip_names(BufReader::new(file)),
-        Some(ArchiveKind::Crx) => {
-            let bytes = std::fs::read(archive)?;
-            let start = crx_payload_offset(&bytes)
-                .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-            zip_names(std::io::Cursor::new(&bytes[start..]))
-        }
+        Some(ArchiveKind::Zip) | None => zip_names(&open_zip(BufReader::new(file), kind)?),
+        Some(ArchiveKind::Crx) => zip_names(&open_zip(crx_zip(archive)?, kind)?),
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
@@ -561,14 +634,21 @@ impl Compression {
         let file = BufReader::new(source);
         let (inner, format): (Box<dyn Read>, _) = match self {
             Self::Gzip => (Box::new(flate2::read::MultiGzDecoder::new(file)), "gzip"),
-            Self::Xz => (Box::new(lzma_rust2::XzReader::new(file, true)), "xz"),
+            Self::Xz => (
+                Box::new(lzma_rust2::XzReader::new_mem_limit(
+                    file,
+                    true,
+                    XZ_MEMORY_LIMIT_KIB,
+                )),
+                "xz",
+            ),
             Self::Bzip2 => (Box::new(bzip2::read::MultiBzDecoder::new(file)), "bzip2"),
-            Self::Zstd => {
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
-                // Accepts the largest window, which `zstd --long=31` writes.
-                decoder.window_log_max(31)?;
-                (Box::new(decoder), "zstd")
-            }
+            // zstd's default window limit, 128 MiB. A frame header may declare up to 2 GiB,
+            // which the decoder would allocate before reading any data.
+            Self::Zstd => (
+                Box::new(zstd::stream::read::Decoder::with_buffer(file)?),
+                "zstd",
+            ),
             Self::Brotli => (
                 Box::new(brotli_decompressor::Decompressor::new(file, 64 * 1024)),
                 "brotli",
@@ -598,14 +678,16 @@ impl Read for Decoder {
     }
 }
 
-fn zip_names(reader: impl Read + Seek) -> Result<Vec<String>> {
-    let archive = zip::ZipArchive::new(reader).map_err(|e| VendorError::Http(e.to_string()))?;
+fn zip_names(archive: &zip::ZipArchive<impl Read + Seek>) -> Result<Vec<String>> {
     let mut names = Vec::new();
-    for name in archive.file_names() {
-        let name = name.map_err(|e| VendorError::Http(e.to_string()))?;
-        // What `ZipFile::is_dir` itself tests, without paying to parse every local header: a ZIP
-        // marks a directory by the trailing separator on its name.
-        if !name.ends_with(['/', '\\']) {
+    for index in 0..archive.len() {
+        // Read from the central directory, without parsing any local header.
+        let entry = archive
+            .by_index_data(index)
+            .map_err(|e| VendorError::Http(e.to_string()))?;
+        let name = entry.name().map_err(|e| VendorError::Http(e.to_string()))?;
+        // A folder written with `\` ends in one.
+        if entry.is_file() && !name.ends_with('\\') {
             // Some Windows tools write `\` between folders, which the ZIP format forbids.
             names.push(name.replace('\\', "/"));
         }
@@ -622,10 +704,9 @@ fn names_in(archive: &mut tar::Archive<impl Read>) -> Result<Vec<String>> {
     for entry in archive.entries()? {
         let entry = entry?;
         // Tar says so in the header's type flag rather than in the name.
-        if entry.header().entry_type().is_dir() {
-            continue;
+        if entry.header().entry_type().is_file() {
+            names.push(entry.path()?.to_string_lossy().into_owned());
         }
-        names.push(entry.path()?.to_string_lossy().into_owned());
     }
     Ok(names)
 }
@@ -649,6 +730,11 @@ fn un7z(file: File, dest: &Path, mut selection: Option<&mut Selection>) -> Resul
         .zip(&archive.stream_map.file_block_index)
         .filter_map(|(entry, block)| Some((seven_zip_name(entry), (*block)?)))
         .collect();
+    if let Some(wanted) = selection.as_deref_mut() {
+        for entry in &archive.files {
+            wanted.see(dest, &seven_zip_name(entry));
+        }
+    }
     let wanted_blocks: HashSet<usize> = selection.as_deref().map_or_else(HashSet::new, |wanted| {
         block_of
             .iter()
@@ -657,6 +743,7 @@ fn un7z(file: File, dest: &Path, mut selection: Option<&mut Selection>) -> Resul
             .collect()
     });
 
+    let mut written = 0;
     reader
         .for_each_entries_with_decision(|entry, data| {
             let name = seven_zip_name(entry);
@@ -688,18 +775,7 @@ fn un7z(file: File, dest: &Path, mut selection: Option<&mut Selection>) -> Resul
             if entry.is_anti_item || unix_mode(entry).is_some_and(|mode| mode & S_IFMT == S_IFLNK) {
                 return Ok(EntryDecision::Continue);
             }
-            if let Some(parent) = out.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut sink = File::create(&out)?;
-            std::io::copy(data, &mut sink)?;
-            sink.flush()?;
-            drop(sink);
-            #[cfg(unix)]
-            if let Some(mode) = unix_mode(entry) {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&out, std::fs::Permissions::from_mode(mode & 0o7777))?;
-            }
+            write_member(dest, &out, data, unix_mode(entry), &mut written)?;
             if let Some(wanted) = selection.as_deref_mut() {
                 wanted.claim(&out);
             }
@@ -745,19 +821,144 @@ const fn unix_mode(entry: &sevenz_rust2::ArchiveEntry) -> Option<u32> {
     }
 }
 
+/// Where an entry called `name` is written, if anywhere: inside `dest` for a full pass, or where
+/// a member `selection` still wants lands.
+fn member_out(selection: Option<&mut Selection>, dest: &Path, name: &str) -> Option<PathBuf> {
+    let relative = selection.map_or(Some(()), |wanted| {
+        wanted.see(dest, name);
+        wanted.target(dest, name).map(|_| ())
+    });
+    relative
+        .and_then(|()| enclosed(name))
+        .map(|relative| dest.join(relative))
+}
+
+/// The most an archive may unpack to, all its members together.
+const OUTPUT_LIMIT: u64 = 8 << 30;
+
+/// Writes one regular file to `out` and returns its length, counting it into `written` too.
+///
+/// The folder it lands in is created first and must resolve inside `dest`, so nothing is written
+/// through a link that leads out. On Unix the file gets `mode`'s permission bits, never setuid,
+/// setgid or sticky. Without a mode, a native binary or a script is made executable.
+fn write_member(
+    dest: &Path,
+    out: &Path,
+    reader: &mut (impl Read + ?Sized),
+    mode: Option<u32>,
+    written: &mut u64,
+) -> std::io::Result<u64> {
+    if let Some(parent) = out.parent() {
+        std::fs::create_dir_all(parent)?;
+        if !parent.canonicalize()?.starts_with(dest.canonicalize()?) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} resolves outside the extraction", out.display()),
+            ));
+        }
+    }
+    let mut sink = File::create(out)?;
+    let before = *written;
+    copy_capped(reader, &mut sink, written, OUTPUT_LIMIT)?;
+    sink.flush()?;
+    drop(sink);
+    set_mode(out, mode)?;
+    Ok(*written - before)
+}
+
+/// Copies `reader` into `sink`, failing once `written` passes `limit`.
+fn copy_capped(
+    reader: &mut (impl Read + ?Sized),
+    sink: &mut impl Write,
+    written: &mut u64,
+    limit: u64,
+) -> std::io::Result<()> {
+    let room = limit.saturating_sub(*written);
+    let copied = std::io::copy(&mut (&mut *reader).take(room.saturating_add(1)), sink)?;
+    count_output(written, copied, limit)
+}
+
+/// Adds `more` bytes to `written`, failing once the total passes `limit`.
+fn count_output(written: &mut u64, more: u64, limit: u64) -> std::io::Result<()> {
+    *written = written.saturating_add(more);
+    if *written > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("it unpacks to more than {} GiB", limit >> 30),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_mode(out: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = if let Some(mode) = mode {
+        mode & 0o777
+    } else {
+        let mut head = [0u8; 4];
+        let read = read_up_to(&mut File::open(out)?, &mut head)?;
+        if !crate::fsx::looks_executable(&head[..read]) {
+            return Ok(());
+        }
+        std::fs::metadata(out)?.permissions().mode() & 0o777 | 0o111
+    };
+    std::fs::set_permissions(out, std::fs::Permissions::from_mode(mode))
+}
+
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the unix signature, which can fail"
+)]
+const fn set_mode(_: &Path, _: Option<u32>) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Makes a symlink at `out` pointing at `target`, in a folder inside `dest`.
+#[cfg(unix)]
+fn write_link(dest: &Path, out: &Path, target: &Path) -> std::io::Result<()> {
+    write_member(dest, out, &mut std::io::empty(), None, &mut 0)?;
+    std::fs::remove_file(out)?;
+    std::os::unix::fs::symlink(target, out)
+}
+
+/// [`link_stays_inside`] refuses every link on Windows, so none is made.
+#[cfg(not(unix))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "matches the unix signature, which can fail"
+)]
+const fn write_link(_: &Path, _: &Path, _: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// `name` as a relative path that stays inside the folder it is joined to, or `None`.
+///
+/// `/` is the only separator. A `\` is refused on every platform, since Windows reads it as a
+/// separator, and every part must be one plain path component there too.
+///
+/// On Windows a device name like `CON` or `aux.txt` is refused, and so is a part ending in a dot
+/// or a space, which Windows strips, so that `a.` and `a` would collide.
 fn enclosed(name: &str) -> Option<PathBuf> {
-    if name.starts_with('/') {
+    if name.starts_with('/') || name.contains('\\') {
         return None;
     }
     let mut path = PathBuf::new();
     for part in name.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => return None,
-            _ if part.contains(':') => return None,
-            _ => path.push(part),
+        if matches!(part, "" | ".") {
+            continue;
         }
+        let mut components = Path::new(part).components();
+        let plain =
+            matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+        let windows_refuses = cfg!(windows)
+            && (crate::fsx::is_reserved_on_windows(part) || part.ends_with(['.', ' ']));
+        if !plain || part.contains(':') || windows_refuses {
+            return None;
+        }
+        path.push(part);
     }
     path.components().next().is_some().then_some(path)
 }
@@ -773,7 +974,7 @@ mod rar {
 
     use unrar::error::{Code, UnrarError};
 
-    use super::{Selection, enclosed};
+    use super::{Selection, member_out};
     use crate::error::{Result, VendorError};
 
     /// Extracts the regular files and folders of a RAR into `dest`, or only the members
@@ -789,21 +990,14 @@ mod rar {
         let mut cursor = unrar::Archive::new(archive)
             .open_for_processing()
             .map_err(error)?;
+        let mut written = 0;
         while let Some(entry) = cursor.read_header().map_err(error)? {
             let header = entry.entry();
             if header.is_split() {
                 return Err(split());
             }
             let name = entry_name(&header.filename);
-            let out = selection.as_deref().map_or_else(
-                || enclosed(&name).map(|relative| dest.join(relative)),
-                |wanted| {
-                    wanted
-                        .target(dest, &name)
-                        .filter(|_| enclosed(&name).is_some())
-                },
-            );
-            let Some(out) = out else {
+            let Some(out) = member_out(selection.as_deref_mut(), dest, &name) else {
                 cursor = entry.skip().map_err(error)?;
                 continue;
             };
@@ -811,6 +1005,10 @@ mod rar {
                 if selection.is_none() {
                     std::fs::create_dir_all(&out)?;
                 }
+                cursor = entry.skip().map_err(error)?;
+                continue;
+            }
+            if is_symlink(header.file_attr) {
                 cursor = entry.skip().map_err(error)?;
                 continue;
             }
@@ -837,12 +1035,20 @@ mod rar {
                 }
                 Err(other) => return Err(error(other)),
             };
-            // A symlink entry becomes a link, or nothing where links need privileges. Neither
-            // is a file, and the attributes cannot tell in advance on every platform.
+            // Where the attributes do not mark a symlink, the entry still becomes a link, or
+            // nothing where links need privileges. Neither is a file. A link to a folder is
+            // removed as a folder on Windows.
             match std::fs::symlink_metadata(&out) {
-                Ok(written) if written.is_file() => {}
+                Ok(file) if file.is_file() => {
+                    super::count_output(&mut written, file.len(), super::OUTPUT_LIMIT)?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        super::set_mode(&out, Some(file.permissions().mode()))?;
+                    }
+                }
                 Ok(_) => {
-                    std::fs::remove_file(&out)?;
+                    std::fs::remove_file(&out).or_else(|_| std::fs::remove_dir(&out))?;
                     continue;
                 }
                 Err(_) => continue,
@@ -924,39 +1130,105 @@ mod rar {
     }
 }
 
-/// Unwraps a CRX container and extracts the ZIP inside it.
-fn unzip_crx(archive: &Path, dest: &Path) -> Result<()> {
-    let bytes = std::fs::read(archive)?;
-    let zip_start = crx_payload_offset(&bytes)
+/// The ZIP inside a CRX container, read in place.
+fn crx_zip(archive: &Path) -> Result<Offset<BufReader<File>>> {
+    let mut file = File::open(archive)?;
+    let head = read_head(&mut file)?;
+    let length = file.metadata()?.len();
+    let start = crx_payload_offset(&head)
+        .filter(|start| *start <= length)
         .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
-    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&bytes[zip_start..]))
-        .map_err(|e| VendorError::Http(e.to_string()))?;
-    zip.extract(dest)
-        .map_err(|e| VendorError::Http(e.to_string()))
+    Ok(Offset::new(BufReader::new(file), start)?)
 }
 
 /// Byte offset of the ZIP payload inside a CRX file, for both CRX2 and CRX3 layouts.
+///
+/// `header` needs the first 16 bytes. The offset may still lie past the end of the file.
 #[must_use]
-pub fn crx_payload_offset(bytes: &[u8]) -> Option<usize> {
-    let le = |at: usize| -> Option<usize> {
-        let slice: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
-        usize::try_from(u32::from_le_bytes(slice)).ok()
+pub fn crx_payload_offset(header: &[u8]) -> Option<u64> {
+    let le = |at: usize| -> Option<u64> {
+        let slice: [u8; 4] = header.get(at..at + 4)?.try_into().ok()?;
+        Some(u64::from(u32::from_le_bytes(slice)))
     };
-    if !bytes.starts_with(b"Cr24") {
+    if !header.starts_with(b"Cr24") {
         return None;
     }
     match le(4)? {
-        2 => Some(16 + le(8)? + le(12)?),
-        3 => Some(12 + le(8)?),
+        2 => 16_u64.checked_add(le(8)?)?.checked_add(le(12)?),
+        3 => 12_u64.checked_add(le(8)?),
         _ => None,
     }
-    .filter(|offset| *offset <= bytes.len())
+}
+
+/// A reader over `inner` that starts `start` bytes in, so a ZIP inside a container reads as a
+/// ZIP of its own.
+struct Offset<R> {
+    inner: R,
+    start: u64,
+}
+
+impl<R: Seek> Offset<R> {
+    fn new(mut inner: R, start: u64) -> std::io::Result<Self> {
+        inner.seek(SeekFrom::Start(start))?;
+        Ok(Self { inner, start })
+    }
+}
+
+impl<R: Read> Read for Offset<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Offset<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        let invalid = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a seek before the start of the ZIP",
+            )
+        };
+        let position = match position {
+            SeekFrom::Start(at) => SeekFrom::Start(self.start.checked_add(at).ok_or_else(invalid)?),
+            relative => relative,
+        };
+        self.inner
+            .seek(position)?
+            .checked_sub(self.start)
+            .ok_or_else(invalid)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{ArchiveKind, Compression, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
     use std::io::Write;
+
+    #[test]
+    fn enclosed_refuses_backslashes_and_anything_but_plain_parts() {
+        use super::enclosed;
+        for name in [
+            r"a\..\x",
+            r"\x",
+            r"\\h\s\x",
+            "../x",
+            "a/../../x",
+            "/x",
+            "C:x",
+            "c:/x",
+            "",
+            "./",
+        ] {
+            assert_eq!(enclosed(name), None, "{name}");
+        }
+        assert_eq!(
+            enclosed("./bin//tool"),
+            Some(std::path::Path::new("bin").join("tool"))
+        );
+        for name in ["CON", "bin/aux.txt", "com1", "tool.", "tool "] {
+            assert_eq!(enclosed(name).is_none(), cfg!(windows), "{name}");
+        }
+    }
 
     #[test]
     fn sniffing_recognises_the_supported_containers() {
@@ -1028,6 +1300,47 @@ mod tests {
         let out = dir.path().join("out");
         extract(&archive_path, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("fzf")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_full_tar_extraction_keeps_only_links_that_stay_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar");
+        {
+            let mut builder = tar::Builder::new(std::fs::File::create(&path).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "pkg/bin/tool", &b"hi"[..])
+                .unwrap();
+            for (name, target) in [
+                ("pkg/tool", "bin/tool"),
+                ("pkg/passwd", "/etc/passwd"),
+                ("pkg/climb", "../../secret"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_cksum();
+                builder.append_link(&mut header, name, target).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+
+        // Windows refuses a symlink without privileges, which used to fail the whole extraction.
+        let out = dir.path().join("out");
+        extract(&path, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("pkg/bin/tool")).unwrap(), b"hi");
+        assert!(std::fs::symlink_metadata(out.join("pkg/passwd")).is_err());
+        assert!(std::fs::symlink_metadata(out.join("pkg/climb")).is_err());
+        let inside = std::fs::symlink_metadata(out.join("pkg/tool"));
+        if cfg!(windows) {
+            assert!(inside.is_err());
+        } else {
+            assert!(inside.unwrap().file_type().is_symlink());
+        }
     }
 
     #[test]
@@ -1268,6 +1581,17 @@ mod tests {
     }
 
     #[test]
+    fn a_member_the_archive_does_not_hold_extracts_nothing_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let tgz = dir.path().join("a.tar.gz");
+        tar_gz_with_padding(&tgz, "tool", "bulk.bin", 64);
+
+        let out = dir.path().join("out");
+        super::extract_members(&tgz, &out, &["toool".to_owned()]).unwrap();
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+
+    #[test]
     fn a_lone_compressed_file_is_selected_by_the_name_it_extracts_to() {
         let dir = tempfile::tempdir().unwrap();
         let archive_path = dir.path().join("notes.txt.gz");
@@ -1383,6 +1707,75 @@ mod tests {
     }
 
     #[test]
+    fn output_past_the_limit_is_refused_across_members() {
+        let mut written = 0;
+        let mut sink = Vec::new();
+        super::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap();
+        let error = super::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap_err();
+        assert!(
+            error.to_string().contains("unpacks to more than"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lone_compressed_binary_comes_out_executable_and_a_text_file_does_not() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        for (name, content, executable) in [
+            ("tool.gz", &b"\x7fELF\x02rest"[..], true),
+            ("notes.txt.gz", &b"plain"[..], false),
+        ] {
+            let path = dir.path().join(name);
+            let mut encoder =
+                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            encoder.write_all(content).unwrap();
+            std::fs::write(&path, encoder.finish().unwrap()).unwrap();
+
+            let out = dir.path().join(format!("out-{name}"));
+            extract(&path, &out).unwrap();
+            let lone = out.join(name.trim_end_matches(".gz"));
+            let mode = std::fs::metadata(lone).unwrap().permissions().mode();
+            assert_eq!(mode & 0o111 != 0, executable, "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_zip_member_never_keeps_setuid() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let zipped = dir.path().join("a.zip");
+        {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&zipped).unwrap());
+            writer
+                .start_file::<_, ()>(
+                    "tool",
+                    zip::write::SimpleFileOptions::default().unix_permissions(0o4755),
+                )
+                .unwrap();
+            writer.write_all(b"hi").unwrap();
+            writer.finish().unwrap();
+        }
+        for selective in [false, true] {
+            let out = dir.path().join(format!("out-{selective}"));
+            if selective {
+                super::extract_members(&zipped, &out, &["tool".to_owned()]).unwrap();
+            } else {
+                extract(&zipped, &out).unwrap();
+            }
+            let mode = std::fs::metadata(out.join("tool"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, 0o755, "selective: {selective}");
+        }
+    }
+
+    #[test]
     fn members_are_listed_without_extracting_anything() {
         use std::io::Write;
 
@@ -1450,6 +1843,21 @@ mod tests {
             .unwrap();
         writer.write_all(b"hi").unwrap();
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn a_crx_whose_payload_starts_past_its_end_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut crx = b"Cr24".to_vec();
+        crx.extend_from_slice(&2u32.to_le_bytes());
+        crx.extend_from_slice(&u32::MAX.to_le_bytes());
+        crx.extend_from_slice(&u32::MAX.to_le_bytes());
+        let path = dir.path().join("ext.crx");
+        std::fs::write(&path, &crx).unwrap();
+        assert_eq!(crx_payload_offset(&crx), Some(16 + 2 * u64::from(u32::MAX)));
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert_eq!(error, "unsupported CRX header");
     }
 
     #[test]
@@ -1663,6 +2071,47 @@ mod tests {
     }
 
     #[test]
+    fn links_are_left_out_of_the_listing_in_zip_and_tar() {
+        let dir = tempfile::tempdir().unwrap();
+        let zipped = dir.path().join("links.zip");
+        {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(&zipped).unwrap());
+            writer
+                .start_file::<_, ()>("tool", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(b"hi").unwrap();
+            writer
+                .add_symlink::<_, _, ()>("link", "tool", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.finish().unwrap();
+        }
+        assert_eq!(super::members(&zipped).unwrap(), ["tool"]);
+
+        let tarred = dir.path().join("links.tar");
+        {
+            let mut builder = tar::Builder::new(std::fs::File::create(&tarred).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "tool", &b"hi"[..])
+                .unwrap();
+            for kind in [tar::EntryType::Symlink, tar::EntryType::Link] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(kind);
+                header.set_size(0);
+                header.set_cksum();
+                builder
+                    .append_link(&mut header, format!("{kind:?}"), "tool")
+                    .unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        assert_eq!(super::members(&tarred).unwrap(), ["tool"]);
+    }
+
+    #[test]
     fn lone_compressed_files_are_listed_under_the_name_they_extract_to() {
         // The registry lets a `member` name a `.gz` or `.xz` that is not a tar, in which case
         // extraction writes exactly one file - so listing has to report that one name, not fail.
@@ -1716,7 +2165,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.bin");
         std::fs::write(&path, b"definitely not an archive").unwrap();
-        assert!(extract(&path, &dir.path().join("out")).is_err());
+        let error = extract(&path, &dir.path().join("out")).unwrap_err();
+        assert_eq!(error.to_string(), "not a recognised archive");
+        let error = super::members(&path).unwrap_err();
+        assert_eq!(error.to_string(), "not a recognised archive");
     }
 
     mod seven_zip {
@@ -1983,17 +2435,42 @@ mod tests {
     }
 
     #[test]
-    fn a_long_window_zstd_frame_extracts() {
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-        encoder.long_distance_matching(true).unwrap();
-        encoder.window_log(31).unwrap();
-        encoder.write_all(b"long range").unwrap();
-        let compressed = encoder.finish().unwrap();
-
+    fn a_zstd_frame_asking_for_a_2_gib_window_is_refused() {
+        // A frame header declaring a 2 GiB window and no content size, then one raw block.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xa8, 0x09, 0x00, 0x00, b'x'];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt.zst");
+        std::fs::write(&path, frame).unwrap();
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot decompress the zstd data: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_xz_stream_asking_for_a_huge_dictionary_is_refused() {
+        let mut compressed = Vec::new();
+        xz_compress(b"tiny", &mut compressed);
+        // The block header follows the 12-byte stream header: its size, flags, the LZMA2 filter
+        // id and property size, then the dictionary byte. 36 declares 1 GiB.
+        let header = 12;
+        let header_len = (usize::from(compressed[header]) + 1) * 4;
+        compressed[header + 4] = 36;
+        let mut crc = flate2::Crc::new();
+        crc.update(&compressed[header..header + header_len - 4]);
+        compressed[header + header_len - 4..header + header_len]
+            .copy_from_slice(&crc.sum().to_le_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt.xz");
         std::fs::write(&path, compressed).unwrap();
-        assert_eq!(super::members(&path).unwrap(), ["notes.txt"]);
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot decompress the xz data: "),
+            "{error}"
+        );
     }
 
     #[test]

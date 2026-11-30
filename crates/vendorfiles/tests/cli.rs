@@ -7,17 +7,35 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Runs the built binary in `dir` and returns its output.
-fn vendor(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
+/// The built binary in `dir`, in an environment that can't redirect config discovery, grant
+/// credentials, or turn colours off.
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vendor"));
+    command
         .args(args)
         .current_dir(dir)
-        // Keep the environment from redirecting config discovery or granting credentials.
         .env_remove("VENDOR_CONFIG")
         .env_remove("DEFAULT_VENDOR_CONFIG")
         .env_remove("INIT_CWD")
         .env_remove("PWD")
+        .env_remove("NO_COLOR")
         .env("GITHUB_TOKEN", "")
+        .env("VENDOR_NO_KEYRING", "1")
+        .env("VENDOR_STATE_DIR", state_dir());
+    command
+}
+
+/// The local state folder every run in this process shares, away from the real one.
+fn state_dir() -> &'static Path {
+    static STATE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    STATE
+        .get_or_init(|| tempfile::tempdir().expect("temp dir"))
+        .path()
+}
+
+/// Runs the built binary in `dir` and returns its output.
+fn vendor(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args)
         .output()
         .expect("running the vendor binary")
 }
@@ -75,7 +93,7 @@ fn fixture(name: &str) -> String {
 }
 
 /// Width of the root help's first column, wide enough for `update`'s alias list.
-const ROOT_HELP_COLUMN: usize = 49;
+const ROOT_HELP_COLUMN: usize = 55;
 
 /// Re-aligns every two-column help line so its description starts at `column`.
 ///
@@ -111,7 +129,7 @@ fn repad_columns(text: &str, column: usize) -> String {
 /// operand into `source@version`; and `list`, `config` and `logout` are commands the reference
 /// never had, so the root help gains lines with nothing to compare against. Usage lines also
 /// list every alias, which widens the root help's first column. `sync`, `update` and `install`
-/// take `--allow-installers`, which the reference never had either.
+/// take `--trust`, which the reference never had either.
 fn expected_help(name: &str) -> String {
     let reference = fixture(name);
     match name {
@@ -124,12 +142,12 @@ fn expected_help(name: &str) -> String {
                     "{:<23}Force sync
 {:<23}{DRY_RUN} syncing does, change nothing
 {:<23}With --dry-run, skip the network
-{:<23}{ALLOW_INSTALLERS}
+{:<23}{TRUST}
 {:<23}display help for command",
                     "  -f, --force",
                     "  --dry-run",
                     "  --offline",
-                    "  --allow-installers",
+                    "  --trust",
                     "  -h, --help"
                 ),
             )
@@ -147,14 +165,14 @@ fn expected_help(name: &str) -> String {
 {:<23}Print the version changes as JSON
 {:<23}{DRY_RUN} updating does, change nothing
 {:<23}With --dry-run, skip the network
-{:<23}{ALLOW_INSTALLERS}
+{:<23}{TRUST}
 {:<23}display help for command",
                     "  --pr",
                     "  --no-install",
                     "  --json",
                     "  --dry-run",
                     "  --offline",
-                    "  --allow-installers",
+                    "  --trust",
                     "  -h, --help"
                 ),
             )
@@ -164,7 +182,13 @@ fn expected_help(name: &str) -> String {
                 "    vendor update React Express
     vendor update --dry-run
     vendor update --no-install
+    vendor update --json
+    vendor update --pr
 ",
+            )
+            .replace(
+                "release)\n\nOptions:\n",
+                "release)\n\nArguments:\n  names                Dependencies to update (default: all)\n\nOptions:\n",
             )
             .replace(
                 "Usage: vendor update|upgrade ",
@@ -205,8 +229,8 @@ fn expected_help(name: &str) -> String {
     }
 }
 
-/// What `--allow-installers` says in every help screen that lists it.
-const ALLOW_INSTALLERS: &str = "Run installers from a config that is not your own";
+/// What `--trust` says in every help screen that lists it.
+const TRUST: &str = "Trust this config for this run: run installers, write outside its folder";
 const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
@@ -256,7 +280,7 @@ fn expected_root_help(reference: &str) -> String {
                 "{}\n  -v, --version",
                 format_args!(
                     "{:<46}{}",
-                    "  -p, --plain", "Print plain lines instead of a live display"
+                    "  -p, --plain", "Print plain lines, with no live display or prompts"
                 )
             ),
         )
@@ -275,8 +299,9 @@ fn expected_root_help(reference: &str) -> String {
         .replace("  install|add ", "  install|add|i|a ")
         .replace(
             "  uninstall|remove [names...]",
-            "  uninstall|remove|delete|del|rm <names...>",
+            "  uninstall|remove|delete|del|rm [options] <names...>",
         )
+        .replace("  outdated|o ", "  outdated|o [options] ")
         .replace(
             "Login to GitHub\n",
             "Login to GitHub, or check it with auth status\n",
@@ -313,11 +338,11 @@ or name of repo to search for, and may pin a version as source@version.",
         .replace(
             "  -h, --help              display help for command",
             &format!(
-                "{:<24}{}
-{:<24}{}
-{:<24}{}
-{:<24}{}
-{:<24}{}
+                "{:<26}{}
+{:<26}{}
+{:<26}{}
+{:<26}{}
+{:<26}{}
   -h, --help              display help for command",
                 "  --refresh",
                 "Re-check the program registry",
@@ -327,8 +352,8 @@ or name of repo to search for, and may pin a version as source@version.",
                 "With --dry-run, skip the network",
                 "  --list",
                 "List programs installable by name",
-                "  --allow-installers",
-                ALLOW_INSTALLERS
+                "  --trust",
+                TRUST
             ),
         )
         .replace(
@@ -451,7 +476,7 @@ fn the_script_covers_the_help_and_version_surface() {
         "vendor,help)",
         r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
-        r#"opts="-f -h -c -p --force --dry-run --offline --allow-installers --help --config --plain"#,
+        r#"opts="-f -h -c -p --force --dry-run --offline --trust --help --config --plain"#,
     ] {
         assert!(
             script.contains(expected),
@@ -586,6 +611,19 @@ fn no_command_prints_usage_to_stderr_and_fails() {
 // ---------------------------------------------------------------------------------------
 // Config discovery and validation
 // ---------------------------------------------------------------------------------------
+
+#[test]
+fn no_color_turns_the_colours_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = command(dir.path(), &["sync"])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("running the vendor binary");
+    assert_eq!(
+        stderr(&out),
+        "ERROR: No configuration file found in the current directory. Run vendor init to create one.\n"
+    );
+}
 
 #[test]
 fn a_missing_config_is_reported_in_colour_on_stderr() {
@@ -820,7 +858,9 @@ fn sync_dry_run_lists_what_it_would_fetch_and_writes_nothing() {
     let out = vendor(dir.path(), &["sync", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
-    assert!(printed.contains("\u{1b}]8;;\u{1b}\\ v2\n"), "{printed}");
+    // Piped, so the name is not a link.
+    assert!(printed.contains("tool v2\n"), "{printed}");
+    assert!(!printed.contains("\u{1b}]8;;"), "{printed}");
     assert!(printed.contains("LICENSE"), "{printed}");
     assert!(printed.contains("tool-2.zip  → tool"), "{printed}");
     assert!(printed.contains("2 files"), "{printed}");
@@ -871,6 +911,22 @@ fn dry_run_flags_refuse_what_they_cannot_do() {
             vec!["update", "--pr", "--dry-run"],
             "can't be combined with --dry-run",
         ),
+        (
+            vec!["update", "tool", "--pr"],
+            "--pr summarises a whole-project update, so it can't be combined with names",
+        ),
+        (
+            vec!["add", "--list", "--dry-run"],
+            "--list only searches the registry",
+        ),
+        (
+            vec!["add", "--list", "-n", "x"],
+            "--list only searches the registry",
+        ),
+        (
+            vec!["add", "rg", "--dry-run", "--offline", "--refresh"],
+            "--refresh re-checks the registry over the network, so it can't be combined with --offline",
+        ),
     ] {
         let out = vendor(dir.path(), &args);
         assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
@@ -885,6 +941,18 @@ fn login_does_not_need_a_config_file() {
     let out = vendor(dir.path(), &["login", "--help"]);
     assert_eq!(stdout(&out), fixture("login"));
     assert_eq!(code(&out), 0);
+}
+
+#[test]
+fn login_without_a_token_or_a_terminal_fails_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = vendor(dir.path(), &["login"]);
+    assert_eq!(code(&out), 1);
+    assert!(
+        stderr(&out).contains("Pass a token: vendor login <token>, or set GITHUB_TOKEN"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]
@@ -917,11 +985,8 @@ fn the_config_option_accepts_a_folder_or_a_file() {
 fn the_vendor_config_env_var_is_honoured() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let elsewhere = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .arg("sync")
-        .current_dir(elsewhere.path())
+    let out = command(elsewhere.path(), &["sync"])
         .env("VENDOR_CONFIG", dir.path())
-        .env_remove("DEFAULT_VENDOR_CONFIG")
         .output()
         .expect("running the vendor binary");
     assert_eq!(stderr(&out), "");
@@ -930,13 +995,7 @@ fn the_vendor_config_env_var_is_honoured() {
 
 /// Runs the binary in `dir` with `DEFAULT_VENDOR_CONFIG` pointing at `fallback`.
 fn vendor_with_default_config(dir: &Path, fallback: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("DEFAULT_VENDOR_CONFIG", fallback)
         .output()
         .expect("running the vendor binary")
@@ -1443,14 +1502,7 @@ fn edit_with_no_editor_named_uses_the_environment() {
 
 /// Runs the binary with `EDITOR` set, which [`vendor`] deliberately does not do.
 fn vendor_with_editor(dir: &Path, editor: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("DEFAULT_VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("EDITOR", editor)
         .output()
         .expect("running the vendor binary")
@@ -1933,14 +1985,7 @@ programs:
 /// Runs the binary with a registry of our own and no network reachable through it.
 fn vendor_with_registry(dir: &Path, args: &[&str]) -> Output {
     let registry = registry(dir);
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("DEFAULT_VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("VENDOR_REGISTRY", &registry)
         .output()
         .expect("running the vendor binary")
@@ -2285,7 +2330,29 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
         &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert_ne!(code(&out), 0);
+    assert!(
+        stderr(&out).contains("--offline can't search GitHub for it. Name it as owner/repo"),
+        "{}",
+        stderr(&out)
+    );
     assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn an_offline_dry_run_reads_only_the_cached_registry() {
+    // A URL override would need the network, so offline refuses it rather than fetching.
+    let dir = project(r#"{"vendorDependencies":{}}"#);
+    let out = command(dir.path(), &["add", "zzz", "--dry-run", "--offline"])
+        .env("VENDOR_REGISTRY", "http://127.0.0.1:9/registry.yml")
+        .output()
+        .expect("running the vendor binary");
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains("VENDOR_REGISTRY is a URL, and --offline asks the network nothing"),
+        "{err}"
+    );
+    assert!(err.contains("--offline can't search GitHub"), "{err}");
 }
 
 #[test]
@@ -2297,7 +2364,7 @@ fn a_near_miss_suggests_the_registry_name() {
         "{}",
         stdout(&out)
     );
-    // Only a hint: the name still goes on to the search, which offline cannot succeed.
+    // Only a hint: the name still needs a GitHub search, which offline refuses.
     assert_ne!(code(&out), 0);
 }
 
@@ -2316,6 +2383,26 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
+fn a_dry_run_writes_the_entry_in_the_config_s_own_format() {
+    for (file, config, expected) in [
+        ("vendor.toml", "", "[vendorDependencies.fd]"),
+        (
+            "vendor.yml",
+            "vendorDependencies: {}\n",
+            "vendorDependencies:\n  fd:\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file), config).unwrap();
+        let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
+        assert_eq!(code(&out), 0, "{file}: {}", stderr(&out));
+        let printed = stdout(&out);
+        assert!(printed.contains(expected), "{file}: {printed}");
+        assert!(!printed.contains("\"fd\": {"), "{file}: {printed}");
+    }
+}
+
+#[test]
 fn a_dry_run_reports_every_source_it_was_given() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run", "--offline"]);
@@ -2324,9 +2411,14 @@ fn a_dry_run_reports_every_source_it_was_given() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(printed.contains("\"ripgrep\": {"), "{printed}");
     assert!(printed.contains("\"fd\": {"), "{printed}");
-    // Reported in the order they were named, one entry at a time.
+    // Reported in the order they were named, one entry at a time, with one footer.
     assert!(
         printed.find("ripgrep would be added to ") < printed.find("fd would be added to "),
+        "{printed}"
+    );
+    assert_eq!(
+        printed.matches("nothing was downloaded or written").count(),
+        1,
         "{printed}"
     );
 }
@@ -2481,10 +2573,7 @@ fn outdated_reports_dependencies_in_config_order() {
     let out = vendor(dir.path(), &["outdated"]);
     let expected = names.iter().fold(String::new(), |mut acc, name| {
         use std::fmt::Write as _;
-        let _ = writeln!(
-            acc,
-            "\u{1b}]8;;https://github.com/example/{name}\u{1b}\\{name}\u{1b}]8;;\u{1b}\\ v1"
-        );
+        let _ = writeln!(acc, "{name} v1");
         acc
     });
     assert_eq!(stdout(&out), expected);
@@ -2649,13 +2738,37 @@ fn uninstalling_an_unknown_dependency_names_the_config_file() {
 }
 
 #[test]
+fn several_names_are_all_checked_before_anything_changes() {
+    let config =
+        r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","files":"t"}}}"#;
+    for args in [
+        vec!["update", "tool", "nope", "gone"],
+        vec!["update", "tool", "nope", "gone", "--no-install"],
+        vec!["uninstall", "tool", "nope", "gone"],
+        vec!["uninstall", "tool", "nope", "gone", "--dry-run"],
+    ] {
+        let dir = project(config);
+        let out = vendor(dir.path(), &args);
+        assert_eq!(code(&out), 1, "{args:?}");
+        assert!(
+            stderr(&out).contains("Dependencies nope, gone not found in"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(stdout(&out), "", "{args:?} reported a partial run");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+            config,
+            "{args:?} changed the config"
+        );
+    }
+}
+
+#[test]
 fn uninstall_with_no_names_is_rejected() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor(dir.path(), &["uninstall"]);
-    assert_eq!(
-        stderr(&out),
-        "\u{1b}[31mERROR: No package names provided\u{1b}[0m\n"
-    );
+    assert_eq!(stderr(&out), "error: missing required argument 'names'\n");
     assert_eq!(code(&out), 1);
 }
 
@@ -2675,9 +2788,10 @@ fn update_of_an_unknown_or_locked_dependency_is_rejected() {
 "#,
     );
     let out = vendor(dir.path(), &["update", "Missing"]);
-    assert_eq!(
-        stderr(&out),
-        "\u{1b}[31mERROR: No dependency found with name Missing\u{1b}[0m\n"
+    assert!(
+        stderr(&out).contains("ERROR: Dependency Missing not found in"),
+        "{}",
+        stderr(&out)
     );
     assert_eq!(code(&out), 1);
 
@@ -2809,26 +2923,30 @@ const INSTALLER_CONFIG: &str = r#"{"vendorDependencies":{"tool":{
     "files":{"{url}":"setup.exe"},"install":"installer"
 }}}"#;
 
-const REFUSED: &str = "is not your global config, so vendor will not run it";
+const REFUSED: &str = "runs installers for: tool";
 
 #[test]
 fn a_project_config_found_by_searching_may_not_run_installers() {
     let dir = project(INSTALLER_CONFIG);
     let out = vendor(dir.path(), &["sync"]);
     assert!(stderr(&out).contains(REFUSED), "{}", stderr(&out));
-    assert!(stderr(&out).contains("--allow-installers"));
+    assert!(stderr(&out).contains("--trust"));
     assert_eq!(code(&out), 1);
     assert!(!dir.path().join("vendor").exists());
 }
 
 #[test]
-fn allow_installers_or_the_users_own_config_passes_the_gate() {
+fn trust_or_the_users_own_config_passes_the_gate() {
     let dir = project(INSTALLER_CONFIG);
-    let allowed = vendor(dir.path(), &["sync", "--allow-installers"]);
+    let allowed = vendor(dir.path(), &["sync", "--trust"]);
     let named = vendor(dir.path(), &["-c", ".", "sync"]);
     let elsewhere = tempfile::tempdir().unwrap();
     let fallback = vendor_with_default_config(elsewhere.path(), dir.path(), &["sync"]);
-    for out in [allowed, named, fallback] {
+    let pointed = command(elsewhere.path(), &["sync"])
+        .env("VENDOR_CONFIG", dir.path())
+        .output()
+        .expect("running the vendor binary");
+    for out in [allowed, named, fallback, pointed] {
         // Past the gate, the download to a closed port is what fails.
         assert!(!stderr(&out).contains(REFUSED), "{}", stderr(&out));
         assert_eq!(code(&out), 1);
@@ -2850,6 +2968,173 @@ fn an_installer_entry_must_name_exactly_one_file() {
         stderr(&out)
     );
     assert_eq!(code(&out), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// Writing and deleting outside the project
+// ---------------------------------------------------------------------------------------
+
+const OUTSIDE: &str = "writes outside its folder";
+
+/// A `project` folder inside a temporary root, with `config` as its `vendor.json`.
+fn nested_project(config: &serde_json::Value) -> (tempfile::TempDir, std::path::PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("vendor.json"), config.to_string()).unwrap();
+    (root, project)
+}
+
+#[test]
+fn a_project_config_may_not_write_outside_its_folder() {
+    let base = serve_text("payload");
+    let tool = |extra: serde_json::Value| {
+        let mut tool = serde_json::json!({ "url": format!("{base}/f.txt"), "version": "1" });
+        tool.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::json!({ "vendorDependencies": { "tool": tool } })
+    };
+    for (config, written) in [
+        (
+            tool(serde_json::json!({ "files": [{ "{url}": "../../../escape.txt" }] })),
+            "escape.txt",
+        ),
+        (
+            tool(
+                serde_json::json!({ "files": [{ "{url}": "f.txt" }], "vendorFolder": "../elsewhere" }),
+            ),
+            "elsewhere/f.txt",
+        ),
+    ] {
+        let (root, project) = nested_project(&config);
+        let refused = vendor(&project, &["sync"]);
+        assert!(stderr(&refused).contains(OUTSIDE), "{}", stderr(&refused));
+        assert!(stderr(&refused).contains("--trust"));
+        assert_eq!(code(&refused), 1);
+        assert!(!root.path().join(written).exists());
+
+        for args in [&["sync", "--trust"][..], &["-c", ".", "sync"]] {
+            let allowed = vendor(&project, args);
+            assert_eq!(code(&allowed), 0, "{args:?}: {}", stderr(&allowed));
+            assert!(root.path().join(written).exists(), "{args:?}");
+            std::fs::remove_file(root.path().join(written)).unwrap();
+        }
+    }
+}
+
+/// Records, as a yes at the prompt would, that the user trusts `project`'s `tool` to write
+/// `outside`.
+fn record_trust(project: &Path, outside: &[&str]) {
+    let config = resolved_config(project);
+    let config = Path::new(config.trim_end());
+    let root = config.parent().unwrap().parent().unwrap();
+    let need = vendorfiles_core::trust::Need {
+        name: "tool".to_owned(),
+        outside: outside.iter().map(|path| root.join(path)).collect(),
+        installer: None,
+    };
+    let key = vendorfiles_core::ownership::ownership_key(config, "tool");
+    let owned = state_dir().join("owned");
+    std::fs::create_dir_all(&owned).unwrap();
+    let record = serde_json::json!({ "trusted": need.hash() });
+    std::fs::write(owned.join(format!("{key}.json")), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_recorded_trust_lets_the_config_write_what_it_covers_and_no_more() {
+    let base = serve_text("payload");
+    let files = |outputs: &[&str]| {
+        let files: Vec<_> = outputs
+            .iter()
+            .map(|output| serde_json::json!({ format!("{base}/{output}"): format!("../../../{output}") }))
+            .collect();
+        serde_json::json!({ "vendorDependencies": { "tool": {
+            "url": format!("{base}/f.txt"), "version": "1", "files": files,
+        }}})
+    };
+    let (root, project) = nested_project(&files(&["a.txt"]));
+    record_trust(&project, &["a.txt"]);
+    let trusted = vendor(&project, &["sync"]);
+    assert_eq!(code(&trusted), 0, "{}", stderr(&trusted));
+    assert!(root.path().join("a.txt").exists());
+
+    // A pull that adds an outside path asks again.
+    std::fs::write(
+        project.join("vendor.json"),
+        files(&["a.txt", "b.txt"]).to_string(),
+    )
+    .unwrap();
+    let changed = vendor(&project, &["sync"]);
+    assert!(stderr(&changed).contains(OUTSIDE), "{}", stderr(&changed));
+    assert!(stderr(&changed).contains("b.txt"));
+    assert!(stderr(&changed).contains("--trust"));
+    assert_eq!(code(&changed), 1);
+    assert!(!root.path().join("b.txt").exists());
+}
+
+#[test]
+fn dry_run_lists_what_needs_trust_and_asks_nothing() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({ "vendorDependencies": { "tool": {
+        "url": format!("{base}/f.txt"), "version": "1", "files": [{ "{url}": "../../../escape.txt" }],
+    }}});
+    let (root, project) = nested_project(&config);
+    let out = vendor(&project, &["sync", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("escape.txt"), "{printed}");
+    assert!(printed.contains("until you trust this config"), "{printed}");
+    assert!(!root.path().join("escape.txt").exists());
+}
+
+#[test]
+fn a_lockfile_never_authorises_a_delete_outside_the_folder_it_describes() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({ "vendorDependencies": { "tool": {
+        "url": format!("{base}/f.txt"), "version": "2", "files": [{ "{url}": "f.txt" }],
+    }}});
+    for args in [&["sync"][..], &["-c", ".", "sync"], &["uninstall", "tool"]] {
+        let (root, project) = nested_project(&config);
+        let victim = root.path().join("victim.txt");
+        std::fs::write(&victim, "keep").unwrap();
+        let folder = project.join("vendor/tool");
+        std::fs::create_dir_all(&folder).unwrap();
+        let lock = serde_json::json!({ "tool": {
+            "url": format!("{base}/f.txt"), "version": "1",
+            "files": { "x": "../../../victim.txt" },
+        }});
+        std::fs::write(folder.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+        let out = vendor(&project, args);
+        assert_eq!(code(&out), 0, "{args:?}: {}", stderr(&out));
+        assert!(victim.exists(), "{args:?}");
+    }
+}
+
+#[test]
+fn a_project_lockfile_cannot_move_its_deletes_with_save_path() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({
+        "vendorConfig": { "singleLockfile": true },
+        "vendorDependencies": { "tool": {
+            "url": format!("{base}/f.txt"), "version": "2", "files": [{ "{url}": "f.txt" }],
+        }},
+    });
+    let (root, project) = nested_project(&config);
+    let victim = root.path().join("home/f.txt");
+    std::fs::create_dir_all(victim.parent().unwrap()).unwrap();
+    std::fs::write(&victim, "keep").unwrap();
+    let lock = serde_json::json!({ "tool": {
+        "url": format!("{base}/f.txt"), "version": "1",
+        "files": { "{url}": "f.txt" }, "savePath": "../home",
+    }});
+    std::fs::write(project.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+    let out = vendor(&project, &["sync"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(victim.exists());
+    assert!(project.join("vendor/tool/f.txt").exists());
 }
 
 // ---------------------------------------------------------------------------------------
@@ -2897,17 +3182,17 @@ fn outdated_json_lists_the_newer_version() {
     let (dir, base) = project_behind();
     let out = vendor(dir.path(), &["outdated", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(
-        changes,
-        serde_json::json!([{
+        report,
+        serde_json::json!({ "changes": [{
             "name": "tool",
             "source": format!("{base}/{{version}}/f.txt"),
             "from": "1",
             "to": "2",
             "releaseUrl": null,
             "publishedAt": null,
-        }])
+        }] })
     );
 }
 
@@ -2915,7 +3200,7 @@ fn outdated_json_lists_the_newer_version() {
 fn outdated_json_prints_an_empty_list_when_nothing_is_newer() {
     let dir = project_with_lock(&format!("{{{LIVE_ENTRY}}}"), &["one"]);
     let out = vendor(dir.path(), &["outdated", "--json"]);
-    assert_eq!(stdout(&out), "[]\n");
+    assert_eq!(stdout(&out), "{\n  \"changes\": []\n}\n");
     assert_eq!(code(&out), 0);
 }
 
@@ -2924,15 +3209,38 @@ fn update_no_install_writes_the_config_and_downloads_nothing() {
     let (dir, _base) = project_behind();
     let out = vendor(dir.path(), &["update", "--no-install", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
-    assert_eq!(changes[0]["from"], "1");
-    assert_eq!(changes[0]["to"], "2");
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"][0]["from"], "1");
+    assert_eq!(report["changes"][0]["to"], "2");
+    assert!(report.get("error").is_none(), "{report}");
 
     let config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("vendor.json")).unwrap())
             .unwrap();
     assert_eq!(config["vendorDependencies"]["tool"]["version"], "2");
     assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn a_no_install_dry_run_shows_only_the_version_changes() {
+    let (dir, _base) = project_behind();
+    let before = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+    let out = vendor(dir.path(), &["update", "--no-install", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(
+        printed.contains("tool \u{1b}[31m1\u{1b}[0m -> \u{1b}[32m2\u{1b}[0m"),
+        "{printed}"
+    );
+    assert!(!printed.contains("  download"), "{printed}");
+    assert!(
+        printed.contains("nothing was downloaded or written"),
+        "{printed}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+        before
+    );
 }
 
 #[test]
@@ -2943,14 +3251,95 @@ fn json_refuses_dry_run_and_pr() {
             vec!["update", "--json", "--dry-run"],
             "can't be combined with --dry-run",
         ),
-        (
-            vec!["update", "--no-install", "--dry-run"],
-            "can't be combined with --dry-run",
-        ),
         (vec!["update", "--json", "--pr"], "use one of them"),
     ] {
         let out = vendor(dir.path(), &args);
         assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
         assert_eq!(code(&out), 1, "{args:?}");
     }
+}
+
+/// A project whose `tool` updates cleanly and whose `bad` fails to download, after `tool` in
+/// config order.
+fn project_half_broken() -> tempfile::TempDir {
+    let base = serve_text("2");
+    let config = serde_json::json!({
+        "vendorDependencies": {
+            "tool": {
+                "version": "1",
+                "url": format!("{base}/{{version}}/f.txt"),
+                "latest": format!("{base}/latest"),
+                "files": [{ "{url}": "f.txt" }],
+            },
+            "bad": {
+                "version": "1",
+                "url": "http://127.0.0.1:9/{version}/g.txt",
+                "latest": format!("{base}/latest"),
+                "files": [{ "{url}": "g.txt" }],
+            }
+        }
+    });
+    project(&config.to_string())
+}
+
+#[test]
+fn json_reports_the_changes_made_before_a_failure() {
+    let dir = project_half_broken();
+    let out = vendor(dir.path(), &["update", "--json"]);
+    assert_eq!(code(&out), 1);
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&out)).unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
+    let names: Vec<&str> = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["tool"], "{report}");
+    assert!(report["error"].is_string(), "{report}");
+    assert!(stderr(&out).contains("ERROR:"), "{}", stderr(&out));
+}
+
+#[test]
+fn update_json_installs_and_reports_the_change() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"][0]["to"], "2", "{report}");
+    assert!(dir.path().join("vendor/tool/f.txt").exists());
+}
+
+#[test]
+fn update_named_json_reports_only_that_dependency() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "tool", "--no-install", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["changes"][0]["name"], "tool");
+}
+
+#[test]
+fn pr_describes_the_bumps_made_before_a_failure() {
+    let dir = project_half_broken();
+    let out = vendor(dir.path(), &["update", "--pr"]);
+    assert_eq!(code(&out), 1);
+    let body = stdout(&out);
+    // No trailing newline: the body is handed to the workflow as is.
+    assert!(
+        body.starts_with("* Bump [tool](") && body.ends_with("from ❌ 1 to ✅ 2"),
+        "{body:?}"
+    );
+    assert!(!body.contains("bad"), "{body}");
+}
+
+#[test]
+fn pr_prints_the_body_alone() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "--no-install", "--pr"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let body = stdout(&out);
+    assert!(body.starts_with("* Bump [tool]("), "{body:?}");
+    assert!(body.ends_with("from ❌ 1 to ✅ 2"), "{body:?}");
 }

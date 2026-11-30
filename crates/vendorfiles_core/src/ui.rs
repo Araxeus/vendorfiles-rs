@@ -1,13 +1,54 @@
 //! Terminal output.
 //!
-//! The reference implementation writes raw SGR escapes unconditionally - no tty probing, no
-//! `NO_COLOR` handling - so this module does the same. Anything smarter would silently break
-//! parity the moment output is piped, which is exactly how the tool is used in CI.
+//! The reference implementation writes SGR colours whether or not the output is a terminal, and
+//! so does this module, since CI logs rely on it. `NO_COLOR` turns them off. Links are ours alone,
+//! so they only appear when both streams are terminals.
 
 use std::fmt::Display;
+use std::io::IsTerminal;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// `--pr` mode: suppresses INFO/SUCCESS/WARNING so only the pull-request body reaches stdout.
+/// Cleared when the console could not be switched to VT mode, so it would show escapes raw.
+static ESCAPES: AtomicBool = AtomicBool::new(true);
+
+/// Switches a Windows console to VT mode, so it renders colours and links.
+///
+/// When that fails and output reaches the console, no escapes are written. A pipe or a file
+/// still gets them, as the reference wrote them.
+#[cfg_attr(
+    not(windows),
+    expect(
+        clippy::missing_const_for_fn,
+        reason = "only Windows consoles need switching"
+    )
+)]
+pub fn enable_escapes() {
+    #[cfg(windows)]
+    if !ratatui::crossterm::ansi_support::supports_ansi() {
+        let console = std::io::stdout().is_terminal() || std::io::stderr().is_terminal();
+        ESCAPES.store(!console, Ordering::Relaxed);
+    }
+}
+
+/// Whether to write colours: escapes work and `NO_COLOR` is unset or empty.
+fn colour() -> bool {
+    static NO_COLOR: OnceLock<bool> = OnceLock::new();
+    let no_color =
+        *NO_COLOR.get_or_init(|| std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()));
+    ESCAPES.load(Ordering::Relaxed) && !no_color
+}
+
+/// Whether to write links: escapes work and both streams are terminals, since a linked name can
+/// land on either.
+fn links() -> bool {
+    static TERMINALS: OnceLock<bool> = OnceLock::new();
+    ESCAPES.load(Ordering::Relaxed)
+        && *TERMINALS
+            .get_or_init(|| std::io::stdout().is_terminal() && std::io::stderr().is_terminal())
+}
+
+/// `--pr` mode: suppresses INFO/SUCCESS so only the pull-request body reaches stdout.
 static PR_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Enables or disables `--pr` mode for the remainder of the process.
@@ -21,7 +62,7 @@ pub fn pr_mode() -> bool {
     PR_MODE.load(Ordering::Relaxed)
 }
 
-/// `--json` mode: suppresses INFO/SUCCESS/WARNING and result lines so only the JSON reaches stdout.
+/// `--json` mode: suppresses INFO/SUCCESS and result lines so only the JSON reaches stdout.
 static JSON_MODE: AtomicBool = AtomicBool::new(false);
 
 /// Enables or disables `--json` mode for the remainder of the process.
@@ -46,6 +87,9 @@ macro_rules! color_fn {
         $(#[$meta])*
         #[must_use]
         pub fn $name(message: &str) -> String {
+            if !colour() {
+                return message.to_owned();
+            }
             format!(concat!("\x1b[", $code, "m{}\x1b[0m"), message)
         }
     };
@@ -79,9 +123,13 @@ color_fn!(
 
 /// Makes `text` a clickable link to `url` in terminals that support OSC 8.
 ///
-/// Other terminals ignore the sequence and show `text` alone.
+/// Other terminals ignore the sequence and show `text` alone. Output that isn't going to a
+/// terminal gets `text` alone, so it stays greppable.
 #[must_use]
 pub fn link(text: &str, url: &str) -> String {
+    if !links() {
+        return text.to_owned();
+    }
     format!("\x1b]8;;{url}\x1b\\{text}\x1b]8;;\x1b\\")
 }
 
@@ -118,11 +166,9 @@ pub fn rule() -> String {
     dim(&"─".repeat(usize::from(width)))
 }
 
-/// Prints `WARNING: {message}` in yellow to stderr, unless [`quiet`].
+/// Prints `WARNING: {message}` in yellow to stderr. Never suppressed: stderr cannot pollute the
+/// `--pr` or `--json` output on stdout.
 pub fn warning(message: impl Display) {
-    if quiet() {
-        return;
-    }
     crate::progress::print_err(&yellow(&format!("WARNING: {message}")));
 }
 

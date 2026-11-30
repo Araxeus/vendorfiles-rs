@@ -12,12 +12,12 @@ use indexmap::IndexMap;
 
 use crate::archive;
 use crate::error::{Result, VendorError};
-use crate::fsx::{anchor, stream_to_file};
+use crate::fsx::anchor;
 use crate::github::{GitHubClient, TreeEntry};
 use crate::lockfile::{LockFiles, VendorLock, expanded_lock, saved_folder};
 use crate::model::{Dependency, FileTarget, Repository, Source};
 use crate::ops::Session;
-use crate::ops::install::{Prepared, archive_name, cannot_extract, place_members, save};
+use crate::ops::install::{Prepared, archive_name, cannot_extract, extract, place_members, save};
 use crate::progress;
 use crate::selection::{ArchiveSelection, Matched, Member, Selection, Selections};
 use crate::template::{replace_version, strip_release_prefix};
@@ -86,6 +86,11 @@ impl Planned {
             .collect()
     }
 
+    /// The sources whose file from the previous install stays in place.
+    pub(super) fn kept_sources(&self) -> HashSet<String> {
+        self.kept.clone()
+    }
+
     /// The blobs to record in the lockfile.
     pub(super) fn into_blobs(self) -> IndexMap<String, String> {
         self.blobs
@@ -117,12 +122,14 @@ impl Fetched {
     ) -> Result<Vec<PathBuf>> {
         let extracted = self.temp.path().join("extracted");
         let wanted: Vec<String> = pairs.iter().map(|(member, _)| member.clone()).collect();
-        let (archive, target, name) = (self.path.clone(), extracted.clone(), self.name.clone());
-        progress.status(format!("extracting {name}"));
-        tokio::task::spawn_blocking(move || archive::extract_members(&archive, &target, &wanted))
-            .await
-            .map_err(|e| VendorError::Http(e.to_string()))?
-            .map_err(|source| cannot_extract(&name, source))?;
+        extract(
+            self.path.clone(),
+            &self.name,
+            &wanted,
+            extracted.clone(),
+            progress,
+        )
+        .await?;
         place_members(&extracted, pairs, version, folder).await
     }
 }
@@ -169,39 +176,43 @@ async fn plan(
     version: &str,
     progress: &progress::Dependency,
 ) -> Result<Planned> {
-    let mut git_ref = version.to_owned();
-    let mut matched = Matched::default();
-    let mut blobs = IndexMap::new();
-    if let Source::GitHub(repo) = &dependency.source
-        && !selections.repo.is_empty()
-    {
+    // The repository listings and every archive download run at once.
+    let repository = async {
+        let Source::GitHub(repo) = &dependency.source else {
+            return Ok((version.to_owned(), Vec::new(), IndexMap::new()));
+        };
+        if selections.repo.is_empty() {
+            return Ok((version.to_owned(), Vec::new(), IndexMap::new()));
+        }
         // A branch's raw files are cached for minutes, so the default branch is pinned to the
         // commit it points at. Tags and commit SHAs are used as they are.
-        if version.is_empty() {
-            git_ref = github.commit_sha(repo, "HEAD").await?;
-        }
-        let at = if version.is_empty() {
-            "the default branch"
+        let (git_ref, at) = if version.is_empty() {
+            (github.commit_sha(repo, "HEAD").await?, "the default branch")
         } else {
-            version
+            (version.to_owned(), version)
         };
-        (matched.repo, blobs) =
+        let (matched, blobs) =
             match_repository(github, dependency, repo, &selections.repo, &git_ref, at).await?;
-    }
-
-    let mut archives = Vec::with_capacity(selections.archives.len());
-    for archive in &selections.archives {
-        let fetched = fetch(github, dependency, archive, version, progress).await?;
-        let path = fetched.path.clone();
-        let members = tokio::task::spawn_blocking(move || archive::members(&path))
-            .await
-            .map_err(|e| VendorError::Http(e.to_string()))?
-            .map_err(|source| cannot_extract(&fetched.name, source))?;
-        matched
-            .archives
-            .push(match_members(dependency, archive, &fetched.name, &members)?);
-        archives.push(fetched);
-    }
+        Ok::<_, VendorError>((git_ref, matched, blobs))
+    };
+    let archives = futures_util::future::try_join_all(selections.archives.iter().map(
+        |selection| async move {
+            let fetched = fetch(github, dependency, selection, version, progress).await?;
+            let path = fetched.path.clone();
+            let members = crate::blocking(move || archive::members(&path))
+                .await?
+                .map_err(|source| cannot_extract(&fetched.name, source))?;
+            let matched = match_members(dependency, selection, &fetched.name, &members)?;
+            Ok::<_, VendorError>((fetched, matched))
+        },
+    ));
+    let ((git_ref, repo, blobs), archives) =
+        futures_util::future::try_join(repository, archives).await?;
+    let (archives, members): (Vec<_>, Vec<_>) = archives.into_iter().unzip();
+    let matched = Matched {
+        repo,
+        archives: members,
+    };
 
     let files = expanded_lock(
         &dependency.name,
@@ -240,18 +251,20 @@ async fn match_repository(
     git_ref: &str,
     at: &str,
 ) -> Result<(Vec<Vec<String>>, IndexMap<String, String>)> {
-    let mut listings: Vec<(String, Vec<TreeEntry>)> = Vec::new();
-    for base in listed_bases(selections) {
-        let entries = match github.list_tree(repo, git_ref, &base).await {
-            Ok(entries) => entries,
-            // A missing folder, or a path that is a file, holds nothing to select.
-            Err(VendorError::RequestFailed {
-                status: 404 | 422, ..
-            }) => Vec::new(),
-            Err(error) => return Err(error),
-        };
-        listings.push((base, entries));
-    }
+    let listings: Vec<(String, Vec<TreeEntry>)> = futures_util::future::try_join_all(
+        listed_bases(selections).into_iter().map(|base| async move {
+            let entries = match github.list_tree(repo, git_ref, &base).await {
+                Ok(entries) => entries,
+                // A missing folder, or a path that is a file, holds nothing to select.
+                Err(VendorError::RequestFailed {
+                    status: 404 | 422, ..
+                }) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            Ok((base, entries))
+        }),
+    )
+    .await?;
 
     let mut matched = Vec::with_capacity(selections.len());
     let mut blobs = IndexMap::new();
@@ -463,9 +476,7 @@ pub(super) async fn download_selected(
                 source: Box::new(error),
             })?;
         let path = anchor(folder, output);
-        let transfer = progress.transfer(response.content_length());
-        stream_to_file(response, &path, Some(&transfer)).await?;
-        drop(transfer);
+        save(response, &path, progress).await?;
         Ok::<_, VendorError>(path)
     }))
     .await
@@ -474,6 +485,7 @@ pub(super) async fn download_selected(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     use serde_json::json;
@@ -483,7 +495,8 @@ mod tests {
     use crate::github::{GitHubClient, Token};
     use crate::lockfile::read_lockfile;
     use crate::model::FileEntry;
-    use crate::ops::{Session, SyncOptions};
+    use crate::ops::install::clear_previous;
+    use crate::ops::{InstallOptions, Session, SyncOptions};
     use crate::progress::Reporter;
     use crate::selection::selections;
     use crate::test_server::{Route, route, serve_counted};
@@ -531,13 +544,18 @@ mod tests {
         .to_string()
     }
 
-    async fn sync(dir: &Path, config: &str, base: &str) -> crate::error::Result<()> {
+    async fn session(dir: &Path, config: &str, base: &str) -> Session {
         std::fs::write(dir.join("vendor.json"), config).unwrap();
         let workspace = Workspace::load(dir.to_str()).await.unwrap();
         let github = GitHubClient::new(Some(Token::new("test")))
             .unwrap()
             .with_roots(base, base);
         Session::with_reporter(github, workspace, Reporter::new(false))
+    }
+
+    async fn sync(dir: &Path, config: &str, base: &str) -> crate::error::Result<()> {
+        session(dir, config, base)
+            .await
             .sync(SyncOptions::default())
             .await
     }
@@ -618,6 +636,33 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("matched no files"), "{error}");
         assert!(!dir.path().join("vendor/skills/myfonts").exists());
+    }
+
+    #[tokio::test]
+    async fn one_dependency_that_matches_nothing_leaves_the_others_installed() {
+        let mut routes = repository();
+        routes.push(route(
+            "/repos/a/b/git/trees/v2%3Afonts?recursive=1",
+            200,
+            "",
+            FONTS_TREE.as_bytes(),
+        ));
+        let (base, _) = serve_counted(routes);
+        let dir = tempfile::tempdir().unwrap();
+        let dependency = |version: &str, files: serde_json::Value| json!({ "repository": "https://github.com/a/b", "version": version, "files": files });
+        let fonts = json!([{ "fonts/": "myfonts/" }]);
+        let first = json!({ "vendorDependencies": { "a": dependency("v1", fonts.clone()) } });
+        sync(dir.path(), &first.to_string(), &base).await.unwrap();
+
+        let second = json!({ "vendorDependencies": {
+            "a": dependency("v2", fonts),
+            "b": dependency("v1", json!(["skills/*.py"])),
+        }});
+        let error = sync(dir.path(), &second.to_string(), &base)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("matched no files"), "{error}");
+        assert_eq!(read(&dir.path().join("vendor/a/myfonts/a.ttf")), "a");
     }
 
     #[tokio::test]
@@ -752,6 +797,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(lock["skills"].blobs["skills/xlsx/SKILL.md"], "x2");
+    }
+
+    #[tokio::test]
+    async fn a_file_cut_short_by_an_interrupted_reinstall_is_downloaded_again() {
+        let (base, _) = serve_counted(vec![
+            route(
+                "/repos/a/b/git/trees/v1%3Afonts?recursive=1",
+                200,
+                "",
+                &tree(&[("a.ttf", "f1"), ("sub/b.ttf", "f2")]),
+            ),
+            route("/a/b/v1/fonts/a.ttf", 200, "", b"a"),
+            route("/a/b/v1/fonts/sub/b.ttf", 200, "", b"b"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let config = json!({ "vendorDependencies": { "fonts": {
+            "repository": "https://github.com/a/b",
+            "version": "v1",
+            "files": [{ "fonts/": "myfonts/" }],
+        }}})
+        .to_string();
+        sync(dir.path(), &config, &base).await.unwrap();
+        let folder = dir.path().join("vendor/fonts");
+        std::fs::remove_file(folder.join("myfonts/a.ttf")).unwrap();
+
+        // The reinstall clears the way, then stops part-way through writing the missing file.
+        let session = session(dir.path(), &config, &base).await;
+        let dependency = session.workspace.dependencies["fonts"]
+            .resolve("fonts")
+            .unwrap();
+        let progress = Arc::new(session.progress.dependency("fonts"));
+        let mut prepared = session
+            .prepare(
+                dependency,
+                InstallOptions::default(),
+                "v1".to_owned(),
+                progress,
+            )
+            .await;
+        session.expand(&mut prepared).await;
+        clear_previous(&mut prepared).await.unwrap();
+        std::fs::write(folder.join("myfonts/a.ttf"), "fo").unwrap();
+
+        sync(dir.path(), &config, &base).await.unwrap();
+        assert_eq!(read(&folder.join("myfonts/a.ttf")), "a");
+        assert_eq!(read(&folder.join("myfonts/sub/b.ttf")), "b");
     }
 
     fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {

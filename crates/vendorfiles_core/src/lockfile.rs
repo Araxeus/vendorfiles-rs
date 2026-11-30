@@ -27,7 +27,7 @@ const MAX_PARENT_HOPS: usize = 2;
 pub const LOCKFILE_NAME: &str = "vendor-lock.json";
 
 /// One dependency's entry in the lockfile.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct VendorLock {
     /// The GitHub repository, for a dependency that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +53,10 @@ pub struct VendorLock {
     /// close to it or inside the project, absolute otherwise.
     #[serde(rename = "savePath", default, skip_serializing_if = "Option::is_none")]
     pub save_path: Option<String>,
+    /// The config that installed this entry, recorded only for a lockfile outside that config's
+    /// folder, where other configs may keep entries too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
     /// An install of this entry started and has not finished. Its `files` then list everything
     /// that install may have written, so the next one can clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -108,6 +112,27 @@ pub fn saved_folder(lock_dir: &Path, lock: &VendorLock) -> Option<PathBuf> {
     lock.save_path
         .as_deref()
         .map(|saved| anchor(lock_dir, saved))
+}
+
+/// The folder an entry's files may be deleted from, or `None` when the lockfile cannot vouch for
+/// any.
+///
+/// A lockfile is data anyone can commit, so the folder it records (`savePath`) counts only when
+/// the config vouches for it: it is the dependency's current `folder`, it lies inside `project`,
+/// the config's folder, or the config is `trusted`. Outputs are then confined to this folder.
+#[must_use]
+pub fn delete_root(
+    lock_dir: &Path,
+    lock: &VendorLock,
+    folder: &Path,
+    project: &Path,
+    trusted: bool,
+) -> Option<PathBuf> {
+    match saved_folder(lock_dir, lock) {
+        None => Some(folder.to_path_buf()),
+        Some(saved) if trusted || saved == folder || saved.starts_with(project) => Some(saved),
+        Some(_) => None,
+    }
 }
 
 /// The whole lockfile: dependency name → lock entry.
@@ -410,11 +435,15 @@ async fn read_existing(path: &Path) -> Result<Lockfile> {
     }
 }
 
-/// Marks `name`'s entry in the lockfile at `path` as pending and adds `incoming` to its files.
+/// Marks `name`'s entry in the lockfile at `path` as pending and adds `incoming`'s files to it.
 ///
 /// Links are left out: one is recorded only once it has been written, so a link that was refused
 /// never names someone else's file as this entry's.
-/// A missing file or entry leaves nothing to mark.
+/// Without an entry, `incoming` itself is recorded, so a first install that stops part-way
+/// still names every file it may have written.
+///
+/// Only the blobs of `kept` sources stay. Every other file is about to be rewritten, and a run
+/// cut short may leave it half-written, so its old blob must not vouch for it.
 ///
 /// The entry keeps its place, which keeps the lockfile's order stable across reinstalls.
 ///
@@ -422,13 +451,28 @@ async fn read_existing(path: &Path) -> Result<Lockfile> {
 ///
 /// Returns [`VendorError::UnreadableLockfile`] for a lockfile that cannot be parsed, or
 /// [`VendorError::SerializeConfig`] or [`VendorError::WriteFile`].
-pub async fn mark_pending(name: &str, path: &Path, incoming: LockFiles) -> Result<()> {
+pub async fn mark_pending<S: std::hash::BuildHasher + Sync>(
+    name: &str,
+    path: &Path,
+    incoming: VendorLock,
+    kept: &std::collections::HashSet<String, S>,
+) -> Result<()> {
     let mut lockfile = read_existing(path).await?;
     let Some(entry) = lockfile.get_mut(name) else {
-        return Ok(());
+        lockfile.insert(
+            name.to_owned(),
+            VendorLock {
+                pending: true,
+                blobs: IndexMap::new(),
+                bin: Vec::new(),
+                ..incoming
+            },
+        );
+        return write_string(path, &format!("{}\n", to_json(&lockfile)?)).await;
     };
     entry.pending = true;
-    for (file, target) in incoming {
+    entry.blobs.retain(|source, _| kept.contains(source));
+    for (file, target) in incoming.files {
         match entry.files.get_mut(&file) {
             None => {
                 entry.files.insert(file, target);
@@ -482,20 +526,31 @@ pub async fn previous_entry(
     lockfile_path: &Path,
     single: bool,
 ) -> Option<VendorLock> {
-    let entry = |path: PathBuf| async move {
-        read_lockfile(&path)
-            .await
-            .ok()
-            .and_then(|mut lockfile| lockfile.shift_remove(name))
-    };
-    if let Some(found) = entry(lockfile_path.to_path_buf()).await {
-        return Some(found);
-    }
-    if !single {
-        return None;
+    let found = read_entry(name, lockfile_path).await;
+    previous_from(found, name, folder, lockfile_path, single).await
+}
+
+/// `name`'s entry in the lockfile at `path`, if the file reads and holds one.
+pub async fn read_entry(name: &str, path: &Path) -> Option<VendorLock> {
+    read_lockfile(path)
+        .await
+        .ok()
+        .and_then(|mut lockfile| lockfile.shift_remove(name))
+}
+
+/// [`previous_entry`], given `found`, the entry already read from `lockfile_path`.
+pub async fn previous_from(
+    found: Option<VendorLock>,
+    name: &str,
+    folder: &Path,
+    lockfile_path: &Path,
+    single: bool,
+) -> Option<VendorLock> {
+    if found.is_some() || !single {
+        return found;
     }
     let path = folder_lockfile(folder, lockfile_path).await?;
-    let mut found = entry(path.clone()).await?;
+    let mut found = read_entry(name, &path).await?;
     // A `savePath` is relative to the lockfile that holds it. This one is being read from
     // somewhere other than the current lockfile (a shared lockfile that used to live here), so
     // pin it down now or it would later be resolved against the wrong directory.
@@ -537,6 +592,7 @@ async fn folder_lockfile(folder: &Path, shared: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::Path;
 
     use super::{
@@ -560,6 +616,7 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
@@ -571,7 +628,11 @@ mod tests {
             error.to_string().contains("delete it to reinstall"),
             "{error}"
         );
-        assert!(mark_pending("a", &path, LockFiles::new()).await.is_err());
+        assert!(
+            mark_pending("a", &path, VendorLock::default(), &HashSet::new())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
     }
 
@@ -588,13 +649,16 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
             shortcut_targets: Vec::new(),
         };
 
-        mark_pending("a", &path, LockFiles::new()).await.unwrap();
+        mark_pending("a", &path, VendorLock::default(), &HashSet::new())
+            .await
+            .unwrap();
         write_lockfile("a", entry, &path).await.unwrap();
 
         assert!(read_lockfile(&path).await.unwrap().contains_key("a"));
@@ -618,6 +682,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: None,
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -626,13 +691,63 @@ mod tests {
         );
         std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
 
-        mark_pending("a", &path, config_files_to_lock_files(&files, "2"))
+        let incoming = VendorLock {
+            files: config_files_to_lock_files(&files, "2"),
+            ..VendorLock::default()
+        };
+        mark_pending("a", &path, incoming, &HashSet::new())
             .await
             .unwrap();
 
         let entry = &read_lockfile(&path).await.unwrap()["a"];
         assert!(entry.pending);
         assert_eq!(flat_files(&entry.files), ["a-1", "a-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_first_install_is_recorded_pending_with_the_files_it_may_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor-lock.json");
+        let incoming = VendorLock {
+            repository: Some("r".to_owned()),
+            files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), "1"),
+            ..VendorLock::default()
+        };
+
+        mark_pending("a", &path, incoming, &HashSet::new())
+            .await
+            .unwrap();
+
+        let entry = &read_lockfile(&path).await.unwrap()["a"];
+        assert!(entry.pending);
+        assert_eq!(entry.repository.as_deref(), Some("r"));
+        assert_eq!(flat_files(&entry.files), ["LICENSE"]);
+    }
+
+    #[tokio::test]
+    async fn a_pending_entry_keeps_only_the_blobs_of_kept_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor-lock.json");
+        let mut lockfile = Lockfile::new();
+        lockfile.insert(
+            "a".to_owned(),
+            VendorLock {
+                blobs: [("kept", "k1"), ("rewritten", "r1")]
+                    .into_iter()
+                    .map(|(source, blob)| (source.to_owned(), blob.to_owned()))
+                    .collect(),
+                ..VendorLock::default()
+            },
+        );
+        std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
+
+        let kept = HashSet::from(["kept".to_owned()]);
+        mark_pending("a", &path, VendorLock::default(), &kept)
+            .await
+            .unwrap();
+
+        let entry = &read_lockfile(&path).await.unwrap()["a"];
+        assert_eq!(entry.blobs.keys().collect::<Vec<_>>(), ["kept"]);
     }
 
     #[tokio::test]
@@ -649,6 +764,7 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
@@ -693,6 +809,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -749,6 +866,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -777,14 +895,14 @@ mod tests {
     }
 
     #[test]
-    fn later_entries_overwrite_but_keep_the_original_position() {
+    fn member_maps_of_one_archive_are_recorded_together() {
         let lock = config_files_to_lock_files(
-            &files(r#"["LICENSE", {"{release}/a.zip": ["x"], "LICENSE": "LICENSE2"}]"#),
+            &files(r#"["LICENSE", {"a.zip": {"x": "x"}}, {"a.zip": {"y": "z"}}]"#),
             "0.38.0",
         );
         let keys: Vec<_> = lock.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["LICENSE", "{release}/a.zip"]);
-        assert_eq!(lock["LICENSE"], FileTarget::Rename("LICENSE2".to_owned()));
+        assert_eq!(keys, ["LICENSE", "a.zip"]);
+        assert_eq!(flat_files(&lock), ["LICENSE", "x", "z"]);
     }
 
     #[test]
@@ -886,6 +1004,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: None,
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),

@@ -15,9 +15,17 @@ use std::sync::{Arc, OnceLock};
 use keyring_core::api::CredentialPersistence;
 use keyring_core::{CredentialStore, Entry};
 
-/// The store for this platform, or `None` if there is none or it could not be opened.
+/// Set to anything but empty, keeps `vendor` away from the credential store. Tests use it so a
+/// developer's saved token never authenticates them.
+pub const DISABLE: &str = "VENDOR_NO_KEYRING";
+
+/// The store for this platform, or `None` if there is none, it could not be opened, or
+/// [`DISABLE`] is set.
 fn open() -> Option<&'static Arc<CredentialStore>> {
     static STORE: OnceLock<Option<Arc<CredentialStore>>> = OnceLock::new();
+    if std::env::var_os(DISABLE).is_some_and(|value| !value.is_empty()) {
+        return None;
+    }
     STORE.get_or_init(|| native().ok()).as_ref()
 }
 
