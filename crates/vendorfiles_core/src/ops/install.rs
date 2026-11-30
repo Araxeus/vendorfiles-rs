@@ -745,19 +745,19 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         );
     }
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
-    // They are where the lock says, which a moved folder makes differ from the new one.
-    if prepared.dependency.fonts
-        && let Some(previous) = prepared.previous.as_ref()
-    {
+    // An install from before the ownership record falls back to where the lock says they are.
+    if let Some(previous) = prepared.previous.as_ref() {
         let lock_dir = prepared
             .lockfile_path
             .parent()
             .unwrap_or_else(|| Path::new("."));
         let folder = saved_folder(lock_dir, previous).unwrap_or_else(|| prepared.folder.clone());
-        crate::fonts::unregister(
-            &prepared.dependency.name,
-            &anchored(&folder, &previous.files),
-        );
+        let fallback = if prepared.dependency.fonts {
+            anchored(&folder, &previous.files)
+        } else {
+            Vec::new()
+        };
+        crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback);
     }
     let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
     let cleared = match marked {
@@ -842,24 +842,27 @@ async fn run_installer(
     })
     .await
     .map_err(|error| VendorError::Http(error.to_string()))??;
+    let config = workspace.file.settings.path.clone();
+    let (dependency_name, recorded) = (dependency.name.clone(), outcome.clone());
+    let owned = tokio::task::spawn_blocking(move || {
+        installer::record(&config, &dependency_name, &recorded)
+    })
+    .await
+    .map_err(|error| VendorError::Http(error.to_string()))??;
     let installed = &outcome.installed;
+    let shown = installed.shown().unwrap_or(&dependency.name);
+    let stays = if owned || !installed.is_tracked() {
+        ""
+    } else {
+        ", and vendor did not install it, so `vendor uninstall` leaves it installed"
+    };
     if !outcome.ran {
         progress.note(format!(
-            "{} is already installed at this version, so its installer did not run",
-            installed
-                .package
-                .as_deref()
-                .filter(|_| installed.kind == installer::InstallerKind::Package)
-                .or(installed.display_name.as_deref())
-                .unwrap_or(&dependency.name)
+            "{shown} is already installed at this version, so its installer did not run{stays}"
         ));
         return Ok(outcome.installed);
     }
-    if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
-        installer::package::record(&workspace.file.settings.path, &dependency.name, installed)
-            .await?;
-    }
-    progress.note(match (&installed.display_name, &installed.package) {
+    let ran = match (&installed.display_name, &installed.package) {
         // A package names the manager that installed it.
         (Some(manager), Some(package)) if installed.kind == installer::InstallerKind::Package => {
             format!("Installed the {package} package with {manager}")
@@ -867,7 +870,8 @@ async fn run_installer(
         (Some(display), _) => format!("Ran the {} installer for {display}", installed.kind),
         (None, Some(package)) => format!("Installed the {package} package"),
         (None, None) => format!("Ran the {} installer", installed.kind),
-    });
+    };
+    progress.note(format!("{ran}{stays}"));
     if outcome.reboot {
         ui::warning(format!(
             "Restart Windows to finish installing {}",
@@ -1326,7 +1330,12 @@ fn settle(
     installer: bool,
 ) -> Result<Vec<String>> {
     if dependency.fonts {
-        crate::fonts::register(&dependency.name, folder, &anchored(folder, files))?;
+        crate::fonts::register(
+            &dependency.name,
+            config_path,
+            folder,
+            &anchored(folder, files),
+        )?;
     }
     if installer {
         return Ok(Vec::new());

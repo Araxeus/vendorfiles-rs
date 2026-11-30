@@ -31,13 +31,7 @@ pub fn user_folder() -> PathBuf {
     if cfg!(target_os = "macos") {
         return PathBuf::from(expand_home("~/Library/Fonts"));
     }
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|data| !data.is_empty())
-        .map_or_else(
-            || PathBuf::from(expand_home("~/.local/share")),
-            PathBuf::from,
-        )
-        .join("fonts")
+    crate::fsx::xdg_folder("XDG_DATA_HOME", "~/.local/share").join("fonts")
 }
 
 /// Whether `path` names a font file.
@@ -52,50 +46,77 @@ pub fn is_font(path: &Path) -> bool {
         })
 }
 
-/// Makes the fonts among `files`, which dependency `owner` wrote into `folder`, usable.
+/// Makes the fonts among `files`, which dependency `owner` of the config at `config` wrote into
+/// `folder`, usable.
+///
+/// On Windows each one is listed in this machine's [ownership record](crate::ownership), so it is
+/// unregistered later whatever the config or lockfile say by then.
 ///
 /// # Errors
 ///
-/// On Windows, an error when a font can't be listed in the registry or loaded.
-pub fn register(owner: &str, folder: &Path, files: &[PathBuf]) -> Result<()> {
-    let mut fonts = files.iter().filter(|file| is_font(file)).peekable();
-    if fonts.peek().is_none() {
+/// On Windows, an error when a font can't be listed in the registry, loaded or recorded.
+pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) -> Result<()> {
+    let fonts: Vec<PathBuf> = files
+        .iter()
+        .filter(|file| is_font(file))
+        .map(|font| std::path::absolute(font).unwrap_or_else(|_| font.clone()))
+        .collect();
+    if fonts.is_empty() {
         return Ok(());
     }
     #[cfg(windows)]
     {
-        for font in fonts {
+        let record = crate::ownership::Owner::new(config, owner)?;
+        for font in &fonts {
             windows::register(owner, font)?;
+            record.update(|record| {
+                if !record.fonts.contains(font) {
+                    record.fonts.push(font.clone());
+                }
+            })?;
         }
         windows::announce();
         let _ = folder;
     }
     #[cfg(not(windows))]
     {
-        let _ = (owner, fonts);
+        let _ = (owner, config, fonts);
         refresh(folder);
     }
     Ok(())
 }
 
-/// Stops using the fonts among `files`, before they are replaced or deleted.
+/// Stops using the fonts dependency `owner` registered, before they are replaced or deleted.
 ///
-/// Windows keeps a loaded font's file open, so it is unloaded first. Nothing here fails, since
-/// a font that was never registered has nothing to undo.
-pub fn unregister(owner: &str, files: &[PathBuf]) {
-    let mut fonts = files.iter().filter(|file| is_font(file)).peekable();
-    if fonts.peek().is_none() {
-        return;
-    }
+/// The fonts come from this machine's ownership record, or from the fonts among `files` for an
+/// install from before vendor kept one. Windows keeps a loaded font's file open, so it is
+/// unloaded first. Nothing here fails, since a font that was never registered has nothing to undo.
+pub fn unregister(owner: &str, config: &Path, files: &[PathBuf]) {
     #[cfg(windows)]
     {
+        let record = crate::ownership::Owner::new(config, owner).ok();
+        let recorded = record
+            .as_ref()
+            .map(|record| record.load().fonts)
+            .unwrap_or_default();
+        let fonts: Vec<&PathBuf> = if recorded.is_empty() {
+            files.iter().filter(|file| is_font(file)).collect()
+        } else {
+            recorded.iter().collect()
+        };
+        if fonts.is_empty() {
+            return;
+        }
         for font in fonts {
             windows::unregister(owner, font);
         }
         windows::announce();
+        if let Some(record) = record {
+            let _ = record.update(|record| record.fonts.clear());
+        }
     }
     #[cfg(not(windows))]
-    let _ = (owner, fonts);
+    let _ = (owner, config, files);
 }
 
 /// Refreshes Linux's font cache for `folder`, after fonts there change.
@@ -112,23 +133,15 @@ pub fn refresh(folder: &Path) {
     }
 }
 
-/// The name the registry lists `font` under: the dependency that owns it, its file stem and its
-/// kind. The owner keeps two dependencies' `Regular.ttf` apart.
+/// The name the registry lists `font` under: the dependency that owns it, its file stem, a hash of
+/// its path and its kind. The owner keeps two dependencies' `Regular.ttf` apart.
+///
+/// The path is hashed the way Windows compares paths, so two spellings of one file list alike.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn listed_name(owner: &str, font: &Path) -> String {
     use sha2::{Digest, Sha256};
 
-    let path = Sha256::digest(font.as_os_str().as_encoded_bytes());
-    registry_name(owner, font, &format!(" [{path:x}]"))
-}
-
-#[cfg(windows)]
-fn legacy_name(owner: &str, font: &Path) -> String {
-    registry_name(owner, font, "")
-}
-
-#[cfg_attr(not(windows), allow(dead_code))]
-fn registry_name(owner: &str, font: &Path, path_label: &str) -> String {
+    let path = Sha256::digest(path_key(font));
     let stem = font
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -137,9 +150,19 @@ fn registry_name(owner: &str, font: &Path, path_label: &str) -> String {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("otc"));
     format!(
-        "{owner}: {stem}{path_label} ({})",
+        "{owner}: {stem} [{path:x}] ({})",
         if opentype { "OpenType" } else { "TrueType" }
     )
+}
+
+/// `font` as Windows compares it: absolute and normalised, with `\` separators, case-folded.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn path_key(font: &Path) -> String {
+    let path = std::path::absolute(font).unwrap_or_else(|_| font.to_path_buf());
+    crate::fsx::normalize(&path)
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_lowercase()
 }
 
 #[cfg(windows)]
@@ -183,23 +206,33 @@ mod windows {
         Ok(())
     }
 
-    /// Unloads `font` and removes its listing, ignoring either one that isn't there.
-    /// The listing is removed only while it still points at `font`.
+    /// Unloads `font` and removes its listings, ignoring either one that isn't there.
+    ///
+    /// A listing goes only when it belongs to `owner` and points at `font`, however the path is
+    /// spelled.
     pub(super) fn unregister(owner: &str, font: &Path) {
         // SAFETY: a NUL-terminated wide path that outlives the call.
         unsafe {
             RemoveFontResourceW(wide(font).as_ptr());
         }
-        if let Ok(key) = windows_registry::CURRENT_USER.open(FONTS_KEY) {
-            let path = font.to_string_lossy();
-            for name in [
-                super::listed_name(owner, font),
-                super::legacy_name(owner, font),
-            ] {
-                if key.get_string(&name).ok().as_deref() == Some(path.as_ref()) {
-                    let _ = key.remove_value(&name);
-                }
-            }
+        let Ok(key) = windows_registry::CURRENT_USER.open(FONTS_KEY) else {
+            return;
+        };
+        let Ok(values) = key.values() else {
+            return;
+        };
+        let prefix = format!("{owner}: ");
+        let wanted = super::path_key(font);
+        let listed: Vec<String> = values
+            .filter(|(name, data)| {
+                name.starts_with(&prefix)
+                    && String::try_from(data.clone())
+                        .is_ok_and(|path| super::path_key(Path::new(&path)) == wanted)
+            })
+            .map(|(name, _)| name)
+            .collect();
+        for name in listed {
+            let _ = key.remove_value(&name);
         }
     }
 
@@ -242,6 +275,16 @@ mod tests {
             listed_name("fonts", Path::new("C:/f/A/Regular.ttf")),
             listed_name("fonts", Path::new("C:/f/B/Regular.ttf"))
         );
+    }
+
+    #[test]
+    fn two_spellings_of_one_font_list_alike() {
+        if cfg!(windows) {
+            assert_eq!(
+                listed_name("fonts", Path::new("C:/f/A/../A/Regular.ttf")),
+                listed_name("fonts", Path::new(r"c:\F\a\Regular.ttf"))
+            );
+        }
     }
 
     #[test]

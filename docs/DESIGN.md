@@ -687,3 +687,14 @@ code and the complete resulting file tree (including binary payloads). Covered:
    That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
    searching needs `--allow-installers`, so `git clone && vendor sync` cannot run anything.
+   A lockfile travels with its project, so it never authorizes anything destructive outside the
+   dependency folder. vendor keeps a local ownership record per dependency, keyed on a hash of
+   the canonical config path and the dependency's name (`ownership.rs`, under
+   `%LOCALAPPDATA%\vendorfiles` or `$XDG_STATE_HOME/vendorfiles`). It lists the Apps & Features
+   key, MSIX family or Linux package an install created, the Start-menu shortcuts written, and
+   the fonts registered. `uninstall` runs an uninstaller only when that record names the program;
+   otherwise, and for an `installed` block written on another system, it forgets the program
+   with a note. A program vendor found installed, or only upgraded, is tracked in the lockfile
+   but never recorded, so it stays the user's. Moving the workspace loses its records, and vendor
+   then leaves those things alone. Installs from builds before the record existed are treated
+   the same way: unowned, with the note saying so.

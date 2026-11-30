@@ -33,6 +33,7 @@ pub mod installer;
 pub mod lockfile;
 pub mod model;
 pub mod ops;
+pub mod ownership;
 pub mod progress;
 pub mod registry;
 pub mod remote_zip;

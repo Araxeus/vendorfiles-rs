@@ -135,6 +135,16 @@ pub fn expand_home(path: &str) -> String {
     )
 }
 
+/// An XDG base folder: the variable `var` when it holds an absolute path, else `fallback` under
+/// the home folder. The spec says to ignore a relative value.
+#[must_use]
+pub fn xdg_folder(var: &str, fallback: &str) -> PathBuf {
+    std::env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(expand_home(fallback)))
+}
+
 /// Whether `text` begins with a plain drive root such as `C:\`.
 fn starts_with_drive(text: &str) -> bool {
     let mut chars = text.chars();

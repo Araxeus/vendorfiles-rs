@@ -5,8 +5,7 @@
 //! files can't do. It needs root, so the command goes through `sudo` unless vendor already runs as
 //! root, and `sudo` may ask for a password on the terminal.
 
-use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use super::{Installed, InstallerKind, Outcome};
@@ -303,13 +302,13 @@ pub fn install(path: &Path, reinstall: bool) -> Result<Outcome> {
         package: Some(package.clone()),
     };
     let path = std::path::absolute(path)?;
-    if !reinstall
-        && installed_versions(manager, &package).contains(&staged_version(manager, &path)?)
-    {
+    let before = installed_versions(manager, &package);
+    if !reinstall && before.contains(&staged_version(manager, &path)?) {
         return Ok(Outcome {
             installed,
             reboot: false,
             ran: false,
+            preexisting: true,
         });
     }
     // An absolute path holds a `/`, which apt needs to read a file.
@@ -318,6 +317,7 @@ pub fn install(path: &Path, reinstall: bool) -> Result<Outcome> {
         installed,
         reboot: false,
         ran: true,
+        preexisting: !before.is_empty(),
     })
 }
 
@@ -333,7 +333,8 @@ pub fn is_present(installed: &Installed) -> bool {
     !installed_versions(manager, package).is_empty()
 }
 
-fn remove(installed: &Installed) -> Result<()> {
+/// Removes the package an install recorded, when it is still installed.
+pub fn remove(installed: &Installed) -> Result<()> {
     let (Some(manager), Some(package)) = (
         installed.display_name.as_deref().and_then(Manager::named),
         installed.package.as_deref(),
@@ -344,87 +345,6 @@ fn remove(installed: &Installed) -> Result<()> {
         return Ok(());
     }
     run_as_root(manager.program(), &manager.remove_args(package))
-}
-
-/// The local record for a workspace dependency. Project lockfiles can travel between machines
-/// and do not authorize removing a system package.
-fn ownership_path(config: &Path, name: &str) -> Result<PathBuf> {
-    use sha2::{Digest, Sha256};
-
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .unwrap_or_else(|| PathBuf::from(crate::fsx::expand_home("~/.local/state")));
-    if !state.is_absolute() {
-        return Err(
-            std::io::Error::other("could not locate the user's package ownership state").into(),
-        );
-    }
-    let config = std::fs::canonicalize(config)?;
-    let mut digest = Sha256::new();
-    digest.update(config.as_os_str().as_encoded_bytes());
-    digest.update([0]);
-    digest.update(name);
-    Ok(state
-        .join("vendorfiles")
-        .join("packages")
-        .join(format!("{:x}.json", digest.finalize())))
-}
-
-/// Records a package installed by this workspace. An already present build grants no ownership.
-pub async fn record(config: &Path, name: &str, installed: &Installed) -> Result<()> {
-    let path = ownership_path(config, name)?;
-    let data = serde_json::to_string(installed).map_err(|error| VendorError::SerializeConfig {
-        path: path.display().to_string(),
-        message: error.to_string(),
-    })?;
-    crate::lockfile::write_string(&path, &data).await
-}
-
-/// Removes a package only when the local installation record matches. Returns whether that
-/// record existed. With `keep`, forgets ownership and leaves the package installed.
-pub async fn uninstall_owned(
-    config: &Path,
-    name: &str,
-    installed: Installed,
-    keep: bool,
-) -> Result<bool> {
-    let path = ownership_path(config, name)?;
-    uninstall_recorded(path, installed, keep).await
-}
-
-/// Whether this workspace's ownership record matches `installed`, so uninstalling removes the
-/// package.
-pub async fn owns(config: &Path, name: &str, installed: &Installed) -> bool {
-    let Ok(path) = ownership_path(config, name) else {
-        return false;
-    };
-    tokio::fs::read_to_string(&path)
-        .await
-        .ok()
-        .and_then(|data| serde_json::from_str::<Installed>(&data).ok())
-        .is_some_and(|recorded| &recorded == installed)
-}
-
-async fn uninstall_recorded(path: PathBuf, installed: Installed, keep: bool) -> Result<bool> {
-    let data = match tokio::fs::read_to_string(&path).await {
-        Ok(data) => data,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(source) => return Err(VendorError::ReadFile { path, source }),
-    };
-    if serde_json::from_str::<Installed>(&data).ok().as_ref() != Some(&installed) {
-        return Ok(false);
-    }
-    if !keep {
-        tokio::task::spawn_blocking(move || remove(&installed))
-            .await
-            .map_err(|error| VendorError::Http(error.to_string()))??;
-    }
-    match tokio::fs::remove_file(&path).await {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(true),
-        Err(source) => Err(VendorError::WriteFile { path, source }),
-    }
 }
 
 #[cfg(test)]
@@ -481,43 +401,6 @@ mod tests {
         let builds: Vec<_> = versions.lines().filter_map(parse_installed).collect();
         assert_eq!(builds, ["0:1.0-1|x86_64", "0:1.0-2|x86_64"]);
         assert!(!builds.contains(&"0:1.0-3|x86_64"));
-    }
-
-    #[tokio::test]
-    async fn removal_requires_a_matching_local_record() {
-        use super::{Installed, InstallerKind, uninstall_recorded};
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("package.json");
-        let installed = Installed {
-            kind: InstallerKind::Package,
-            uninstall_key: None,
-            display_name: Some("apt".to_owned()),
-            package: Some("example".to_owned()),
-        };
-        assert!(
-            !uninstall_recorded(path.clone(), installed.clone(), false)
-                .await
-                .unwrap()
-        );
-        let other = Installed {
-            package: Some("other".to_owned()),
-            ..installed.clone()
-        };
-        std::fs::write(&path, serde_json::to_string(&other).unwrap()).unwrap();
-        assert!(
-            !uninstall_recorded(path.clone(), installed.clone(), false)
-                .await
-                .unwrap()
-        );
-        assert!(path.exists());
-        std::fs::write(&path, serde_json::to_string(&installed).unwrap()).unwrap();
-        assert!(
-            uninstall_recorded(path.clone(), installed, true)
-                .await
-                .unwrap()
-        );
-        assert!(!path.exists());
     }
 
     #[test]

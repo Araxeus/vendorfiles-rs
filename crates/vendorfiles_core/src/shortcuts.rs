@@ -7,6 +7,9 @@
 //!
 //! The lockfile lists every shortcut written by its file name in the menu folder, so an update
 //! or an uninstall removes exactly those, and a lock from another machine names the same files.
+//! A lockfile can come from anywhere, so a shortcut is only removed when it is provably vendor's:
+//! a `.desktop` entry carries its owner's marker, and a `.lnk` is listed in this machine's
+//! [ownership record](crate::ownership).
 
 use std::path::{Path, PathBuf};
 
@@ -14,6 +17,7 @@ use serde::Deserialize;
 
 use crate::error::{Result, VendorError};
 use crate::fsx::expand_home;
+use crate::ownership::{Owner, ownership_key};
 
 /// One shortcut: the name a menu shows, and the file it starts, relative to the dependency folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,13 +126,7 @@ pub fn menu_folder() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return None;
     }
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .filter(|data| !data.is_empty())
-        .map_or_else(
-            || PathBuf::from(expand_home("~/.local/share")),
-            PathBuf::from,
-        );
-    Some(data.join("applications"))
+    Some(crate::fsx::xdg_folder("XDG_DATA_HOME", "~/.local/share").join("applications"))
 }
 
 /// The file name `shortcut` of dependency `owner` takes in the menu folder.
@@ -182,13 +180,7 @@ pub fn targets(shortcuts: &[Shortcut]) -> Vec<String> {
 }
 
 fn owner_marker(config: &Path, owner: &str) -> String {
-    use sha2::{Digest, Sha256};
-
-    let mut digest = Sha256::new();
-    digest.update(config.as_os_str().as_encoded_bytes());
-    digest.update([0]);
-    digest.update(owner);
-    format!("X-Vendor-Owner={:x}", digest.finalize())
+    format!("X-Vendor-Owner={}", ownership_key(config, owner))
 }
 
 /// The path of a shortcut the lockfile lists by `name`, or `None` for a name that is not a
@@ -211,8 +203,8 @@ fn listed_path(menu: &Path, name: &str) -> Option<PathBuf> {
 /// # Errors
 ///
 /// [`VendorError::ShortcutTaken`] when a shortcut's path holds someone else's file, and an I/O
-/// error when one can't be written. Either way the shortcuts written before it are removed, so a
-/// failure leaves none behind.
+/// error when one can't be written or recorded. Either way the shortcuts written before it are
+/// removed, so a failure leaves none behind.
 pub fn write(
     owner: &str,
     config: &Path,
@@ -222,8 +214,20 @@ pub fn write(
     let Some(menu) = menu_folder().filter(|_| !shortcuts.is_empty()) else {
         return Ok(Vec::new());
     };
-    std::fs::create_dir_all(&menu)?;
+    let record = Owner::new(config, owner)?;
     let marker = owner_marker(config, owner);
+    write_in(&menu, &record, &marker, owner, folder, shortcuts)
+}
+
+fn write_in(
+    menu: &Path,
+    record: &Owner,
+    marker: &str,
+    owner: &str,
+    folder: &Path,
+    shortcuts: &[Shortcut],
+) -> Result<Vec<String>> {
+    std::fs::create_dir_all(menu)?;
     let mut written: Vec<String> = Vec::new();
     for shortcut in shortcuts {
         let name = file_name(owner, shortcut);
@@ -238,14 +242,24 @@ pub fn write(
                 &path,
                 &crate::fsx::anchor(folder, &shortcut.target),
                 &shortcut.name,
-                &marker,
+                marker,
             )
         };
+        let made = made.and_then(|()| {
+            written.push(name.clone());
+            record.update(|record| {
+                if !record.shortcuts.contains(&name) {
+                    record.shortcuts.push(name);
+                }
+            })
+        });
         if let Err(error) = made {
-            remove_in(&menu, &marker, &written);
+            for name in &written {
+                let _ = std::fs::remove_file(menu.join(name));
+            }
+            let _ = record.update(|record| record.shortcuts.retain(|name| !written.contains(name)));
             return Err(error);
         }
-        written.push(name);
     }
     Ok(written)
 }
@@ -259,17 +273,32 @@ pub fn remove(owner: &str, config: &Path, names: &[String]) {
     let Some(menu) = menu_folder() else {
         return;
     };
-    remove_in(&menu, &owner_marker(config, owner), names);
+    let record = Owner::new(config, owner).ok();
+    remove_in(&menu, record.as_ref(), &owner_marker(config, owner), names);
     if cfg!(windows) && !names.is_empty() {
         let _ = std::fs::remove_dir(&menu);
     }
 }
 
-fn remove_in(menu: &Path, marker: &str, names: &[String]) {
-    for path in names.iter().filter_map(|name| listed_path(menu, name)) {
-        if cfg!(windows) || owns_desktop_entry(&path, marker) {
+fn remove_in(menu: &Path, record: Option<&Owner>, marker: &str, names: &[String]) {
+    let recorded = record
+        .map(|record| record.load().shortcuts)
+        .unwrap_or_default();
+    for name in names {
+        let Some(path) = listed_path(menu, name) else {
+            continue;
+        };
+        let ours = if cfg!(windows) {
+            recorded.contains(name)
+        } else {
+            owns_desktop_entry(&path, marker)
+        };
+        if ours {
             let _ = std::fs::remove_file(path);
         }
+    }
+    if let Some(record) = record {
+        let _ = record.update(|record| record.shortcuts.retain(|name| !names.contains(name)));
     }
 }
 
@@ -466,5 +495,35 @@ mod tests {
         std::fs::write(&path, format!("[Desktop Entry]\n{owner}\n")).unwrap();
         assert!(!super::owns_desktop_entry(&path, &other));
         assert!(super::owns_desktop_entry(&path, &owner));
+    }
+
+    #[test]
+    fn a_shortcut_goes_only_when_this_machine_wrote_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let menu = directory.path().join("menu");
+        let folder = directory.path().join("app");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("app.exe"), "").unwrap();
+        let record = crate::ownership::Owner::at(directory.path().join("record.json"));
+        let marker = super::owner_marker(&directory.path().join("vendor.json"), "app");
+        let names = super::write_in(
+            &menu,
+            &record,
+            &marker,
+            "app",
+            &folder,
+            &[shortcut("App", "app.exe")],
+        )
+        .unwrap();
+        assert_eq!(record.load().shortcuts, names);
+
+        // A cloned project's lockfile names the same file, with no record of writing it.
+        let stranger = crate::ownership::Owner::at(directory.path().join("other.json"));
+        super::remove_in(&menu, Some(&stranger), "X-Vendor-Owner=0", &names);
+        assert!(menu.join(&names[0]).exists());
+
+        super::remove_in(&menu, Some(&record), &marker, &names);
+        assert!(!menu.join(&names[0]).exists());
+        assert_eq!(record.load().shortcuts, Vec::<String>::new());
     }
 }

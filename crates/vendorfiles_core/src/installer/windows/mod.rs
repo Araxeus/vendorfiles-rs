@@ -66,6 +66,7 @@ pub fn install(
             },
             reboot: false,
             ran: false,
+            preexisting: true,
         });
     }
 
@@ -150,6 +151,9 @@ fn run_install(
         }
     }
     Ok(Outcome {
+        preexisting: entry
+            .as_ref()
+            .is_some_and(|entry| before.contains_key(&entry.key)),
         installed: Installed {
             kind,
             uninstall_key: entry.as_ref().map(|e| e.key.clone()),
@@ -639,6 +643,7 @@ fn install_msix(name: &str, path: &Path) -> Result<Outcome> {
         name: name.to_owned(),
         message: "the package has no identity in its manifest".to_owned(),
     })?;
+    let preexisting = msix_present(&package);
     powershell(
         name,
         &format!(
@@ -655,6 +660,7 @@ fn install_msix(name: &str, path: &Path) -> Result<Outcome> {
         },
         reboot: false,
         ran: true,
+        preexisting,
     })
 }
 

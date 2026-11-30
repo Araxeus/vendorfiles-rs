@@ -66,29 +66,15 @@ impl Session {
         let lockfile = read_lockfile(&lockfile_path).await.ok();
         let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single).await;
         if let Some(installed) = owned.installed.clone() {
-            if cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package {
-                let recorded = installer::package::uninstall_owned(
-                    &self.workspace.file.settings.path,
-                    name,
-                    installed,
-                    keep,
-                )
-                .await
-                .inspect_err(|error| progress.failed(&error.brief()))?;
-                if !keep && !recorded {
-                    progress.note(
-                        "Leaving the system package installed because this workspace has no local ownership record"
-                            .to_owned(),
-                    );
-                }
-            } else if !keep {
+            if !keep {
                 progress.status("running uninstaller");
-                let program = name.to_owned();
-                tokio::task::spawn_blocking(move || installer::uninstall(&program, &installed))
+            }
+            let removal =
+                installer::uninstall(&self.workspace.file.settings.path, name, installed, keep)
                     .await
-                    .map_err(|error| VendorError::Http(error.to_string()))
-                    .and_then(|outcome| outcome)
                     .inspect_err(|error| progress.failed(&error.brief()))?;
+            if let installer::Removal::Forgotten(Some(note)) = removal {
+                progress.note(note);
             }
         }
         if !keep {
@@ -100,9 +86,8 @@ impl Session {
                 );
             }
             let fonts = dependency.installs_fonts();
-            if fonts {
-                crate::fonts::unregister(name, &owned.paths());
-            }
+            let fallback = if fonts { owned.paths() } else { Vec::new() };
+            crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback);
             owned
                 .delete()
                 .await
@@ -148,7 +133,8 @@ pub struct UninstallPlan {
     pub program: Option<String>,
     /// Where the system records that program: its Apps & Features key, or its package name.
     pub registered: Option<String>,
-    /// A Linux package this workspace has no ownership record for, which stays installed.
+    /// A program or package vendor has no record of installing here for this workspace, which
+    /// stays installed.
     pub unowned_package: Option<String>,
     /// Menu shortcuts that would go.
     pub shortcuts: Vec<PathBuf>,
@@ -205,21 +191,14 @@ impl Session {
         }
 
         if let Some(installed) = owned.installed.clone() {
-            let shown = installed
-                .display_name
-                .clone()
-                .or_else(|| installed.package.clone())
-                .unwrap_or_else(|| name.to_owned());
-            let package =
-                cfg!(target_os = "linux") && installed.kind == installer::InstallerKind::Package;
-            if package
-                && !installer::package::owns(&self.workspace.file.settings.path, name, &installed)
-                    .await
+            let shown = installed.shown().unwrap_or(name).to_owned();
+            if installer::runs_here(installed.kind)
+                && installer::owns(&self.workspace.file.settings.path, name, &installed).await
             {
-                plan.unowned_package = Some(shown);
-            } else {
                 plan.program = Some(shown);
                 plan.registered = installed.uninstall_key.or(installed.package);
+            } else {
+                plan.unowned_package = Some(shown);
             }
         }
         if let Some(locked) = locked {
