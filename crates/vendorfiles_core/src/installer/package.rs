@@ -54,21 +54,34 @@ impl Manager {
         }
     }
 
-    /// The arguments that install the package file at `path`.
+    /// The arguments that install the package file at `path`, over the same build when
+    /// `reinstall` is set.
     ///
-    /// apt needs a path with a `/` to read a file rather than look a name up. zypper refuses an
-    /// unsigned local package without its flag, as dnf already allows one.
-    fn install_args(self, path: &Path) -> Vec<String> {
+    /// apt needs a path with a `/` to read a file rather than look a name up. apt and zypper take
+    /// an older build only when told to. zypper refuses an unsigned local package without its
+    /// flag, as dnf already allows one. dnf installs no older build over a newer one.
+    fn install_args(self, path: &Path, reinstall: bool) -> Vec<String> {
         let file = path.display().to_string();
-        match self {
-            Self::Apt | Self::Dnf => vec!["install".into(), "-y".into(), file],
+        let mut args: Vec<String> = match self {
+            Self::Apt => vec!["install".into(), "-y".into(), "--allow-downgrades".into()],
+            Self::Dnf if reinstall => vec!["reinstall".into(), "-y".into()],
+            Self::Dnf => vec!["install".into(), "-y".into()],
             Self::Zypper => vec![
                 "--non-interactive".into(),
                 "install".into(),
                 "--allow-unsigned-rpm".into(),
-                file,
+                "--oldpackage".into(),
             ],
+        };
+        if reinstall {
+            match self {
+                Self::Apt => args.push("--reinstall".into()),
+                Self::Zypper => args.push("--force".into()),
+                Self::Dnf => {}
+            }
         }
+        args.push(file);
+        args
     }
 
     /// The arguments that remove the package named `package`.
@@ -302,7 +315,8 @@ pub fn install(path: &Path, reinstall: bool) -> Result<Outcome> {
     };
     let path = std::path::absolute(path)?;
     let before = installed_versions(manager, &package);
-    if !reinstall && before.contains(&staged_version(manager, &path)?) {
+    let same = before.contains(&staged_version(manager, &path)?);
+    if !reinstall && same {
         return Ok(Outcome {
             installed,
             reboot: false,
@@ -311,7 +325,10 @@ pub fn install(path: &Path, reinstall: bool) -> Result<Outcome> {
         });
     }
     // An absolute path holds a `/`, which apt needs to read a file.
-    run_as_root(manager.program(), &manager.install_args(&path))?;
+    run_as_root(
+        manager.program(),
+        &manager.install_args(&path, reinstall && same),
+    )?;
     Ok(Outcome {
         installed,
         reboot: false,
@@ -355,15 +372,26 @@ mod tests {
     fn each_manager_installs_a_local_file_without_asking() {
         let path = Path::new("/tmp/x/gh_2.0_amd64.deb");
         assert_eq!(
-            Manager::Apt.install_args(path),
-            ["install", "-y", "/tmp/x/gh_2.0_amd64.deb"]
+            Manager::Apt.install_args(path, false),
+            [
+                "install",
+                "-y",
+                "--allow-downgrades",
+                "/tmp/x/gh_2.0_amd64.deb"
+            ]
+        );
+        assert_eq!(Manager::Apt.install_args(path, true)[3], "--reinstall");
+        assert_eq!(
+            Manager::Dnf.install_args(Path::new("/t/a.rpm"), true),
+            ["reinstall", "-y", "/t/a.rpm"]
         );
         assert_eq!(
-            Manager::Zypper.install_args(Path::new("/t/a.rpm")),
+            Manager::Zypper.install_args(Path::new("/t/a.rpm"), false),
             [
                 "--non-interactive",
                 "install",
                 "--allow-unsigned-rpm",
+                "--oldpackage",
                 "/t/a.rpm"
             ]
         );

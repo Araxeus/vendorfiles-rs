@@ -27,9 +27,15 @@ static EXE_MARKERS: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
 ///
 /// Returns an I/O error when the file cannot be read.
 pub fn detect(path: &Path) -> Result<Option<InstallerKind>> {
-    let mut head = [0u8; 8];
+    let mut head = [0u8; 512];
     let read = File::open(path)?.read(&mut head)?;
     let head = &head[..read];
+    if matches!(
+        crate::archive::sniff(head),
+        Some(crate::archive::ArchiveKind::Deb | crate::archive::ArchiveKind::Rpm)
+    ) {
+        return Ok(Some(InstallerKind::Package));
+    }
     if head.starts_with(&OLE) {
         return Ok(Some(InstallerKind::Msi));
     }

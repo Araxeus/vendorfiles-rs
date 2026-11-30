@@ -17,7 +17,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, FILETIME, GetLastError, INVALID_HANDLE_VALUE, WAIT_TIMEOUT,
+    CloseHandle, FILETIME, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VS_FIXEDFILEINFO, VerQueryValueW,
@@ -104,8 +104,16 @@ pub fn run(
             return Err(io::Error::other("the shell started no process to wait on"));
         }
 
-        while WaitForSingleObject(info.hProcess, 1000) == WAIT_TIMEOUT {
-            waiting();
+        loop {
+            match WaitForSingleObject(info.hProcess, 1000) {
+                WAIT_TIMEOUT => waiting(),
+                WAIT_OBJECT_0 => break,
+                _ => {
+                    let error = io::Error::last_os_error();
+                    CloseHandle(info.hProcess);
+                    return Err(error);
+                }
+            }
         }
         let mut code = 0u32;
         let read = GetExitCodeProcess(info.hProcess, &raw mut code);

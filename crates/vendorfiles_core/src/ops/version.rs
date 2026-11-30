@@ -221,8 +221,14 @@ impl Session {
         // An installer keeps no files. It is in place while the program it installed is, so one
         // removed through Settings is installed again.
         if dependency.installer.is_some() {
-            return !locked.files.is_empty()
-                || !locked.installed.as_ref().is_some_and(installer::is_present);
+            // The lookup runs `dpkg-query` or reads the registry, so it stays off the runtime.
+            let installed = locked.installed.clone();
+            let present = tokio::task::spawn_blocking(move || {
+                installed.as_ref().is_some_and(installer::is_present)
+            })
+            .await
+            .unwrap_or(false);
+            return !locked.files.is_empty() || !present;
         }
         // Folders and patterns are checked against what they matched at install, re-rendered through
         // the current destinations. A changed destination renders differently and reinstalls.
