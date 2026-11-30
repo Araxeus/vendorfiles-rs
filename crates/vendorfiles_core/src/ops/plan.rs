@@ -39,7 +39,7 @@ pub enum PlannedInstaller {
     None,
     /// It runs one.
     Runs,
-    /// It would, but the config is not the user's own.
+    /// It would, but the config is not trusted.
     Refused,
 }
 
@@ -70,6 +70,9 @@ pub struct InstallPlan {
     pub shortcuts: Vec<PathBuf>,
     /// Files the last install left that this one would delete without writing again.
     pub removed: Vec<PathBuf>,
+    /// Where it would write outside its config's folder, which needs trust first. Empty for a
+    /// trusted config.
+    pub untrusted: Vec<PathBuf>,
 }
 
 impl InstallPlan {
@@ -172,6 +175,10 @@ impl Session {
                 .unwrap_or_default()
         };
 
+        let need = (!up_to_date)
+            .then(|| self.untrusted(&dependency, &folder, &lockfile_path, &downloads))
+            .flatten();
+
         Ok(InstallPlan {
             name: dependency.name.clone(),
             link: dependency.link().into_owned(),
@@ -180,10 +187,10 @@ impl Session {
             folder,
             up_to_date,
             config_change,
-            installer: match (installer, self.trust) {
+            installer: match (installer, &need) {
                 (false, _) => PlannedInstaller::None,
-                (true, true) => PlannedInstaller::Runs,
-                (true, false) => PlannedInstaller::Refused,
+                (true, None) => PlannedInstaller::Runs,
+                (true, Some(_)) => PlannedInstaller::Refused,
             },
             downloads,
             links,
@@ -192,7 +199,33 @@ impl Session {
                 .filter_map(|name| crate::shortcuts::location(name))
                 .collect(),
             removed,
+            untrusted: need.map(|need| need.outside).unwrap_or_default(),
         })
+    }
+
+    /// What installing `dependency` needs trust for, or `None` when the config is trusted or
+    /// the user trusted exactly this before.
+    fn untrusted(
+        &self,
+        dependency: &Dependency,
+        folder: &Path,
+        lockfile_path: &Path,
+        downloads: &[PlannedDownload],
+    ) -> Option<crate::trust::Need> {
+        if self.trust {
+            return None;
+        }
+        let config = &self.workspace.file.settings.path;
+        let writes = [folder.to_path_buf(), lockfile_path.to_path_buf()]
+            .into_iter()
+            .chain(
+                downloads
+                    .iter()
+                    .flat_map(|download| &download.outputs)
+                    .map(|output| crate::fsx::anchor(folder, output)),
+            );
+        let project = config.parent().unwrap_or_else(|| Path::new("."));
+        crate::trust::Need::of(dependency, project, writes).filter(|need| !need.is_recorded(config))
     }
 
     /// Plans every dependency the way `sync` or `update` would treat it, in config order.

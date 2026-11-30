@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::error::Result;
+use crate::error::{Result, VendorError};
 use crate::model::Dependency;
 use crate::ops::install::{Prepared, clear_previous, download};
 use crate::ops::{InstallOptions, Mode, Session};
@@ -175,8 +175,17 @@ impl Session {
         .await;
         // Every check passes before anything is cleared, so no dependency's mistake leaves
         // another half-removed.
+        // Every dependency's need for trust is gathered first, so the user is asked once.
+        let mut untrusted: Option<Box<crate::trust::TrustRequest>> = None;
         for item in &mut prepared {
-            item.preflight().await?;
+            match (item.preflight().await, &mut untrusted) {
+                (Err(VendorError::Untrusted(more)), Some(all)) => all.needs.extend(more.needs),
+                (Err(VendorError::Untrusted(first)), None) => untrusted = Some(first),
+                (checked, _) => checked?,
+            }
+        }
+        if let Some(request) = untrusted {
+            return Err(VendorError::Untrusted(request));
         }
         // A dependency whose folders and lockfile no other one touches clears on its own task,
         // just before its download, so another's failure never leaves it deleted. The rest clear

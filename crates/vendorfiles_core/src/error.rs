@@ -305,19 +305,8 @@ pub enum VendorError {
     )]
     InstallerSelects { name: String, key: String },
 
-    #[error(
-        "{name} runs an installer, and {path} is not your global config, so vendor will not run it. Pass --trust to run it anyway"
-    )]
-    InstallersNotAllowed { name: String, path: String },
-
-    #[error(
-        "{name} would write {path}, outside the folder of {config}. That config is not your global config, so vendor keeps it to its own folder. Pass --trust to trust it"
-    )]
-    OutsideProject {
-        name: String,
-        path: PathBuf,
-        config: String,
-    },
+    #[error("{}", untrusted(.0))]
+    Untrusted(Box<crate::trust::TrustRequest>),
 
     #[error("vendorDependencies.{name}.bin: '{entry}' {reason}")]
     InvalidBin {
@@ -792,6 +781,25 @@ impl VendorError {
             .trim_end()
             .to_owned()
     }
+}
+
+/// What a config that is not the user's own would do, and how to let it.
+fn untrusted(request: &crate::trust::TrustRequest) -> String {
+    let list = |items: Vec<String>| items.join(", ");
+    let mut does = Vec::new();
+    let outside: Vec<String> = request.outside().map(|p| p.display().to_string()).collect();
+    if !outside.is_empty() {
+        does.push(format!("writes outside its folder: {}", list(outside)));
+    }
+    let installers: Vec<String> = request.installers().map(str::to_owned).collect();
+    if !installers.is_empty() {
+        does.push(format!("runs installers for: {}", list(installers)));
+    }
+    format!(
+        "{} {}. It is not your own config, so vendor does not trust it. Pass --trust to trust it for this run",
+        request.config.display(),
+        does.join(", and ")
+    )
 }
 
 /// `: reason` after an installer's exit code, or nothing when the code has no known meaning.

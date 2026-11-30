@@ -20,8 +20,17 @@ fn command(dir: &Path, args: &[&str]) -> Command {
         .env_remove("PWD")
         .env_remove("NO_COLOR")
         .env("GITHUB_TOKEN", "")
-        .env("VENDOR_NO_KEYRING", "1");
+        .env("VENDOR_NO_KEYRING", "1")
+        .env("VENDOR_STATE_DIR", state_dir());
     command
+}
+
+/// The local state folder every run in this process shares, away from the real one.
+fn state_dir() -> &'static Path {
+    static STATE: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    STATE
+        .get_or_init(|| tempfile::tempdir().expect("temp dir"))
+        .path()
 }
 
 /// Runs the built binary in `dir` and returns its output.
@@ -221,7 +230,7 @@ fn expected_help(name: &str) -> String {
 }
 
 /// What `--trust` says in every help screen that lists it.
-const TRUST: &str = "Trust a config that is not your own: run installers, write outside it";
+const TRUST: &str = "Trust this config for this run: run installers, write outside its folder";
 const DRY_RUN: &str = "Print what";
 
 /// The root help's deltas from the reference.
@@ -2914,7 +2923,7 @@ const INSTALLER_CONFIG: &str = r#"{"vendorDependencies":{"tool":{
     "files":{"{url}":"setup.exe"},"install":"installer"
 }}}"#;
 
-const REFUSED: &str = "is not your global config, so vendor will not run it";
+const REFUSED: &str = "runs installers for: tool";
 
 #[test]
 fn a_project_config_found_by_searching_may_not_run_installers() {
@@ -2965,7 +2974,7 @@ fn an_installer_entry_must_name_exactly_one_file() {
 // Writing and deleting outside the project
 // ---------------------------------------------------------------------------------------
 
-const OUTSIDE: &str = "outside the folder of";
+const OUTSIDE: &str = "writes outside its folder";
 
 /// A `project` folder inside a temporary root, with `config` as its `vendor.json`.
 fn nested_project(config: &serde_json::Value) -> (tempfile::TempDir, std::path::PathBuf) {
@@ -3012,6 +3021,71 @@ fn a_project_config_may_not_write_outside_its_folder() {
             std::fs::remove_file(root.path().join(written)).unwrap();
         }
     }
+}
+
+/// Records, as a yes at the prompt would, that the user trusts `project`'s `tool` to write
+/// `outside`.
+fn record_trust(project: &Path, outside: &[&str]) {
+    let config = resolved_config(project);
+    let config = Path::new(config.trim_end());
+    let root = config.parent().unwrap().parent().unwrap();
+    let need = vendorfiles_core::trust::Need {
+        name: "tool".to_owned(),
+        outside: outside.iter().map(|path| root.join(path)).collect(),
+        installer: None,
+    };
+    let key = vendorfiles_core::ownership::ownership_key(config, "tool");
+    let owned = state_dir().join("owned");
+    std::fs::create_dir_all(&owned).unwrap();
+    let record = serde_json::json!({ "trusted": need.hash() });
+    std::fs::write(owned.join(format!("{key}.json")), record.to_string()).unwrap();
+}
+
+#[test]
+fn a_recorded_trust_lets_the_config_write_what_it_covers_and_no_more() {
+    let base = serve_text("payload");
+    let files = |outputs: &[&str]| {
+        let files: Vec<_> = outputs
+            .iter()
+            .map(|output| serde_json::json!({ format!("{base}/{output}"): format!("../../../{output}") }))
+            .collect();
+        serde_json::json!({ "vendorDependencies": { "tool": {
+            "url": format!("{base}/f.txt"), "version": "1", "files": files,
+        }}})
+    };
+    let (root, project) = nested_project(&files(&["a.txt"]));
+    record_trust(&project, &["a.txt"]);
+    let trusted = vendor(&project, &["sync"]);
+    assert_eq!(code(&trusted), 0, "{}", stderr(&trusted));
+    assert!(root.path().join("a.txt").exists());
+
+    // A pull that adds an outside path asks again.
+    std::fs::write(
+        project.join("vendor.json"),
+        files(&["a.txt", "b.txt"]).to_string(),
+    )
+    .unwrap();
+    let changed = vendor(&project, &["sync"]);
+    assert!(stderr(&changed).contains(OUTSIDE), "{}", stderr(&changed));
+    assert!(stderr(&changed).contains("b.txt"));
+    assert!(stderr(&changed).contains("--trust"));
+    assert_eq!(code(&changed), 1);
+    assert!(!root.path().join("b.txt").exists());
+}
+
+#[test]
+fn dry_run_lists_what_needs_trust_and_asks_nothing() {
+    let base = serve_text("payload");
+    let config = serde_json::json!({ "vendorDependencies": { "tool": {
+        "url": format!("{base}/f.txt"), "version": "1", "files": [{ "{url}": "../../../escape.txt" }],
+    }}});
+    let (root, project) = nested_project(&config);
+    let out = vendor(&project, &["sync", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(printed.contains("escape.txt"), "{printed}");
+    assert!(printed.contains("until you trust this config"), "{printed}");
+    assert!(!root.path().join("escape.txt").exists());
 }
 
 #[test]

@@ -30,6 +30,10 @@ pub struct Record {
     /// The fonts registered, by full path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fonts: Vec<PathBuf>,
+    /// A hash of what the user trusted this dependency of a config that is not their own to do.
+    /// See [`crate::trust`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<String>,
 }
 
 impl Record {
@@ -70,8 +74,14 @@ pub fn ownership_key(config: &Path, name: &str) -> String {
     format!("{:x}", digest.finalize())
 }
 
-/// The folder vendor keeps its local state in.
+/// The folder vendor keeps its local state in. `VENDOR_STATE_DIR` replaces it, for tests.
 fn state_folder() -> Result<PathBuf> {
+    if let Some(folder) = std::env::var_os("VENDOR_STATE_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Ok(folder);
+    }
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)

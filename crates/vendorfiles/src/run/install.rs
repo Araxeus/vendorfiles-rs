@@ -381,7 +381,7 @@ async fn install(
         .await;
     }
 
-    Box::pin(session.install(dependency, options)).await?;
+    super::trusting!(Box::pin(session.install(dependency.clone(), options.clone())).await)?;
     Ok(())
 }
 
@@ -474,7 +474,7 @@ async fn install_listed_url(
         ))
         .await;
     }
-    Box::pin(session.install(dependency, options)).await?;
+    super::trusting!(Box::pin(session.install(dependency.clone(), options.clone())).await)?;
     Ok(())
 }
 

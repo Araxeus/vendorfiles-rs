@@ -42,6 +42,7 @@ pub mod shortcuts;
 pub mod template;
 #[cfg(test)]
 mod test_server;
+pub mod trust;
 pub mod ui;
 pub mod url_source;
 

@@ -180,7 +180,7 @@ fn details(plan: &InstallPlan) -> String {
         line(
             &mut out,
             "installer",
-            "would not run, since this config is not your own. --trust runs it",
+            "would not run until you trust this config. --trust runs it",
         );
     } else if plan.installer == PlannedInstaller::Runs {
         line(
@@ -196,6 +196,14 @@ fn details(plan: &InstallPlan) -> String {
     }
     paths(&mut out, "shortcuts", &plan.shortcuts, &plan.folder);
     paths(&mut out, "deletes", &plan.removed, &plan.folder);
+    paths(&mut out, "outside", &plan.untrusted, &plan.folder);
+    if !plan.untrusted.is_empty() {
+        line(
+            &mut out,
+            "",
+            "would not be written until you trust this config. --trust writes them",
+        );
+    }
     out.trim_end().to_owned()
 }
 

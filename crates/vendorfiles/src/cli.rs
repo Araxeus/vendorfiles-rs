@@ -74,7 +74,7 @@ pub enum Command {
         /// With `--dry-run`, ask the network nothing.
         #[arg(long = "offline")]
         offline: bool,
-        /// Run installers even though the config is not your own.
+        /// Trust this config for this run: run installers, write outside its folder.
         #[arg(long = "trust")]
         trust: bool,
     },
@@ -100,7 +100,7 @@ pub enum Command {
         /// With `--dry-run`, ask the network nothing.
         #[arg(long = "offline")]
         offline: bool,
-        /// Run installers even though the config is not your own.
+        /// Trust this config for this run: run installers, write outside its folder.
         #[arg(long = "trust")]
         trust: bool,
     },
@@ -143,7 +143,7 @@ pub enum Command {
         /// given become the search terms.
         #[arg(long = "list")]
         list: bool,
-        /// Run installers even though the config is not your own.
+        /// Trust this config for this run: run installers, write outside its folder.
         #[arg(long = "trust")]
         trust: bool,
     },

@@ -34,6 +34,7 @@ use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
 use crate::template::{is_release_path, replace_version, strip_release_prefix};
+use crate::trust::{Need, TrustRequest};
 use crate::ui;
 use crate::url_source::{self, UrlSource};
 
@@ -76,8 +77,8 @@ pub struct Prepared {
     save_path: Option<String>,
     /// The config that owns the lock entry, recorded when the lockfile lies outside its folder.
     owner: Option<String>,
-    /// Whether the config may write outside its own folder: it is the user's own, or
-    /// `--trust` vouches for it.
+    /// Whether the config may run installers and write outside its own folder: it is the user's
+    /// own, or `--trust` vouches for it.
     trusted: bool,
     pub version: String,
     pub needs_update: bool,
@@ -87,8 +88,6 @@ pub struct Prepared {
     /// This dependency's line in the display. Shared because the download stage runs on its
     /// own task while `commit` waits to settle the same line.
     pub progress: Arc<progress::Dependency>,
-    /// For an installer that may not run, the config that asked for it.
-    pub refused_installer: Option<String>,
     /// Where an installer is downloaded, outside the dependency folder. Set by [`download`] and
     /// deleted once `commit` has run it.
     pub staging: Option<tempfile::TempDir>,
@@ -119,8 +118,13 @@ impl Prepared {
         if !self.has_work() {
             return Ok(());
         }
-        let checked = self.check().await;
-        checked.map_err(|error| blame(&self.progress, error))
+        // A config that needs trust fails the command as a whole, so no row is blamed for it.
+        match self.check().await {
+            Err(error) if !matches!(error, VendorError::Untrusted(_)) => {
+                Err(blame(&self.progress, error))
+            }
+            checked => checked,
+        }
     }
 
     async fn check(&mut self) -> Result<()> {
@@ -128,21 +132,14 @@ impl Prepared {
         if let Some(error) = self.blocked.take() {
             return Err(error);
         }
-        if let Some(path) = &self.refused_installer {
-            return Err(VendorError::InstallersNotAllowed {
-                name: dependency.name.clone(),
-                path: path.clone(),
-            });
+        if let Some(need) = self.untrusted() {
+            return Err(VendorError::Untrusted(Box::new(TrustRequest {
+                config: self.config_path.clone(),
+                needs: vec![need],
+            })));
         }
         if dependency.installer.is_some() {
             return Ok(());
-        }
-        if let Some(path) = self.outside_project() {
-            return Err(VendorError::OutsideProject {
-                name: dependency.name.clone(),
-                path,
-                config: self.config_path.display().to_string(),
-            });
         }
         // Validation sees only literal outputs. A folder or pattern's are known once expanded.
         if let Some(plan) = &self.plan {
@@ -176,21 +173,19 @@ impl Prepared {
         self.config_path.parent().unwrap_or_else(|| Path::new("."))
     }
 
-    /// The first place an untrusted config would write outside its own folder: the dependency
-    /// folder, the lockfile, or one of the files.
-    fn outside_project(&self) -> Option<PathBuf> {
+    /// What this install needs trust for, or `None` when the config is trusted or the user
+    /// trusted exactly this before.
+    fn untrusted(&self) -> Option<Need> {
         if self.trusted {
             return None;
         }
         let files = lock_files(false, self.plan.as_ref(), &self.dependency, &self.version);
-        std::iter::once(self.folder.clone())
-            .chain(std::iter::once(self.lockfile_path.clone()))
-            .chain(
-                flat_files(&files)
-                    .iter()
-                    .map(|file| anchor(&self.folder, file)),
-            )
-            .find(|path| !path.starts_with(self.project()))
+        let files = flat_files(&files);
+        let writes = [self.folder.clone(), self.lockfile_path.clone()]
+            .into_iter()
+            .chain(files.iter().map(|file| anchor(&self.folder, file)));
+        Need::of(&self.dependency, self.project(), writes)
+            .filter(|need| !need.is_recorded(&self.config_path))
     }
 
     /// The lock entry of an install that has started writing `files` and not finished.
@@ -341,8 +336,6 @@ impl Session {
             self.workspace.config.single_lockfile.is_some(),
         )
         .await;
-        let refused_installer = (dependency.installer.is_some() && !self.trust)
-            .then(|| self.workspace.file.display_path());
         let config_path = self.workspace.file.settings.path.clone();
         let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
         let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
@@ -367,7 +360,6 @@ impl Session {
             needs_update,
             previous,
             progress,
-            refused_installer,
             staging: None,
             plan: None,
             blocked: None,

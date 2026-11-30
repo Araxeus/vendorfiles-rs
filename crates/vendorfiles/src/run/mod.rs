@@ -6,6 +6,7 @@ mod init;
 mod install;
 mod report;
 mod search;
+mod trust;
 
 use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
@@ -19,6 +20,7 @@ use completions::completions;
 use config::{edit_config, list_dependencies};
 use install::{Preview, install_all};
 use search::search;
+use trust::trusting;
 
 /// Answers the commands that need no config file, or only its path.
 ///
@@ -108,6 +110,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     vendorfiles_core::ui::set_pr_mode(flags.pr);
     let json = flags.json;
     vendorfiles_core::ui::set_json_mode(json);
+    trust::allow_asking(cli.plain, flags.pr || json);
 
     let config_location = cli.config;
     let workspace = match Workspace::load(config_location.as_deref()).await {
@@ -237,7 +240,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             if dry_run {
                 report_all(session, &options, offline, false).await?;
             } else {
-                session.sync(options).await?;
+                trusting!(session.sync(options.clone()).await)?;
             }
         }
 
@@ -261,7 +264,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 if dry_run {
                     report_all(session, &options, offline, no_install).await?;
                 } else {
-                    session.sync(options).await?;
+                    trusting!(session.sync(options.clone()).await)?;
                 }
             } else {
                 // Every name is checked before the first one changes anything.
@@ -401,7 +404,10 @@ async fn uninstall_all(
                 // The files changed, so the install clears the old ones, unloading any fonts,
                 // and puts the rest back at the recorded version. The config changes once that
                 // has worked.
-                Box::pin(session.install(entry.resolve(&name)?, InstallOptions::default())).await?;
+                let dependency = entry.resolve(&name)?;
+                trusting!(
+                    Box::pin(session.install(dependency.clone(), InstallOptions::default())).await
+                )?;
                 session
                     .workspace
                     .file
@@ -545,16 +551,12 @@ async fn upgrade_one(
     dependency: vendorfiles_core::Dependency,
     mode: Mode,
 ) -> Result<()> {
-    session
-        .install(
-            dependency,
-            InstallOptions {
-                should_update: true,
-                mode,
-                ..InstallOptions::default()
-            },
-        )
-        .await?;
+    let options = InstallOptions {
+        should_update: true,
+        mode,
+        ..InstallOptions::default()
+    };
+    trusting!(session.install(dependency.clone(), options.clone()).await)?;
     Ok(())
 }
 
