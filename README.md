@@ -1673,8 +1673,12 @@ delete stays deleted until `vendor sync --force`. A dependency that runs an inst
 
 ### Installers
 
-On Windows, vendor can run an installer instead of keeping the file. Set `install: installer` on
-a dependency whose `files` names exactly one download, the setup program:
+vendor can install a program instead of keeping the download:
+
+- On Windows, `install: installer` runs the setup program silently.
+- On Linux, [`install: package`](#linux-packages) hands a `.deb` or `.rpm` to the package manager.
+
+For a Windows installer, `files` must name exactly one download, the setup:
 
 <!-- formats -->
 <details open>
@@ -1720,16 +1724,20 @@ install = 'installer'
 </details>
 <!-- /formats -->
 
-`vendor sync` downloads the setup to a temporary folder, runs it silently, and deletes it. The
-lockfile records the program's Apps & Features entry instead of any files, and `vendor uninstall`
-runs its uninstaller silently. If you remove the program from Settings, the next `vendor sync`
-installs it again. `vendor update` installs a newer release over the old one.
+- `vendor sync` downloads the setup to a temporary folder, runs it, and deletes it.
+- The lockfile records the program's Apps & Features entry instead of files.
+- `vendor update` installs the new release over the old one.
+- `vendor uninstall` runs the program's uninstaller silently.
+- A program you remove from Settings comes back on the next `vendor sync`.
+- A program already installed at the release's version is recorded without running the
+  installer, so no UAC prompt. `vendor sync --force` runs it anyway.
 
-If the program is already installed at the release's version, vendor records that install and
-skips the installer, so adding a program you installed by hand raises no UAC prompt.
-`vendor sync --force` runs the installer anyway.
+Pick programs that don't update themselves. vendor tracks the version it installed, and a
+self-update leaves that record behind.
 
-vendor detects the installer's type from the file:
+#### Installer types
+
+vendor detects the type from the file:
 
 | Type | Installers | Silent switches vendor adds |
 | --- | --- | --- |
@@ -1739,12 +1747,11 @@ vendor detects the installer's type from the file:
 | `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
 | `exe` | anything else | none, so give the switches in `args` |
 
-An `exe` setup often wraps an Inno or NSIS one. To uninstall, vendor checks the Apps & Features
-entry and the uninstaller itself, and uses the Inno or NSIS switches when either matches.
-Otherwise it uses the entry's own quiet command, or warns you that the uninstaller may ask
-something.
+An `exe` setup often wraps an Inno or NSIS one. vendor spots that when uninstalling and uses the
+matching switches. Otherwise it uses the uninstaller's own quiet command, or warns you it may ask
+questions.
 
-`install` also takes an installer type, like `install: inno`, or an object:
+`install` also takes a type, like `install: inno`, or an object:
 
 | Key | What it holds |
 | --- | --- |
@@ -1753,31 +1760,32 @@ something.
 | `scope` | `user` to install for you alone, `machine` for every user. Unset leaves it to the installer |
 | `relaunch` | Whether to close the program if it is running and start it again after. Unset follows `vendorConfig.relaunchPrograms` |
 
-An installer that needs admin rights raises the usual UAC prompt, and vendor waits for it.
-Installers run one at a time, in config order, while the other downloads carry on. An installer
-or uninstaller that runs for 3 minutes may be stuck on a window the silent switches couldn't
-hide, so vendor says so and rings the terminal bell.
+#### While an installer runs
 
-An installer can't replace the files of a program that is running, and many report success
-anyway. So vendor won't install over a running program, and asks you to close it first. Set
-`vendorConfig.relaunchPrograms: true` to have vendor do that for every installer. It asks the
-program to quit the way Windows does at shutdown, installs, and starts it again. An installer's
-own `relaunch` overrides the setting either way. If the program's version hasn't changed after
-the installer exits, the install fails instead of being recorded.
+- One that needs admin rights raises the usual UAC prompt, and vendor waits for it.
+- Installers run one at a time, in config order. Other downloads carry on.
+- After 3 minutes, vendor rings the terminal bell, since the installer may be stuck on a window
+  it couldn't hide.
+
+vendor won't install over a running program, because many installers can't replace its files
+yet still report success. Close the program first, or let vendor do it for every installer:
 
 ```yml
 vendorConfig:
   relaunchPrograms: true
 ```
 
-Running an installer runs code from the internet, so vendor only runs installers from your own
-config, which is the one `-c` names or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points
-at. A config vendor finds by searching, like one in a project you cloned, needs your trust first.
-Until you trust it, its `vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must
-also stay inside the folder that holds it.
+vendor then asks the program to quit the way Windows does at shutdown, installs, and starts it
+again. An installer's own `relaunch` overrides this setting. If the program's version hasn't
+changed afterwards, the install fails.
 
-When such a config would run an installer or write outside its folder, vendor lists what it
-would do and asks once:
+#### Trusting a config
+
+An installer runs code from the internet, so vendor only runs installers from your own config.
+That's the one `-c` names, or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at.
+
+A config vendor finds by searching, like one in a project you cloned, needs your trust before it
+runs installers or writes outside its own folder. vendor lists what it would do and asks once:
 
 ```text
 vendor.json writes outside its folder: ~/.local/bin
@@ -1785,39 +1793,35 @@ and runs installers for: gh
 Trust this config? [y/N]
 ```
 
-vendor remembers a yes on this machine and asks again only when that list changes, like after a
-`git pull` adds a path. `--trust` trusts the config for one run without asking. Without a terminal,
-or with `--plain`, `--json` or `--pr`, vendor does not ask and the command fails, naming
-`--trust`. `--dry-run` never asks, and shows what would need trust.
-
-A lockfile never deletes a file outside the folder it describes unless the config declares that
-file too.
-
-Pick programs that do not update themselves. vendor records the version it installed, and a
-program that updates itself leaves that record behind.
+- A yes is remembered on this machine until that list changes, like after a `git pull` adds a
+  path.
+- `--trust` trusts the config for one run without asking.
+- Without a terminal, or with `--plain`, `--json` or `--pr`, vendor can't ask, so the command
+  fails and names `--trust`.
+- `--dry-run` never asks, and shows what would need trust.
+- Writing outside covers `vendorFolder`, outputs, `singleLockfile` and the lockfile's `savePath`.
+- A lockfile never deletes a file outside its folder unless the config declares that file too.
 
 #### Linux packages
 
 On Linux, `install: package` hands a `.deb` or `.rpm` to the system's package manager instead of
-extracting it. The manager installs the package's dependencies and runs its setup scripts, which
-extracting the files can't do:
+extracting it, so the package's dependencies and setup scripts get installed too:
 
 | Package | Manager | Installs with | Removes with |
 | --- | --- | --- | --- |
 | `.deb` | apt | `apt-get install -y ./file.deb` | `apt-get remove -y <name>` |
 | `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
 
-- It needs root, so vendor runs the manager through `sudo`, which may ask for your password.
-- The lockfile records the package's name, read from the package itself. `vendor uninstall`
-  removes packages this workspace installed on the current machine, using a separate local record.
-  A package removed by hand is installed again by the next `vendor sync`.
-- A package already installed at the downloaded build's full package version and architecture
-  is recorded in the lockfile without running the manager or claiming ownership.
-- Registry entries leave it out, since their targets name an OS and not a distribution. Set it in
-  your own config, where you know which manager your system has. On another system, vendor stops
-  and names the manager it needs.
-- Some packages add their own repository, like Chrome or VS Code. The system then updates them as
-  well as vendor.
+- The manager needs root, so vendor runs it through `sudo`, which may ask for your password.
+- The lockfile records the package's name. A package you remove by hand comes back on the next
+  `vendor sync`.
+- `vendor uninstall` only removes packages this workspace installed on this machine.
+- A package already installed at the same version and architecture is recorded without running
+  the manager, and `vendor uninstall` leaves it alone.
+- Registry entries don't set `install: package`, since they target an OS, not a distribution. Set
+  it in your own config. On a system without the right manager, vendor stops and names the one it
+  needs.
+- Some packages, like Chrome or VS Code, add their own repository, so the system updates them too.
 
 ### Fonts
 
