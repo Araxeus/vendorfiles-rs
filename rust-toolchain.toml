@@ -1,0 +1,6 @@
+# The toolchain CI and releases build with. `rust-version` in Cargo.toml is the floor, checked
+# by the MSRV job.
+[toolchain]
+channel = "1.100.0"
+components = ["clippy", "rustfmt"]
+profile = "minimal"

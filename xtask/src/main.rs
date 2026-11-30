@@ -3,7 +3,6 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod ci;
-mod gh;
 mod readme;
 mod release;
 mod sh;
@@ -36,8 +35,8 @@ enum Command {
     /// Rebuild the Windows launchers that `bin` copies, with nightly, into
     /// `crates/winshim/prebuilt`.
     Shim,
-    /// Bump the workspace version, commit and tag `v{version}`, then push, publish and open a
-    /// draft release - each one asked about, or taken as read from its flag.
+    /// Bump the workspace version, run the CI gate, commit and tag `v{version}`, then push the
+    /// commit and tag. The release workflow builds and publishes from the tag.
     Release(release::Options),
 }
 

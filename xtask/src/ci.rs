@@ -1,24 +1,18 @@
-//! `cargo xtask ci` - every gate `.github/workflows/check.yml` applies, in one command.
-//!
-//! The lint groups are spelled out here even though `[workspace.lints]` already sets them, so
-//! this stays the same gate as the workflow whichever of the two is read.
+//! `cargo xtask ci` - the gates `.github/workflows/check.yml` applies on this platform, in one
+//! command. The static musl build and the MSRV check stay CI-only.
 
 use anyhow::Result;
 
 use crate::sh;
 
-/// The workflow's clippy invocation, argument for argument.
+/// The workflow's clippy invocation. The lint groups live in `[workspace.lints]`.
 const CLIPPY: &[&str] = &[
     "clippy",
+    "--locked",
+    "--workspace",
     "--all-targets",
     "--all-features",
     "--",
-    "-W",
-    "clippy::pedantic",
-    "-W",
-    "clippy::cargo",
-    "-W",
-    "clippy::nursery",
     "-D",
     "warnings",
 ];
@@ -35,21 +29,39 @@ pub fn run() -> Result<()> {
         &root,
         "Checking",
         "cargo",
-        &["check", "--workspace", "--all-targets"],
+        &["check", "--locked", "--workspace", "--all-targets"],
     )?;
     // Without the default `rar` feature, which is the build that needs no C++ compiler.
     sh::run(
         &root,
         "Checking without rar",
         "cargo",
-        &["check", "--package", "vendorfiles", "--no-default-features"],
+        &[
+            "check",
+            "--locked",
+            "--package",
+            "vendorfiles",
+            "--no-default-features",
+        ],
     )?;
     sh::run(&root, "Formatting", "cargo", &["fmt", "--all", "--check"])?;
     sh::run(&root, "Linting", "cargo", CLIPPY)?;
-    sh::run(&root, "Testing", "cargo", &["test", "--workspace"])?;
+    sh::run(
+        &root,
+        "Testing",
+        "cargo",
+        &["test", "--locked", "--workspace"],
+    )?;
     // The launcher builds only with its feature, and only on Windows.
     if cfg!(windows) {
-        let launcher = ["test", "--package", "winshim", "--features", "launcher"];
+        let launcher = [
+            "test",
+            "--locked",
+            "--package",
+            "winshim",
+            "--features",
+            "launcher",
+        ];
         sh::run(&root, "Testing the launcher", "cargo", &launcher)?;
     }
     println!("\nAll checks passed.");

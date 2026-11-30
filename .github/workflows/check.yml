@@ -1,8 +1,8 @@
 name: Check
 
-# Only for changes that reach the build. `registry.yml` is fetched at runtime, so the registry
-# and README workflows cover it. Docs are checked by the README workflow and built by the Site
-# workflow.
+# Only for changes that reach the build, including the schemas the tests read. `registry.yml`
+# is fetched at runtime, so the registry and README workflows cover it. Docs are checked by the
+# README workflow and built by the Site workflow.
 on:
   push:
     branches: [main]
@@ -11,10 +11,21 @@ on:
       - xtask/**
       - Cargo.toml
       - Cargo.lock
+      - rust-toolchain.toml
+      - vendorfiles.schema.json
+      - registry.schema.json
       - .cargo/**
       - .github/workflows/check.yml
   pull_request:
     paths: *code
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Line numbers only: backtraces keep file and line, and the cached target is about 40% smaller.
@@ -30,15 +41,18 @@ jobs:
   test:
     name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -46,19 +60,54 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Cargo check
-        run: cargo check --workspace --all-targets
+        run: cargo check --locked --workspace --all-targets
 
       # The build without the default `rar` feature needs no C++ compiler.
       - name: Cargo check without rar
-        run: cargo check --package vendorfiles --no-default-features
+        run: cargo check --locked --package vendorfiles --no-default-features
+
+      # Each platform lints its own `cfg` code. The lint groups live in `[workspace.lints]`.
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       # winshim's launcher builds only with its feature, and only on Windows.
       - name: Launcher tests
         if: runner.os == 'Windows'
-        run: cargo test --package winshim --features launcher
+        run: cargo test --locked --package winshim --features launcher
+
+  # `rust-version` is what crates.io users build with, so the workspace has to compile on it, not
+  # only on the pinned toolchain.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `RUSTUP_TOOLCHAIN` outranks rust-toolchain.toml for every later step.
+      - name: Install the MSRV toolchain
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$msrv" || { echo "::error::no rust-version in Cargo.toml"; exit 1; }
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: msrv
+
+      - name: Cargo check
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Cargo check without rar
+        run: cargo check --locked --package vendorfiles --no-default-features
 
   # The Linux release binary is statically linked against musl so it runs on distributions
   # older than the runner's glibc (see release.yml). Nothing else builds that target, so
@@ -67,11 +116,14 @@ jobs:
   musl:
     name: Static Linux build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl && rustup default stable
+        run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -106,14 +158,23 @@ jobs:
             exit 1
           fi
 
+      # A dependency bump can add hundreds of KB, so each run reports the release binary's size.
+      - name: Report the binary size
+        run: |
+          size=$(stat -c %s target/x86_64-unknown-linux-musl/release/vendor)
+          echo "Static Linux \`vendor\`: $size bytes ($((size / 1024)) KiB)" >> "$GITHUB_STEP_SUMMARY"
+
   lint:
     name: Format and lints
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -126,26 +187,25 @@ jobs:
       # The README's YAML and TOML examples are generated from the JSON beside them; this fails
       # when they no longer match it.
       - name: README examples
-        run: cargo run -p xtask -- readme --check
+        run: cargo run --locked -p xtask -- readme --check
 
-      - name: Clippy
-        run: >
-          cargo clippy --all-targets --all-features
-          -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery -D warnings
-
+  # Code scanning keeps main's results. A fork PR's token cannot upload them.
   clippy-sarif:
     name: Upload clippy results
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       security-events: write
       actions: read
       contents: read
-    continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -153,14 +213,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install clippy-sarif
-        run: cargo install clippy-sarif sarif-fmt
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: clippy-sarif@0.8.0,sarif-fmt@0.8.0
 
       - name: Clippy (SARIF)
         run: >
-          cargo clippy --all-targets --all-features --message-format=json
-          -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery
+          cargo clippy --locked --workspace --all-targets --all-features --message-format=json
           | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
-        continue-on-error: true
 
       - name: Upload analysis results to GitHub
         uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4

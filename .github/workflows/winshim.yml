@@ -1,16 +1,27 @@
 name: winshim
 
 # The prebuilt shims must be what their source builds to. `cargo xtask shim` builds them
-# reproducibly, so this rebuilds them and fails on any byte that differs.
+# reproducibly, so this rebuilds them and fails on any byte that differs. The shims link
+# `windows-sys`, so a lock change can change their bytes too.
 on:
   push:
     branches: [main]
     paths: &shim
       - crates/winshim/**
       - xtask/src/shim.rs
+      - Cargo.toml
+      - Cargo.lock
       - .github/workflows/winshim.yml
   pull_request:
     paths: *shim
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: winshim-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,14 +30,17 @@ jobs:
   prebuilt:
     name: Prebuilt shims match their source
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install
 
       - name: Rebuild the shims
-        run: cargo xtask shim
+        run: cargo run --locked --package xtask --quiet -- shim
 
       - name: Compare with the committed ones
         shell: bash

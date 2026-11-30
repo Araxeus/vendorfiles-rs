@@ -18,6 +18,14 @@ on:
     - cron: "0 6 * * 1"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: registry-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Line numbers only: backtraces keep file and line, and the cached target is about 40% smaller.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -28,10 +36,13 @@ jobs:
   entries-resolve:
     name: Entries name assets and members that exist
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Rust toolchain
-        run: rustup toolchain install stable --profile minimal && rustup default stable
+        run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -44,4 +55,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >
-          cargo test -p vendorfiles_core --lib registry -- --include-ignored --nocapture
+          cargo test --locked -p vendorfiles_core --lib registry -- --include-ignored --nocapture

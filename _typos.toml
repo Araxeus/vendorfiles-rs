@@ -1,0 +1,16 @@
+# Words typos flags that are right where they stand.
+[default.extend-words]
+# Possessive in test names (`another_entrys_alias`).
+entrys = "entrys"
+# A misspelled JSON Schema keyword, on purpose.
+minum = "minum"
+ratatui = "ratatui"
+unparseable = "unparseable"
+
+[default]
+extend-ignore-re = [
+    # ANSI escapes in string literals, such as `\u{1b}[2Aafter`.
+    '\\u\{1b\}\[[0-9;]*[A-Za-z]',
+    # Hex digests, which always hold a digit.
+    '\b[0-9a-f]*[0-9][0-9a-f]*\b',
+]

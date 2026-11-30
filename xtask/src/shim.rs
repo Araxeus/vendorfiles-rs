@@ -34,6 +34,7 @@ pub fn run() -> Result<()> {
         .args([
             &toolchain,
             "build",
+            "--locked",
             "--release",
             "--package",
             "winshim",

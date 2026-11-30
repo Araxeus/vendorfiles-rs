@@ -34,7 +34,7 @@ require_tools() {
 # The redirect of /releases/latest names the tag and uses no GitHub API quota.
 latest_tag() {
     local url
-    url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPOSITORY/releases/latest") ||
+    url=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$REPOSITORY/releases/latest") ||
         die "could not reach $REPOSITORY"
     case "${url##*/}" in
         v*) echo "${url##*/}" ;;
@@ -124,18 +124,44 @@ default_folder() {
     fi
 }
 
+sha256_of() {
+    if command -v sha256sum >/dev/null; then
+        sha256sum "$1" | cut -d ' ' -f 1
+    elif command -v shasum >/dev/null; then
+        shasum -a 256 "$1" | cut -d ' ' -f 1
+    else
+        return 1
+    fi
+}
+
+# Checks a download against the release's SHA256SUMS. Releases older than that file only warn.
+verify_download() {
+    local tag="$1" name="$2" file="$3" sums expected actual
+    sums="$(dirname "$file")/SHA256SUMS"
+    if ! curl --proto '=https' --tlsv1.2 -fsL "$REPOSITORY/releases/download/$tag/SHA256SUMS" -o "$sums"; then
+        printf 'warning: %s has no SHA256SUMS, so the download is not verified\n' "$tag" >&2
+        return
+    fi
+    expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' "$sums")
+    [ -n "$expected" ] || die "the SHA256SUMS of $tag does not list $name"
+    actual=$(sha256_of "$file") || die "sha256sum or shasum is required to verify the download"
+    [ "$actual" = "$expected" ] || die "$name does not match its checksum in SHA256SUMS"
+}
+
 install_binary() {
-    local os="$1" folder="$2" tag version archive
+    local os="$1" folder="$2" tag version name archive
     tag=$(latest_tag)
     version=${tag#v}
+    name="vendor_v${version}_$os.tar.gz"
     archive="$(mktemp -d)"
 
     # The EXIT trap runs after this function returns, so expand the path now.
     # shellcheck disable=SC2064
     trap "rm -rf '$archive'" EXIT
 
-    curl -fsSL "$REPOSITORY/releases/download/$tag/vendor_v${version}_$os.tar.gz" -o "$archive/vendor.tar.gz" ||
+    curl --proto '=https' --tlsv1.2 -fsSL "$REPOSITORY/releases/download/$tag/$name" -o "$archive/vendor.tar.gz" ||
         die "could not download vendor $tag"
+    verify_download "$tag" "$name" "$archive/vendor.tar.gz"
 
     # As root, tar would otherwise give the file the owner recorded in the archive.
     tar --no-same-owner -xzf "$archive/vendor.tar.gz" -C "$folder" vendor

@@ -1,0 +1,96 @@
+name: Installers
+
+# Lints install.sh and install.ps1 on every edit. A manual run also installs the latest release
+# with each script into an empty home folder.
+on:
+  push:
+    branches: [main]
+    paths: &installers
+      - install.sh
+      - install.ps1
+      - .github/workflows/installers.yml
+  pull_request:
+    paths: *installers
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: installers-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install shellcheck
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: shellcheck@0.11.0
+
+      - name: ShellCheck
+        run: shellcheck install.sh
+
+  script-analyzer:
+    name: PSScriptAnalyzer
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The script prints for a person at a prompt, so `Write-Host` is intended, and its
+      # functions run once without a -WhatIf mode.
+      - name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          Invoke-ScriptAnalyzer -Path install.ps1 -Severity Warning, Error -EnableExit `
+            -ExcludeRule PSAvoidUsingWriteHost, PSUseShouldProcessForStateChangingFunctions
+
+  smoke:
+    name: Install (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      # `vendor add vendorfiles` queries the GitHub API.
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: install.sh
+        if: runner.os != 'Windows'
+        run: |
+          HOME=$(mktemp -d)
+          export HOME
+          bash install.sh
+          folder=$(sed -n "s/^  vendorFolder: '\(.*\)'$/\1/p" "$HOME/vendor.yml" | head -n 1)
+          "$folder/vendor" --version
+
+      - name: install.ps1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'home'
+          New-Item -ItemType Directory -Path $env:USERPROFILE | Out-Null
+          ./install.ps1
+          & (Join-Path $env:USERPROFILE '.local\bin\vendor.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw "vendor --version failed" }
