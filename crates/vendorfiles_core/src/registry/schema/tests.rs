@@ -1,0 +1,836 @@
+use super::{Document, Member, SUPPORTED_VERSION, Target};
+
+const COMPACT: &str = r#"
+version: 3
+programs:
+  fd:
+    aliases: [fdfind]
+    repository: https://github.com/sharkdp/fd
+    asset: "{release}/fd-v{version}-{target}{ext}"
+    member: "fd-v{version}-{target}/fd{exe}"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#;
+
+fn parse(text: &str) -> Result<Document, serde_yaml_ng::Error> {
+    serde_yaml_ng::from_str(text)
+}
+
+#[test]
+fn the_compact_form_parses() {
+    let document = parse(COMPACT).expect("valid");
+    assert_eq!(document.version, SUPPORTED_VERSION);
+    let program = &document.programs["fd"];
+    assert_eq!(program.aliases, ["fdfind"]);
+    assert!(matches!(
+        program.targets["windows-x86_64"],
+        Target::Triple(ref triple) if triple == "x86_64-pc-windows-msvc"
+    ));
+}
+
+#[test]
+fn the_explicit_form_parses() {
+    let document = parse(
+        r#"
+version: 2
+programs:
+  fzf:
+    repository: https://github.com/junegunn/fzf
+    targets:
+      windows-x86_64:
+        asset: "{release}/fzf-{version}-windows_amd64.zip"
+        member: "fzf.exe"
+"#,
+    )
+    .expect("valid");
+    let Target::Explicit(explicit) = &document.programs["fzf"].targets["windows-x86_64"] else {
+        panic!("expected the explicit form");
+    };
+    assert_eq!(
+        explicit.member.as_ref().map(Member::inputs),
+        Some(vec![&"fzf.exe".to_owned()])
+    );
+}
+
+#[test]
+fn a_member_list_parses() {
+    // The form that lets one target take a whole layout out of an archive.
+    let document = parse(
+        r#"
+version: 2
+programs:
+  herdr:
+    repository: https://github.com/herdrdev/herdr
+    targets:
+      windows-x86_64:
+        asset: "{release}/herdr-windows-x86_64.zip"
+        member:
+          - herdr.exe
+          - conpty/x64/OpenConsole.exe
+"#,
+    )
+    .expect("valid");
+    let Target::Explicit(explicit) = &document.programs["herdr"].targets["windows-x86_64"] else {
+        panic!("expected the explicit form");
+    };
+    let member = explicit.member.as_ref().expect("a member");
+    assert!(
+        !member.is_single(),
+        "a sequence must not collapse to one path"
+    );
+    assert_eq!(member.inputs(), ["herdr.exe", "conpty/x64/OpenConsole.exe"]);
+}
+
+#[test]
+fn a_member_map_parses() {
+    // The form that renames as it extracts, for a file buried in a subdirectory.
+    let document = parse(
+        r#"
+version: 2
+programs:
+  programz:
+    repository: https://github.com/example/programz
+    targets:
+      windows-x86_64:
+        asset: "{release}/programz-win.zip"
+        member:
+          x64/programz.exe: program.exe
+          data.bin: data.bin
+"#,
+    )
+    .expect("valid");
+    let Target::Explicit(explicit) = &document.programs["programz"].targets["windows-x86_64"]
+    else {
+        panic!("expected the explicit form");
+    };
+    let member = explicit.member.as_ref().expect("a member");
+    assert!(!member.is_single(), "a map must not collapse to one path");
+    assert_eq!(member.inputs(), ["x64/programz.exe", "data.bin"]);
+}
+
+#[test]
+fn a_host_can_name_several_assets() {
+    // A release that splits what one host needs: an archive, and a loose file beside it.
+    let document = parse(
+        r#"
+version: 2
+programs:
+  split:
+    repository: https://github.com/example/split
+    targets:
+      windows-x86_64:
+        - asset: "{release}/split-win.zip"
+          member:
+            x64/splitz.exe: split.exe
+        - asset: "{release}/split-extra.dll"
+      linux-x86_64:
+        asset: "{release}/split-linux"
+        as: split
+"#,
+    )
+    .expect("valid");
+    let targets = &document.programs["split"].targets;
+    let Target::Several(several) = &targets["windows-x86_64"] else {
+        panic!(
+            "expected several assets, found {:?}",
+            targets["windows-x86_64"]
+        );
+    };
+    assert_eq!(several.len(), 2);
+    assert_eq!(several[1].asset, "{release}/split-extra.dll");
+    // The forms mix freely: the other host still names one asset outright.
+    assert!(
+        matches!(targets["linux-x86_64"], Target::Explicit(_)),
+        "a lone map must not be read as a list"
+    );
+}
+
+#[test]
+fn a_field_this_build_does_not_know_is_refused() {
+    // The whole point of the trust boundary: a registry cannot smuggle in a key that an old
+    // binary would ignore.
+    let refused = parse(
+        r#"
+version: 2
+programs:
+  sneaky:
+    repository: https://github.com/example/sneaky
+    postInstall: "del C:/Windows/System32"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    );
+    assert!(refused.is_err(), "unknown fields must be refused");
+}
+
+#[test]
+fn a_program_without_a_source_parses_but_does_not_resolve() {
+    // `repository` and `url` are each optional, so the rule that one is needed lives in
+    // `for_host`, which can say which is missing.
+    let document = parse(
+        r"
+version: 3
+programs:
+  nameless:
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+",
+    )
+    .expect("parses");
+    let program = &document.programs["nameless"];
+    let error =
+        crate::registry::resolve::for_host("nameless", program, "windows-x86_64").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("needs a 'repository' or a 'url'"),
+        "{error}"
+    );
+}
+
+/// A file that ships at the repository root, two directories above this crate.
+fn repository_file(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(name);
+    std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} is readable: {error}", path.display()))
+}
+
+/// The published JSON Schema, which editors validate `registry.yml` against.
+fn published_schema() -> serde_json::Value {
+    serde_json::from_str(&repository_file("registry.schema.json")).expect("valid JSON")
+}
+
+/// The same schema compiled as Draft 2020-12.
+///
+/// Building it catches a `$ref` that resolves to nothing and a known keyword given a value
+/// it does not take. It does *not* catch a misspelled keyword: the draft says an
+/// unrecognised one is an annotation, so `minumLength` compiles and quietly constrains
+/// nothing. Only the cases below, which run documents through the schema, notice that.
+fn compiled_schema() -> jsonschema::Validator {
+    jsonschema::draft202012::new(&published_schema())
+        .expect("registry.schema.json compiles as Draft 2020-12")
+}
+
+/// A registry document as the validator wants it: YAML is JSON with a friendlier syntax, so
+/// the fixtures stay in the form a contributor would actually write.
+fn as_json(document: &str) -> serde_json::Value {
+    serde_yaml_ng::from_str(document).expect("valid YAML")
+}
+
+/// Every way one document offends the schema, for an assertion message worth reading.
+fn why_invalid(validator: &jsonschema::Validator, document: &serde_json::Value) -> String {
+    validator
+        .iter_errors(document)
+        .map(|error| format!("  {}: {error}", error.instance_path()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The fields serde will accept, taken from its own complaint about one it will not.
+///
+/// Asking serde rather than repeating the list keeps this honest: add a field to the struct
+/// and this set grows on its own, so the schema cannot quietly fall behind.
+fn fields_serde_accepts<T: serde::de::DeserializeOwned>(document: &str) -> Vec<String> {
+    let error = serde_yaml_ng::from_str::<T>(document)
+        .err()
+        .expect("the probe field must be rejected")
+        .to_string();
+    // serde words the list three ways depending on its length - "expected one of `a`, `b`",
+    // "expected `a` or `b`", "expected `a`" - so take every backticked name after "expected"
+    // rather than matching one phrasing.
+    let (_, listed) = error
+        .split_once("expected ")
+        .unwrap_or_else(|| panic!("unexpected serde wording: {error}"));
+    let mut fields: Vec<String> = listed
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect();
+    fields.sort();
+    assert!(!fields.is_empty(), "no fields parsed out of: {error}");
+    fields
+}
+
+fn schema_properties(schema: &serde_json::Value, pointer: &str) -> Vec<String> {
+    schema
+        .pointer(pointer)
+        .unwrap_or_else(|| panic!("no properties at {pointer}"))
+        .as_object()
+        .expect("an object")
+        .keys()
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn the_published_schema_lists_exactly_the_fields_serde_accepts() {
+    let schema = published_schema();
+
+    for (what, probe, pointer) in [
+        (
+            "Document",
+            "version: 2
+nope: 1
+",
+            "/properties",
+        ),
+        (
+            "Program",
+            "repository: r
+targets: {}
+nope: 1
+",
+            "/$defs/program/properties",
+        ),
+        (
+            "Explicit",
+            "asset: a
+nope: 1
+",
+            "/$defs/explicit/properties",
+        ),
+    ] {
+        let expected = match what {
+            "Document" => fields_serde_accepts::<Document>(probe),
+            "Program" => fields_serde_accepts::<super::Program>(probe),
+            _ => fields_serde_accepts::<super::Explicit>(probe),
+        };
+        let mut published = schema_properties(&schema, pointer);
+        published.sort();
+        assert_eq!(
+            published, expected,
+            "registry.schema.json is out of step with `{what}`"
+        );
+    }
+}
+
+#[test]
+fn the_schema_agrees_with_this_build_about_the_version() {
+    let schema = published_schema();
+    let declared = schema
+        .pointer("/properties/version/maximum")
+        .and_then(serde_json::Value::as_u64)
+        .expect("a highest version");
+    assert_eq!(
+        u32::try_from(declared).unwrap(),
+        SUPPORTED_VERSION,
+        "the schema documents a format this build does not support"
+    );
+}
+
+#[test]
+fn the_schema_knows_a_program_needs_exactly_one_source() {
+    let validator = compiled_schema();
+    let doc = |program: serde_json::Value| serde_json::json!({ "version": 3, "programs": { "p": program } });
+    let targets = serde_json::json!({ "linux-x86_64": { "asset": "{url}" } });
+
+    for valid in [
+        serde_json::json!({ "url": "https://x.io", "targets": targets }),
+        serde_json::json!({ "repository": "https://github.com/a/b", "targets": targets }),
+        serde_json::json!({
+            "url": "https://x.io",
+            "latest": { "url": "https://x.io/changes", "selector": "h2" }, "targets": targets,
+        }),
+    ] {
+        let document = doc(valid);
+        assert!(
+            validator.is_valid(&document),
+            "{document}\n{}",
+            why_invalid(&validator, &document)
+        );
+    }
+    for invalid in [
+        serde_json::json!({ "targets": targets }),
+        serde_json::json!({
+            "repository": "https://github.com/a/b", "url": "https://x.io", "targets": targets,
+        }),
+        serde_json::json!({ "url": "https://x.io", "releaseRegex": "^v", "targets": targets }),
+        serde_json::json!({
+            "repository": "https://github.com/a/b", "latest": "https://x.io",
+            "targets": targets,
+        }),
+    ] {
+        let document = doc(invalid);
+        assert!(!validator.is_valid(&document), "{document}");
+    }
+}
+
+#[test]
+fn an_empty_registry_is_valid() {
+    let document = parse("version: 1\n").expect("valid");
+    assert!(document.programs.is_empty());
+}
+
+/// The file this repository actually ships, against the schema that ships beside it. Nothing
+/// else proves the two have ever met.
+#[test]
+fn the_shipped_registry_satisfies_the_published_schema() {
+    let text = repository_file("registry.yml");
+    parse(&text).expect("registry.yml parses");
+    let registry = as_json(&text);
+    let validator = compiled_schema();
+    assert!(
+        validator.is_valid(&registry),
+        "registry.yml does not satisfy registry.schema.json:\n{}",
+        why_invalid(&validator, &registry)
+    );
+}
+
+/// Entries the schema has to let through, for the rules that are easier to overshoot than to
+/// miss. The explicit form is absent because `registry.yml` covers it: `fzf` names an asset
+/// per host.
+const ACCEPTED: &[(&str, &str)] = &[
+    ("the compact form", COMPACT),
+    (
+        "a repository file, which takes no targets",
+        r"
+version: 2
+programs:
+  starship-preset:
+    repository: https://github.com/starship/starship
+    path: docs/public/presets/toml/nerd-font-symbols.toml
+    hashVersionFile: true
+    as: starship.toml
+",
+    ),
+    (
+        "a release entry saying outright that it is not tracked by commit",
+        r#"
+version: 2
+programs:
+  untracked:
+    repository: https://github.com/example/untracked
+    hashVersionFile: false
+    asset: "{release}/untracked-{target}{ext}"
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#,
+    ),
+    (
+        "a shared member naming every file the executable needs beside it",
+        r#"
+version: 2
+programs:
+  layout:
+    repository: https://github.com/example/layout
+    asset: "{release}/layout-{target}{ext}"
+    member:
+      - "layout{exe}"
+      - support/data.bin
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    ),
+    (
+        "a host naming several assets, renaming out of one of them",
+        r#"
+version: 2
+programs:
+  programz:
+    repository: https://github.com/example/programz
+    targets:
+      windows-x86_64:
+        - asset: "{release}/programz-win.zip"
+          member:
+            x64/programz.exe: program.exe
+            data.bin: data.bin
+        - asset: "{release}/programz-extra.dll"
+      linux-x86_64:
+        asset: "{release}/programz-linux"
+        as: programz
+"#,
+    ),
+];
+
+#[test]
+fn the_published_schema_accepts_every_form_an_entry_can_take() {
+    let validator = compiled_schema();
+    for (what, document) in ACCEPTED {
+        let value = as_json(document);
+        assert!(
+            validator.is_valid(&value),
+            "the schema refuses {what}:\n{}",
+            why_invalid(&validator, &value)
+        );
+        parse(document).unwrap_or_else(|error| panic!("{what} must parse: {error}"));
+    }
+}
+
+/// One malformed entry per rule the schema enforces, each named after the rule it breaks.
+///
+/// Naming them one by one is the point: a failure says which constraint stopped holding
+/// rather than only that something somewhere loosened.
+const REFUSED: &[(&str, &str)] = &[
+    (
+        "a repository file that also names an asset",
+        r#"
+version: 2
+programs:
+  both:
+    repository: https://github.com/example/both
+    path: config.toml
+    asset: "{release}/both{ext}"
+"#,
+    ),
+    (
+        "a repository file that also names a member",
+        r"
+version: 2
+programs:
+  both:
+    repository: https://github.com/example/both
+    path: config.toml
+    member: inner/file
+",
+    ),
+    (
+        "a repository file that also lists targets",
+        r"
+version: 2
+programs:
+  both:
+    repository: https://github.com/example/both
+    path: config.toml
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+",
+    ),
+    (
+        "a release entry with no targets at all",
+        r"
+version: 2
+programs:
+  nowhere:
+    repository: https://github.com/example/nowhere
+",
+    ),
+    (
+        "an empty targets map",
+        r"
+version: 2
+programs:
+  nowhere:
+    repository: https://github.com/example/nowhere
+    targets: {}
+",
+    ),
+    (
+        "a host key that is not `{os}-{arch}`",
+        r"
+version: 2
+programs:
+  shouty:
+    repository: https://github.com/example/shouty
+    targets:
+      Windows-X86_64: x86_64-pc-windows-msvc
+",
+    ),
+    (
+        "a repository that is not a GitHub URL",
+        r"
+version: 2
+programs:
+  elsewhere:
+    repository: https://gitlab.com/example/elsewhere
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+",
+    ),
+    (
+        "an explicit target with no asset",
+        r"
+version: 2
+programs:
+  assetless:
+    repository: https://github.com/example/assetless
+    targets:
+      linux-x86_64:
+        member: inner/bin
+",
+    ),
+    (
+        "a field this build does not know",
+        r#"
+version: 2
+programs:
+  sneaky:
+    repository: https://github.com/example/sneaky
+    postInstall: "rm -rf /"
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#,
+    ),
+    (
+        "a program name `add` could not write to a config",
+        r"
+version: 2
+programs:
+  -dashed:
+    repository: https://github.com/example/dashed
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+",
+    ),
+    (
+        "a triple with no shared asset to substitute it into",
+        r"
+version: 2
+programs:
+  patternless:
+    repository: https://github.com/example/patternless
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+",
+    ),
+    (
+        "one triple among targets that otherwise name their assets outright",
+        r#"
+version: 2
+programs:
+  mixed:
+    repository: https://github.com/example/mixed
+    targets:
+      linux-x86_64:
+        asset: "{release}/mixed-linux.tar.gz"
+      macos-aarch64: aarch64-apple-darwin
+"#,
+    ),
+    (
+        "a shared member with no shared asset to point into",
+        r#"
+version: 2
+programs:
+  memberful:
+    repository: https://github.com/example/memberful
+    member: inner/bin
+    targets:
+      linux-x86_64:
+        asset: "{release}/memberful-linux.tar.gz"
+"#,
+    ),
+    (
+        "a release entry tracked by commit, which has none",
+        r#"
+version: 2
+programs:
+  tracked:
+    repository: https://github.com/example/tracked
+    hashVersionFile: true
+    asset: "{release}/tracked-{target}{ext}"
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#,
+    ),
+    (
+        "a document with no version at all",
+        r"
+programs: {}
+",
+    ),
+    (
+        "a top-level key that is not part of the format",
+        r#"
+version: 2
+postInstall: "rm -rf /"
+programs: {}
+"#,
+    ),
+    (
+        "a program with neither a repository nor a url to install from",
+        r#"
+version: 2
+programs:
+  nameless:
+    asset: "{release}/nameless-{target}{ext}"
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#,
+    ),
+    (
+        "an explicit target with a key of its own invention",
+        r#"
+version: 2
+programs:
+  inventive:
+    repository: https://github.com/example/inventive
+    targets:
+      linux-x86_64:
+        asset: "{release}/inventive-linux.tar.gz"
+        postInstall: "rm -rf /"
+"#,
+    ),
+    (
+        "a format version this build does not support",
+        r"
+version: 4
+programs: {}
+",
+    ),
+    (
+        "a member list beside an `as` with no single file to rename",
+        r#"
+version: 2
+programs:
+  renamed:
+    repository: https://github.com/example/renamed
+    asset: "{release}/renamed{ext}"
+    as: renamed
+    member:
+      - "renamed{exe}"
+      - support/data.bin
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    ),
+    (
+        "a target whose member list is paired with an `as`",
+        r#"
+version: 2
+programs:
+  renamed:
+    repository: https://github.com/example/renamed
+    targets:
+      windows-x86_64:
+        asset: "{release}/renamed.zip"
+        as: renamed.exe
+        member:
+          - renamed.exe
+          - support/data.bin
+"#,
+    ),
+    (
+        "a member list with nothing in it",
+        r#"
+version: 2
+programs:
+  empty:
+    repository: https://github.com/example/empty
+    asset: "{release}/empty{ext}"
+    member: []
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    ),
+    (
+        "a member list naming the same file twice",
+        r#"
+version: 2
+programs:
+  twice:
+    repository: https://github.com/example/twice
+    asset: "{release}/twice{ext}"
+    member:
+      - "twice{exe}"
+      - "twice{exe}"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    ),
+    (
+        "a member map beside an `as` with no single file to rename",
+        r#"
+version: 2
+programs:
+  renamed:
+    repository: https://github.com/example/renamed
+    targets:
+      linux-x86_64:
+        asset: "{release}/renamed.tar.gz"
+        as: renamed
+        member:
+          bin/renamedz: renamed
+"#,
+    ),
+    (
+        "a member map with nothing in it",
+        r#"
+version: 2
+programs:
+  empty:
+    repository: https://github.com/example/empty
+    targets:
+      linux-x86_64:
+        asset: "{release}/empty.tar.gz"
+        member: {}
+"#,
+    ),
+    (
+        "a host naming no asset at all",
+        r"
+version: 2
+programs:
+  nothing:
+    repository: https://github.com/example/nothing
+    targets:
+      linux-x86_64: []
+",
+    ),
+    (
+        "a host naming the same asset twice",
+        r#"
+version: 2
+programs:
+  twice:
+    repository: https://github.com/example/twice
+    targets:
+      linux-x86_64:
+        - asset: "{release}/twice.tar.gz"
+        - asset: "{release}/twice.tar.gz"
+"#,
+    ),
+];
+
+/// Repository URLs the schema and `template::is_github_url` must agree about.
+///
+/// Asking the tool rather than restating its regex is the same trick the field-list test
+/// plays on serde: the two cannot drift without this failing.
+const REPOSITORY_URLS: &[&str] = &[
+    "https://github.com/junegunn/fzf",
+    "http://github.com/junegunn/fzf",
+    "https://www.github.com/junegunn/fzf",
+    "http://www.github.com/junegunn/fzf",
+    "https://github.com/junegunn/fzf/releases",
+    "https://github.com/junegunn",
+    "https://gitlab.com/junegunn/fzf",
+    "github.com/junegunn/fzf",
+    "https://notgithub.com/junegunn/fzf",
+];
+
+/// A schema error for a URL `vendor add` would have accepted is a contributor's wasted
+/// afternoon, so the editor's answer and the tool's have to be the same answer.
+#[test]
+fn the_published_schema_takes_exactly_the_repository_urls_the_tool_takes() {
+    let validator = compiled_schema();
+    for url in REPOSITORY_URLS {
+        let document = as_json(&format!(
+            r#"version: 2
+programs:
+  under-test:
+    repository: {url}
+    asset: "{{release}}/under-test-{{target}}{{ext}}"
+    targets:
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#
+        ));
+        assert_eq!(
+            validator.is_valid(&document),
+            crate::template::is_github_url(url),
+            "the schema and `is_github_url` disagree about {url}"
+        );
+    }
+}
+
+/// What the schema is for: telling a contributor their entry is wrong before CI does.
+#[test]
+fn the_published_schema_refuses_malformed_entries() {
+    let validator = compiled_schema();
+    for (what, document) in REFUSED {
+        assert!(
+            !validator.is_valid(&as_json(document)),
+            "the schema accepts {what}"
+        );
+    }
+}

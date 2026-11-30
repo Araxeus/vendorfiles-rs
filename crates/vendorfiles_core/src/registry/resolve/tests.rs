@@ -1,0 +1,1215 @@
+// `{target}`, `{ext}` and `{release}` are registry placeholders, read by our own
+// expander rather than by `format!`.
+#![expect(clippy::literal_string_with_formatting_args, reason = "placeholders")]
+
+use super::{Entry, for_host, host, member_path, output_name};
+use crate::model::{FileEntry, FileTarget};
+use crate::registry::schema::{Document, Program};
+
+fn program(yaml: &str) -> Document {
+    serde_yaml_ng::from_str(yaml).expect("valid registry")
+}
+
+fn one_program(yaml: &str) -> Program {
+    serde_yaml_ng::from_str(yaml).expect("a valid program")
+}
+
+const URL_PROGRAM: &str = r#"
+url: https://x.io/dl/v{version}
+latest: { url: https://x.io/latest, regex: 'v(\d+\.\d+\.\d+)' }
+asset: "{url}/tool-{target}{ext}"
+member: "tool{exe}"
+targets:
+  windows-x86_64: x86_64-pc-windows-msvc
+  linux-x86_64: x86_64-unknown-linux-gnu
+"#;
+
+#[test]
+fn an_installer_program_downloads_exactly_one_file() {
+    let program = one_program(
+        r#"
+repository: https://github.com/a/b
+install: { type: inno, scope: user }
+targets:
+  windows-x86_64: { asset: "{release}/setup-{version}.exe" }
+  windows-aarch64:
+    - { asset: "{release}/setup-arm64.exe" }
+    - { asset: "{release}/LICENSE" }
+"#,
+    );
+    let entry = for_host("app", &program, "windows-x86_64").unwrap();
+    let options = entry
+        .install
+        .as_ref()
+        .and_then(crate::installer::InstallKey::options)
+        .unwrap();
+    assert_eq!(options.kind, Some(crate::installer::InstallerKind::Inno));
+    assert_eq!(options.scope, Some(crate::installer::Scope::User));
+
+    let error = for_host("app", &program, "windows-aarch64").unwrap_err();
+    assert!(
+        error.to_string().contains(
+            "an installer runs one downloaded file, but target 'windows-aarch64' names 2"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_url_program_resolves_to_a_url_entry() {
+    let entry = for_host("tool", &one_program(URL_PROGRAM), "linux-x86_64").unwrap();
+    assert_eq!(entry.repository, None);
+    assert_eq!(entry.url.as_deref(), Some("https://x.io/dl/v{version}"));
+    assert_eq!(
+        entry.latest.and_then(|latest| latest.url).as_deref(),
+        Some("https://x.io/latest")
+    );
+    let FileEntry::Mapped(files) = &entry.files[0] else {
+        panic!("{:?}", entry.files)
+    };
+    assert!(
+        files.contains_key("{url}/tool-x86_64-unknown-linux-gnu.tar.gz"),
+        "{files:?}"
+    );
+}
+
+#[test]
+fn a_url_program_refuses_repository_only_keys() {
+    for (extra, reason) in [
+        (
+            "repository: https://github.com/a/b\n",
+            "sets both 'repository' and 'url'",
+        ),
+        (
+            "releaseRegex: '^v'\n",
+            "'releaseRegex' only applies to a 'repository' program",
+        ),
+        (
+            "hashVersionFile: true\n",
+            "'hashVersionFile' only applies to a 'repository' program",
+        ),
+    ] {
+        let yaml = format!("{URL_PROGRAM}{extra}");
+        let error = for_host("tool", &one_program(&yaml), "linux-x86_64").unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
+    }
+    let release = URL_PROGRAM.replace(r#""{url}/tool-{target}{ext}""#, r#""{release}/tool{ext}""#);
+    let error = for_host("tool", &one_program(&release), "linux-x86_64").unwrap_err();
+    assert!(error.to_string().contains("is not a URL"), "{error}");
+}
+
+#[test]
+fn a_bare_url_asset_needs_an_as_name() {
+    let yaml = "url: https://x.io/tool\ntargets:\n  linux-x86_64: { asset: \"{url}\" }\n";
+    let error = for_host("tool", &one_program(yaml), "linux-x86_64").unwrap_err();
+    assert!(error.to_string().contains("'as'"), "{error}");
+}
+
+#[test]
+fn a_program_needs_a_source() {
+    let error = for_host("tool", &one_program("targets: {}\n"), "linux-x86_64").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("needs a 'repository' or a 'url'"),
+        "{error}"
+    );
+}
+
+const FD: &str = r#"
+version: 1
+programs:
+  fd:
+    repository: https://github.com/sharkdp/fd
+    asset: "{release}/fd-v{version}-{target}{ext}"
+    member: "fd-v{version}-{target}/fd{exe}"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+      macos-aarch64: aarch64-apple-darwin
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#;
+
+/// The single asset and its one member, for readable assertions.
+fn only(entry: &Entry) -> (String, String, String) {
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().expect("one asset");
+    let FileTarget::ExtractMap(members) = target else {
+        panic!("expected an extraction map, found {target:?}");
+    };
+    let (member, output) = members.iter().next().expect("one member");
+    (asset.clone(), member.clone(), output.clone())
+}
+
+/// Every input->output pair of a single-asset entry, in order.
+fn extracted(entry: &Entry) -> Vec<(String, String)> {
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (_, target) = files.iter().next().expect("one asset");
+    let FileTarget::ExtractMap(members) = target else {
+        panic!("expected an extraction map, found {target:?}");
+    };
+    members
+        .iter()
+        .map(|(input, output)| (input.clone(), output.clone()))
+        .collect()
+}
+
+#[test]
+fn the_host_key_is_what_the_compiler_reports() {
+    assert_eq!(
+        host(),
+        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
+    );
+}
+
+#[test]
+fn every_target_expands_to_its_own_asset() {
+    let document = program(FD);
+    let fd = &document.programs["fd"];
+
+    // Windows: a zip, an `.exe`, and the archive's own directory in the member path.
+    let entry = for_host("fd", fd, "windows-x86_64").unwrap();
+    let (asset, member, output) = only(&entry);
+    assert_eq!(asset, "{release}/fd-v{version}-x86_64-pc-windows-msvc.zip");
+    assert_eq!(member, "fd-v{version}-x86_64-pc-windows-msvc/fd.exe");
+    assert_eq!(output, "fd.exe");
+
+    // macOS on Apple Silicon: a tarball and no suffix.
+    let entry = for_host("fd", fd, "macos-aarch64").unwrap();
+    let (asset, member, output) = only(&entry);
+    assert_eq!(asset, "{release}/fd-v{version}-aarch64-apple-darwin.tar.gz");
+    assert_eq!(member, "fd-v{version}-aarch64-apple-darwin/fd");
+    assert_eq!(output, "fd");
+
+    let entry = for_host("fd", fd, "linux-x86_64").unwrap();
+    let (asset, _, output) = only(&entry);
+    assert_eq!(
+        asset,
+        "{release}/fd-v{version}-x86_64-unknown-linux-gnu.tar.gz"
+    );
+    assert_eq!(output, "fd");
+}
+
+#[test]
+fn the_config_placeholders_survive_untouched() {
+    // `{version}` has to stay symbolic or the entry would only ever install one release.
+    let document = program(FD);
+    let entry = for_host("fd", &document.programs["fd"], "linux-x86_64").unwrap();
+    let (asset, member, _) = only(&entry);
+    assert!(asset.starts_with("{release}/"), "{asset}");
+    assert!(asset.contains("{version}"), "{asset}");
+    assert!(member.contains("{version}"), "{member}");
+}
+
+#[test]
+fn a_version_joiner_is_a_plain_file_name() {
+    let document = program(
+        r#"
+version: 3
+programs:
+  sevenzip:
+    repository: https://github.com/ip7z/7zip
+    targets:
+      windows-x86_64:
+        asset: "{release}/7z{version:}-x64.exe"
+"#,
+    );
+    let entry = for_host("sevenzip", &document.programs["sevenzip"], "windows-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    assert_eq!(
+        files.values().next(),
+        Some(&FileTarget::Rename("7z{version:}-x64.exe".to_owned()))
+    );
+}
+
+#[test]
+fn the_explicit_form_needs_no_shared_patterns() {
+    let document = program(
+        r#"
+version: 1
+programs:
+  fzf:
+    repository: https://github.com/junegunn/fzf
+    targets:
+      windows-x86_64:
+        asset: "{release}/fzf-{version}-windows_amd64.zip"
+        member: "fzf.exe"
+"#,
+    );
+    let entry = for_host("fzf", &document.programs["fzf"], "windows-x86_64").unwrap();
+    let (asset, member, output) = only(&entry);
+    assert_eq!(asset, "{release}/fzf-{version}-windows_amd64.zip");
+    assert_eq!(member, "fzf.exe");
+    assert_eq!(output, "fzf.exe");
+}
+
+#[test]
+fn an_asset_with_no_member_is_downloaded_as_it_stands() {
+    // Plenty of projects publish a bare binary rather than an archive.
+    let document = program(
+        r"
+version: 1
+programs:
+  ox:
+    repository: https://github.com/curlpipe/ox
+    targets:
+      windows-x86_64:
+        asset: '{release}/ox.exe'
+      macos-x86_64:
+        asset: '{release}/ox-macos'
+        as: ox
+",
+    );
+    let ox = &document.programs["ox"];
+
+    let entry = for_host("ox", ox, "windows-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().unwrap();
+    assert_eq!(asset, "{release}/ox.exe");
+    // A rename, not an extraction: there is no archive to look inside.
+    assert_eq!(target, &FileTarget::Rename("ox.exe".to_owned()));
+
+    // `as` renames an asset whose own name is not the command's.
+    let entry = for_host("ox", ox, "macos-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().unwrap();
+    assert_eq!(asset, "{release}/ox-macos");
+    assert_eq!(target, &FileTarget::Rename("ox".to_owned()));
+}
+
+#[test]
+fn the_output_name_is_expanded_for_the_host_too() {
+    // `shfmt` publishes bare binaries whose suffix differs by platform.
+    let document = program(
+        r"
+version: 1
+programs:
+  shfmt:
+    repository: https://github.com/mvdan/sh
+    asset: '{release}/shfmt_v{version}_{target}{exe}'
+    as: 'shfmt{exe}'
+    targets:
+      windows-x86_64: windows_amd64
+      linux-x86_64: linux_amd64
+",
+    );
+    let shfmt = &document.programs["shfmt"];
+
+    let entry = for_host("shfmt", shfmt, "windows-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().unwrap();
+    assert_eq!(asset, "{release}/shfmt_v{version}_windows_amd64.exe");
+    assert_eq!(target, &FileTarget::Rename("shfmt.exe".to_owned()));
+
+    let entry = for_host("shfmt", shfmt, "linux-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().unwrap();
+    assert_eq!(asset, "{release}/shfmt_v{version}_linux_amd64");
+    assert_eq!(target, &FileTarget::Rename("shfmt".to_owned()));
+}
+
+#[test]
+fn a_repository_file_needs_no_target() {
+    // Not a release at all: the same file on every platform, tracked by commit.
+    let document = program(
+        r"
+version: 1
+programs:
+  omp-theme:
+    repository: https://github.com/JanDeDobbeleer/oh-my-posh
+    path: themes/powerlevel10k_rainbow.omp.json
+    hashVersionFile: true
+",
+    );
+    let entry = for_host("omp-theme", &document.programs["omp-theme"], "any").unwrap();
+    assert_eq!(entry.hash_version_file, Some(true));
+    assert_eq!(
+        entry.files,
+        vec![FileEntry::Simple(
+            "themes/powerlevel10k_rainbow.omp.json".to_owned()
+        )],
+        "a bare path is saved under its own basename"
+    );
+}
+
+#[test]
+fn a_repository_file_can_be_renamed() {
+    let document = program(
+        r"
+version: 1
+programs:
+  omp-theme:
+    repository: https://github.com/JanDeDobbeleer/oh-my-posh
+    path: themes/powerlevel10k_rainbow.omp.json
+    as: my-prompt.json
+",
+    );
+    let entry = for_host("omp-theme", &document.programs["omp-theme"], "any").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected a mapped entry, found {:?}", entry.files);
+    };
+    assert_eq!(
+        files.get("themes/powerlevel10k_rainbow.omp.json"),
+        Some(&FileTarget::Rename("my-prompt.json".to_owned()))
+    );
+}
+
+#[test]
+fn a_path_beside_any_release_field_is_refused() {
+    // The two describe different things, and silently ignoring one would be a trap. All three
+    // release fields count, not just `targets`.
+    for extra in [
+        "    asset: '{release}/thing.zip'",
+        "    member: 'thing.exe'",
+        "    targets:\n      windows-x86_64: x86_64-pc-windows-msvc",
+    ] {
+        let yaml = format!(
+            "version: 1\nprograms:\n  confused:\n    repository: https://github.com/e/c\n    path: some/file.txt\n{extra}\n"
+        );
+        let document = program(&yaml);
+        let error = for_host("confused", &document.programs["confused"], "windows-x86_64")
+            .expect_err("must be refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("asset") && message.contains("targets"),
+            "for {extra:?}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_path_and_targets_together_are_refused() {
+    // They describe two different things; silently preferring one would be a trap.
+    let document = program(
+        r"
+version: 1
+programs:
+  confused:
+    repository: https://github.com/example/confused
+    path: some/file.txt
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+",
+    );
+    let error = for_host("confused", &document.programs["confused"], "windows-x86_64")
+        .expect_err("must be refused");
+    assert!(error.to_string().contains("targets"), "{error}");
+}
+
+#[test]
+fn a_release_regex_reaches_the_entry() {
+    // Without it, `bitwarden/sdk`'s newest release is one with no assets.
+    let document = program(
+        r"
+version: 1
+programs:
+  bws:
+    repository: https://github.com/bitwarden/sdk
+    releaseRegex: '^bws-v\d+\.\d+\.\d+$'
+    asset: '{release}/bws-{target}-{version}.zip'
+    member: 'bws{exe}'
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+",
+    );
+    let entry = for_host("bws", &document.programs["bws"], "windows-x86_64").unwrap();
+    assert_eq!(
+        entry.release_regex.as_deref(),
+        Some(r"^bws-v\d+\.\d+\.\d+$")
+    );
+}
+
+#[test]
+fn a_host_the_entry_does_not_cover_is_reported_as_such() {
+    let document = program(FD);
+    let error = for_host("fd", &document.programs["fd"], "freebsd-x86_64").unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("fd"), "{message}");
+    assert!(message.contains("freebsd-x86_64"), "{message}");
+}
+
+#[test]
+fn a_triple_target_without_shared_patterns_is_an_error() {
+    let document = program(
+        r"
+version: 1
+programs:
+  broken:
+    repository: https://github.com/example/broken
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+",
+    );
+    let error = for_host("broken", &document.programs["broken"], "windows-x86_64").unwrap_err();
+    assert!(error.to_string().contains("asset"), "{error}");
+}
+
+/// An entry whose Windows asset holds a layout rather than a lone executable.
+const HERDR: &str = r#"
+version: 1
+programs:
+  herdr:
+    repository: https://github.com/herdrdev/herdr
+    targets:
+      windows-x86_64:
+        asset: "{release}/herdr-windows-x86_64.zip"
+        member:
+          - herdr.exe
+          - conpty/conpty.dll
+          - conpty/x64/OpenConsole.exe
+          - conpty/arm64/OpenConsole.exe
+      linux-x86_64:
+        asset: "{release}/herdr-linux-x86_64"
+        as: herdr
+"#;
+
+#[test]
+fn a_listed_member_keeps_the_path_it_has_in_the_archive() {
+    // `herdr.exe` loads `conpty/` from beside itself, so the directories have to survive -
+    // and the two `OpenConsole.exe` builds would collide the moment they did not.
+    let document = program(HERDR);
+    let entry = for_host("herdr", &document.programs["herdr"], "windows-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().expect("one asset");
+    assert_eq!(asset, "{release}/herdr-windows-x86_64.zip");
+    let FileTarget::ExtractMap(members) = target else {
+        panic!("expected an extraction map, found {target:?}");
+    };
+    assert_eq!(
+        members.iter().collect::<Vec<_>>(),
+        [
+            (&"herdr.exe".to_owned(), &"herdr.exe".to_owned()),
+            (
+                &"conpty/conpty.dll".to_owned(),
+                &"conpty/conpty.dll".to_owned()
+            ),
+            (
+                &"conpty/x64/OpenConsole.exe".to_owned(),
+                &"conpty/x64/OpenConsole.exe".to_owned()
+            ),
+            (
+                &"conpty/arm64/OpenConsole.exe".to_owned(),
+                &"conpty/arm64/OpenConsole.exe".to_owned()
+            ),
+        ]
+    );
+
+    // The hosts that publish a bare binary are untouched by any of it.
+    let entry = for_host("herdr", &document.programs["herdr"], "linux-x86_64").unwrap();
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("expected one mapped entry");
+    };
+    let (asset, target) = files.iter().next().unwrap();
+    assert_eq!(asset, "{release}/herdr-linux-x86_64");
+    assert_eq!(target, &FileTarget::Rename("herdr".to_owned()));
+}
+
+#[test]
+fn every_listed_member_is_expanded_for_the_host() {
+    // The compact form substitutes into each path, not only into the first.
+    let document = program(
+        r#"
+version: 1
+programs:
+  layout:
+    repository: https://github.com/example/layout
+    asset: "{release}/layout-{target}{ext}"
+    member:
+      - "layout{exe}"
+      - "support/{target}/data.bin"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+      linux-x86_64: x86_64-unknown-linux-gnu
+"#,
+    );
+    let layout = &document.programs["layout"];
+
+    let entry = for_host("layout", layout, "windows-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("layout.exe".to_owned(), "layout.exe".to_owned()),
+            (
+                "support/x86_64-pc-windows-msvc/data.bin".to_owned(),
+                "support/x86_64-pc-windows-msvc/data.bin".to_owned()
+            ),
+        ]
+    );
+
+    let entry = for_host("layout", layout, "linux-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("layout".to_owned(), "layout".to_owned()),
+            (
+                "support/x86_64-unknown-linux-gnu/data.bin".to_owned(),
+                "support/x86_64-unknown-linux-gnu/data.bin".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_member_list_beside_an_as_is_refused() {
+    // `as` renames one downloaded file; a list is a layout, and there is no one file to mean.
+    for entry in [
+        "    asset: '{release}/thing.zip'\n    as: thing\n    member: [thing, extra/data.bin]\n    targets:\n      linux-x86_64: x86_64-unknown-linux-gnu",
+        "    targets:\n      linux-x86_64:\n        asset: '{release}/thing.zip'\n        as: thing\n        member: [thing, extra/data.bin]",
+    ] {
+        let yaml = format!(
+            "version: 1\nprograms:\n  thing:\n    repository: https://github.com/e/c\n{entry}\n"
+        );
+        let document = program(&yaml);
+        let error = for_host("thing", &document.programs["thing"], "linux-x86_64")
+            .expect_err("must be refused");
+        let message = error.to_string();
+        assert!(message.contains("'as'"), "for {entry:?}: {message}");
+    }
+}
+
+#[test]
+fn a_member_list_with_nothing_in_it_is_refused() {
+    // Silently extracting nothing would leave an "installed" dependency with no files.
+    let document = program(
+        r"
+version: 1
+programs:
+  empty:
+    repository: https://github.com/example/empty
+    targets:
+      linux-x86_64:
+        asset: '{release}/empty.tar.gz'
+        member: []
+",
+    );
+    let error =
+        for_host("empty", &document.programs["empty"], "linux-x86_64").expect_err("refused");
+    assert!(error.to_string().contains("no file"), "{error}");
+}
+
+#[test]
+fn a_host_can_name_several_assets_and_rename_out_of_one() {
+    // The shape a release takes when what one host needs is split up: an archive holding two
+    // files, one of them buried and wanting a different name, beside a loose file of its own.
+    let document = program(
+        r#"
+version: 1
+programs:
+  programz:
+    repository: https://github.com/example/programz
+    targets:
+      windows-x86_64:
+        - asset: "{release}/programz-win.zip"
+          member:
+            x64/programz.exe: program.exe
+            data.bin: data.bin
+        - asset: "{release}/programz-extra.dll"
+"#,
+    );
+    let entry = for_host("programz", &document.programs["programz"], "windows-x86_64").unwrap();
+
+    // One `files` element per asset, in the order the entry lists them.
+    let [FileEntry::Mapped(zip), FileEntry::Mapped(loose)] = entry.files.as_slice() else {
+        panic!("expected two mapped entries, found {:?}", entry.files);
+    };
+
+    let (asset, target) = zip.iter().next().unwrap();
+    assert_eq!(asset, "{release}/programz-win.zip");
+    let FileTarget::ExtractMap(members) = target else {
+        panic!("expected an extraction map, found {target:?}");
+    };
+    assert_eq!(
+        members.iter().collect::<Vec<_>>(),
+        [
+            (&"x64/programz.exe".to_owned(), &"program.exe".to_owned()),
+            (&"data.bin".to_owned(), &"data.bin".to_owned()),
+        ],
+        "the map says where each file goes; the subfolder is not carried over"
+    );
+
+    let (asset, target) = loose.iter().next().unwrap();
+    assert_eq!(asset, "{release}/programz-extra.dll");
+    assert_eq!(target, &FileTarget::Rename("programz-extra.dll".to_owned()));
+}
+
+#[test]
+fn a_member_map_may_send_a_file_into_a_directory_of_its_own() {
+    // The counterpart to renaming: a destination that is a path, not just a name.
+    let document = program(
+        r#"
+version: 1
+programs:
+  nested:
+    repository: https://github.com/example/nested
+    targets:
+      linux-x86_64:
+        asset: "{release}/nested.tar.gz"
+        member:
+          build/nested: nested
+          build/share/nested.dat: share/nested.dat
+"#,
+    );
+    let entry = for_host("nested", &document.programs["nested"], "linux-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("build/nested".to_owned(), "nested".to_owned()),
+            (
+                "build/share/nested.dat".to_owned(),
+                "share/nested.dat".to_owned()
+            ),
+        ]
+    );
+}
+
+fn tree(member: &str) -> crate::error::Result<Entry> {
+    let document = program(&format!(
+        "version: 3\nprograms:\n  tree:\n    repository: https://github.com/example/tree\n    \
+             targets:\n      linux-x86_64:\n        asset: '{{release}}/tree.tar.gz'\n        \
+             member: {member}\n"
+    ));
+    for_host("tree", &document.programs["tree"], "linux-x86_64")
+}
+
+const TOOLCHAIN: &str = r#"
+version: 3
+programs:
+  go:
+    url: https://dl.example/go
+    latest: https://example/VERSION
+    asset: "{url}/go{version}.{target}"
+    member: "go/"
+    bin: ["bin/go{exe}", "bin/gofmt{exe}"]
+    install: installer
+    targets:
+      windows-x86_64:
+        asset: "{url}/go{version}.windows-amd64.msi"
+      linux-x86_64: linux-amd64.tar.gz
+"#;
+
+#[test]
+fn bin_moves_the_tree_into_its_own_folder() {
+    let document = program(TOOLCHAIN);
+    let entry = for_host("go", &document.programs["go"], "linux-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [("go/".to_owned(), "libexec/go/".to_owned())]
+    );
+    assert_eq!(entry.bin, ["libexec/go/bin/go", "libexec/go/bin/gofmt"]);
+    assert_eq!(entry.install, None, "installers run on Windows only");
+}
+
+#[test]
+fn a_shortcut_follows_the_tree_and_the_host() {
+    let program = one_program(
+        r#"
+repository: https://github.com/a/editor
+asset: "{release}/editor-{target}.zip"
+member: "editor/"
+bin: ["editor{exe}"]
+shortcut: { Editor: "editor{exe}" }
+targets:
+  windows-x86_64: windows
+  linux-x86_64: linux
+"#,
+    );
+    let windows = for_host("editor", &program, "windows-x86_64").unwrap();
+    assert_eq!(
+        windows.shortcut,
+        Some(serde_json::json!({ "Editor": "libexec/editor/editor.exe" }))
+    );
+    let linux = for_host("editor", &program, "linux-x86_64").unwrap();
+    assert_eq!(
+        linux.shortcut,
+        Some(serde_json::json!({ "Editor": "libexec/editor/editor" }))
+    );
+}
+
+#[test]
+fn a_font_program_installs_fonts_on_every_host() {
+    let program = one_program(
+        r#"
+repository: https://github.com/ryanoasis/nerd-fonts
+asset: "{release}/JetBrainsMono.tar.xz"
+member: ["JetBrainsMonoNerdFont-*.ttf"]
+install: font
+targets:
+  linux-x86_64: x
+  windows-x86_64: x
+"#,
+    );
+    for host in ["linux-x86_64", "windows-x86_64"] {
+        let entry = for_host("nerd-font", &program, host).unwrap();
+        assert!(
+            entry
+                .install
+                .as_ref()
+                .is_some_and(super::InstallKey::is_font),
+            "{host}"
+        );
+    }
+    assert_eq!(program.needs_version_3(), Some("installs fonts"));
+}
+
+#[test]
+fn a_windows_installer_takes_the_place_of_the_tree() {
+    let document = program(TOOLCHAIN);
+    let entry = for_host("go", &document.programs["go"], "windows-x86_64").unwrap();
+    assert!(entry.install.is_some());
+    assert_eq!(entry.bin, Vec::<String>::new());
+    let [FileEntry::Mapped(files)] = entry.files.as_slice() else {
+        panic!("one asset");
+    };
+    assert_eq!(
+        files.values().next(),
+        Some(&FileTarget::Rename(
+            "go{version}.windows-amd64.msi".to_owned()
+        ))
+    );
+}
+
+#[test]
+fn a_bin_entry_is_checked_for_each_host() {
+    let refused = |bin: &str| {
+        let document = program(&format!(
+            "version: 3\nprograms:\n  t:\n    repository: https://github.com/e/t\n    \
+                 asset: '{{release}}/t.zip'\n    member: 't/'\n    bin: [{bin}]\n    \
+                 targets:\n      windows-x86_64: x\n"
+        ));
+        for_host("t", &document.programs["t"], "windows-x86_64").expect_err(bin)
+    };
+    refused("'../t.exe'");
+    let error = refused("'a/T.exe', 'b/t.exe'");
+    assert!(error.to_string().contains("twice"), "{error}");
+}
+
+#[test]
+fn a_host_may_name_its_own_commands() {
+    let document = program(
+        r"
+version: 3
+programs:
+  py:
+    repository: https://github.com/e/py
+    asset: '{release}/py-{target}.tar.gz'
+    member: 'python/'
+    bin: [bin/python3]
+    targets:
+      linux-x86_64: linux
+      windows-x86_64:
+        asset: '{release}/py-win.tar.gz'
+        member: 'python/'
+        bin: [python.exe]
+",
+    );
+    let program = &document.programs["py"];
+    let linux = for_host("py", program, "linux-x86_64").unwrap();
+    assert_eq!(linux.bin, ["libexec/py/bin/python3"]);
+    let windows = for_host("py", program, "windows-x86_64").unwrap();
+    assert_eq!(windows.bin, ["libexec/py/python.exe"]);
+}
+
+#[test]
+fn a_folder_of_its_own_must_sit_under_the_home_folder() {
+    let entry_with = |folder: &str| {
+        let document = program(&format!(
+            "version: 3\nprograms:\n  skill:\n    repository: https://github.com/e/s\n    \
+                 path: SKILL.md\n    vendorFolder: '{folder}'\n"
+        ));
+        for_host("skill", &document.programs["skill"], "linux-x86_64")
+    };
+    let entry = entry_with("~/.claude/skills/skill").unwrap();
+    assert_eq!(
+        entry.vendor_folder.as_deref(),
+        Some("~/.claude/skills/skill")
+    );
+
+    for refused in [
+        "/usr/local/bin",
+        "C:/Windows",
+        "~",
+        "~/",
+        "~/../etc",
+        "{vendorFolder}",
+    ] {
+        let error = entry_with(refused).expect_err(refused);
+        assert!(
+            error.to_string().contains("home folder"),
+            "{refused}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_repository_file_has_no_tree_for_bin() {
+    let document = program(
+        "version: 3\nprograms:\n  t:\n    repository: https://github.com/e/t\n    \
+             path: t.sh\n    bin: [t.sh]\n",
+    );
+    let error = for_host("t", &document.programs["t"], "linux-x86_64").expect_err("bin");
+    assert!(error.to_string().contains("'bin'"), "{error}");
+}
+
+#[test]
+fn one_folder_member_lands_at_the_root() {
+    // The archive's versioned folder drops out, as it does for one file.
+    let entry = tree("'tree-{version}/'").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [("tree-{version}/".to_owned(), "./".to_owned())]
+    );
+}
+
+#[test]
+fn the_archive_root_selects_every_file() {
+    for root in ["'./'", "'**'"] {
+        let entry = tree(root).unwrap();
+        assert_eq!(
+            extracted(&entry),
+            [("**".to_owned(), "./".to_owned())],
+            "{root}"
+        );
+    }
+}
+
+#[test]
+fn listed_folders_and_patterns_keep_their_paths() {
+    let entry = tree("[bin/tree, share/, 'lib/*.so']").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("bin/tree".to_owned(), "bin/tree".to_owned()),
+            ("share/".to_owned(), "share/".to_owned()),
+            ("lib/*.so".to_owned(), "lib/".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_mapped_folder_lands_in_a_folder() {
+    let entry = tree("{ 'tree-{version}/': './', 'extra/': 'more/' }").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("tree-{version}/".to_owned(), "./".to_owned()),
+            ("extra/".to_owned(), "more/".to_owned()),
+        ]
+    );
+    let error = tree("{ 'tree/': tree }").expect_err("a folder cannot become one file");
+    assert!(error.to_string().contains("must be a folder"), "{error}");
+}
+
+#[test]
+fn a_folder_member_is_still_checked_for_escapes() {
+    for member in ["'../'", "'a/../../'", "'C:/'", "{ 'tree/': '../' }"] {
+        tree(member).expect_err(member);
+    }
+}
+
+#[test]
+fn a_folder_member_beside_an_as_is_refused() {
+    let document = program(
+        "version: 3\nprograms:\n  tree:\n    repository: https://github.com/example/tree\n    \
+             targets:\n      linux-x86_64:\n        asset: '{release}/tree.tar.gz'\n        \
+             member: tree/\n        as: tree\n",
+    );
+    let error =
+        for_host("tree", &document.programs["tree"], "linux-x86_64").expect_err("must be refused");
+    assert!(error.to_string().contains("'as'"), "{error}");
+}
+
+#[test]
+fn every_path_of_a_member_map_is_expanded_for_the_host() {
+    // Both sides of the map, so a versioned directory going in can drop out coming back.
+    let document = program(
+        r#"
+version: 1
+programs:
+  mapped:
+    repository: https://github.com/example/mapped
+    asset: "{release}/mapped-{target}{ext}"
+    member:
+      "mapped-{version}-{target}/mapped{exe}": "mapped{exe}"
+    targets:
+      windows-x86_64: x86_64-pc-windows-msvc
+"#,
+    );
+    let entry = for_host("mapped", &document.programs["mapped"], "windows-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [(
+            "mapped-{version}-x86_64-pc-windows-msvc/mapped.exe".to_owned(),
+            "mapped.exe".to_owned()
+        )],
+        "the config placeholder stays symbolic; the host ones do not"
+    );
+}
+
+#[test]
+fn two_assets_of_one_host_may_not_land_on_the_same_file() {
+    // A program-level `as` reaches every asset a host names, so two bare ones would both try
+    // to be `thing` and the second would quietly win.
+    let document = program(
+        r#"
+version: 1
+programs:
+  thing:
+    repository: https://github.com/example/thing
+    as: thing
+    targets:
+      linux-x86_64:
+        - asset: "{release}/thing-core"
+        - asset: "{release}/thing-extra"
+"#,
+    );
+    let error = for_host("thing", &document.programs["thing"], "linux-x86_64")
+        .expect_err("must be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("'thing'") && message.contains("twice"),
+        "{message}"
+    );
+}
+
+#[test]
+fn two_members_may_not_land_on_the_same_file_either() {
+    // The same mistake inside one archive: two inputs, one destination.
+    let document = program(
+        r#"
+version: 1
+programs:
+  thing:
+    repository: https://github.com/example/thing
+    targets:
+      linux-x86_64:
+        asset: "{release}/thing.tar.gz"
+        member:
+          x64/thing: thing
+          arm64/thing: thing
+"#,
+    );
+    let error = for_host("thing", &document.programs["thing"], "linux-x86_64")
+        .expect_err("must be refused");
+    assert!(error.to_string().contains("twice"), "{error}");
+}
+
+#[test]
+fn a_host_that_names_no_asset_at_all_is_refused() {
+    // An empty list would install nothing while reporting success.
+    let document = program(
+        r"
+version: 1
+programs:
+  nothing:
+    repository: https://github.com/example/nothing
+    targets:
+      linux-x86_64: []
+",
+    );
+    let error = for_host("nothing", &document.programs["nothing"], "linux-x86_64")
+        .expect_err("must be refused");
+    assert!(error.to_string().contains("no asset"), "{error}");
+}
+
+#[test]
+fn a_member_is_stored_the_way_the_archive_holds_it() {
+    // `\` is a separator on Windows and an ordinary character everywhere else, so a member
+    // written that way has to be normalised *into* the map, not merely validated - otherwise
+    // installing on Unix looks for one file called `bin\tool` and never finds it.
+    let document = program(
+        r#"
+version: 1
+programs:
+  winsep:
+    repository: https://github.com/example/winsep
+    targets:
+      linux-x86_64:
+        asset: "{release}/winsep.tar.gz"
+        member:
+          - "bin\\tool"
+          - "./share//winsep.dat"
+      macos-x86_64:
+        asset: "{release}/winsep.tar.gz"
+        member: "bin\\tool"
+"#,
+    );
+    let winsep = &document.programs["winsep"];
+
+    let entry = for_host("winsep", winsep, "linux-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [
+            ("bin/tool".to_owned(), "bin/tool".to_owned()),
+            ("share/winsep.dat".to_owned(), "share/winsep.dat".to_owned()),
+        ]
+    );
+
+    // The lone-member form too: its key is the archive's spelling, its output the basename.
+    let entry = for_host("winsep", winsep, "macos-x86_64").unwrap();
+    assert_eq!(
+        extracted(&entry),
+        [("bin/tool".to_owned(), "tool".to_owned())]
+    );
+}
+
+#[test]
+fn two_spellings_of_one_member_are_refused() {
+    // Textually distinct, so the schema's `uniqueItems` lets them through; the same file once
+    // normalised, so the second would silently replace the first in the map.
+    for member in [
+        "        member: [bin/tool, bin//tool]",
+        "        member:\n          bin/tool: a\n          ./bin/tool: b",
+    ] {
+        let document = program(&format!(
+            "version: 1\nprograms:\n  twice:\n    repository: https://github.com/e/c\n    targets:\n      linux-x86_64:\n        asset: '{{release}}/twice.tar.gz'\n{member}\n"
+        ));
+        let error = for_host("twice", &document.programs["twice"], "linux-x86_64")
+            .expect_err("must be refused");
+        assert!(error.to_string().contains("twice"), "{member:?}: {error}");
+    }
+}
+
+#[test]
+fn a_member_map_beside_an_as_is_refused() {
+    // Same reason as the list: `as` renames one downloaded file, and a map already says where
+    // every file goes.
+    let document = program(
+        r"
+version: 1
+programs:
+  thing:
+    repository: https://github.com/example/thing
+    targets:
+      linux-x86_64:
+        asset: '{release}/thing.tar.gz'
+        as: thing
+        member:
+          bin/thingz: thing
+          share/thing.dat: thing.dat
+",
+    );
+    let error = for_host("thing", &document.programs["thing"], "linux-x86_64")
+        .expect_err("must be refused");
+    assert!(error.to_string().contains("'as'"), "{error}");
+}
+
+#[test]
+fn a_member_map_with_nothing_in_it_is_refused() {
+    let document = program(
+        r"
+version: 1
+programs:
+  empty:
+    repository: https://github.com/example/empty
+    targets:
+      linux-x86_64:
+        asset: '{release}/empty.tar.gz'
+        member: {}
+",
+    );
+    let error =
+        for_host("empty", &document.programs["empty"], "linux-x86_64").expect_err("refused");
+    assert!(error.to_string().contains("no file"), "{error}");
+}
+
+#[test]
+fn a_member_reaching_out_of_the_archive_is_refused_going_in_as_well_as_out() {
+    // The input is joined onto the directory the archive was unpacked into, so a climbing path
+    // there would move a file from outside it into the vendor folder. Both sides are checked.
+    for (what, yaml) in [
+        (
+            "an input that climbs",
+            "        member:\n          ../../../secret: secret",
+        ),
+        (
+            "an output that climbs",
+            "        member:\n          bin/tool: ../../tool",
+        ),
+        ("a list whose input climbs", "        member: [../secret]"),
+        (
+            "a lone member that climbs",
+            "        member: ../../../secret",
+        ),
+    ] {
+        let document = program(&format!(
+            "version: 1\nprograms:\n  sneaky:\n    repository: https://github.com/e/c\n    targets:\n      linux-x86_64:\n        asset: '{{release}}/sneaky.tar.gz'\n{yaml}\n"
+        ));
+        let error = for_host("sneaky", &document.programs["sneaky"], "linux-x86_64")
+            .expect_err("must be refused");
+        assert!(
+            error.to_string().contains("plain relative path")
+                || error.to_string().contains("not a plain file name"),
+            "{what}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_listed_member_that_would_leave_the_vendor_folder_is_refused() {
+    // `join_normalized` resolves `..` against the folder rather than ignoring it, so a
+    // climbing segment escapes; a drive letter it cannot join onto anything at all.
+    for bad in [
+        "../outside",
+        "conpty/../../outside",
+        "C:/Windows/System32/evil.dll",
+        "",
+        ".",
+        "/",
+    ] {
+        assert!(member_path("x", bad).is_err(), "{bad:?} must be refused");
+    }
+    // Everything else is normalised rather than refused, because none of it changes where the
+    // file lands - the same spellings the members gate already treats as equivalent.
+    for (written, meant) in [
+        ("herdr.exe", "herdr.exe"),
+        ("conpty/x64/OpenConsole.exe", "conpty/x64/OpenConsole.exe"),
+        ("conpty\\x64\\OpenConsole.exe", "conpty/x64/OpenConsole.exe"),
+        ("./bin/tool", "bin/tool"),
+        ("/bin/tool", "bin/tool"),
+        ("bin//tool", "bin/tool"),
+        ("conpty/", "conpty"),
+    ] {
+        assert_eq!(member_path("x", written).unwrap(), meant, "{written:?}");
+    }
+}
+
+#[test]
+fn where_a_dependency_lands_is_still_the_config_s_business() {
+    // The registry names files within the dependency's folder and nothing more. Which folder
+    // that is - `vendorFolder`, relative or absolute - is chosen by the config, which is why
+    // there is no such key here and why these rules cannot stop anyone installing anywhere.
+    let document = program(HERDR);
+    let entry = for_host("herdr", &document.programs["herdr"], "windows-x86_64").unwrap();
+    for (_, output) in extracted(&entry) {
+        assert!(
+            !std::path::Path::new(&output).has_root(),
+            "{output} should be relative to whatever folder the config picks"
+        );
+    }
+}
+
+#[test]
+fn an_output_that_would_leave_the_vendor_folder_is_refused() {
+    // A registry may say what to fetch, never where it lands.
+    assert!(output_name("x", "some/dir/../..").is_err());
+    assert!(output_name("x", "").is_err());
+    assert!(output_name("x", "dir/").is_err());
+    assert!(output_name("x", "C:\\Windows\\System32\\evil.dll:").is_err());
+    // A nested member is fine; only its basename is written.
+    assert_eq!(output_name("x", "a/b/c/tool").unwrap(), "tool");
+}
