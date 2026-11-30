@@ -176,38 +176,43 @@ async fn plan(
     version: &str,
     progress: &progress::Dependency,
 ) -> Result<Planned> {
-    let mut git_ref = version.to_owned();
-    let mut matched = Matched::default();
-    let mut blobs = IndexMap::new();
-    if let Source::GitHub(repo) = &dependency.source
-        && !selections.repo.is_empty()
-    {
+    // The repository listings and every archive download run at once.
+    let repository = async {
+        let Source::GitHub(repo) = &dependency.source else {
+            return Ok((version.to_owned(), Vec::new(), IndexMap::new()));
+        };
+        if selections.repo.is_empty() {
+            return Ok((version.to_owned(), Vec::new(), IndexMap::new()));
+        }
         // A branch's raw files are cached for minutes, so the default branch is pinned to the
         // commit it points at. Tags and commit SHAs are used as they are.
-        if version.is_empty() {
-            git_ref = github.commit_sha(repo, "HEAD").await?;
-        }
-        let at = if version.is_empty() {
-            "the default branch"
+        let (git_ref, at) = if version.is_empty() {
+            (github.commit_sha(repo, "HEAD").await?, "the default branch")
         } else {
-            version
+            (version.to_owned(), version)
         };
-        (matched.repo, blobs) =
+        let (matched, blobs) =
             match_repository(github, dependency, repo, &selections.repo, &git_ref, at).await?;
-    }
-
-    let mut archives = Vec::with_capacity(selections.archives.len());
-    for archive in &selections.archives {
-        let fetched = fetch(github, dependency, archive, version, progress).await?;
-        let path = fetched.path.clone();
-        let members = crate::blocking(move || archive::members(&path))
-            .await?
-            .map_err(|source| cannot_extract(&fetched.name, source))?;
-        matched
-            .archives
-            .push(match_members(dependency, archive, &fetched.name, &members)?);
-        archives.push(fetched);
-    }
+        Ok::<_, VendorError>((git_ref, matched, blobs))
+    };
+    let archives = futures_util::future::try_join_all(selections.archives.iter().map(
+        |selection| async move {
+            let fetched = fetch(github, dependency, selection, version, progress).await?;
+            let path = fetched.path.clone();
+            let members = crate::blocking(move || archive::members(&path))
+                .await?
+                .map_err(|source| cannot_extract(&fetched.name, source))?;
+            let matched = match_members(dependency, selection, &fetched.name, &members)?;
+            Ok::<_, VendorError>((fetched, matched))
+        },
+    ));
+    let ((git_ref, repo, blobs), archives) =
+        futures_util::future::try_join(repository, archives).await?;
+    let (archives, members): (Vec<_>, Vec<_>) = archives.into_iter().unzip();
+    let matched = Matched {
+        repo,
+        archives: members,
+    };
 
     let files = expanded_lock(
         &dependency.name,
@@ -246,18 +251,20 @@ async fn match_repository(
     git_ref: &str,
     at: &str,
 ) -> Result<(Vec<Vec<String>>, IndexMap<String, String>)> {
-    let mut listings: Vec<(String, Vec<TreeEntry>)> = Vec::new();
-    for base in listed_bases(selections) {
-        let entries = match github.list_tree(repo, git_ref, &base).await {
-            Ok(entries) => entries,
-            // A missing folder, or a path that is a file, holds nothing to select.
-            Err(VendorError::RequestFailed {
-                status: 404 | 422, ..
-            }) => Vec::new(),
-            Err(error) => return Err(error),
-        };
-        listings.push((base, entries));
-    }
+    let listings: Vec<(String, Vec<TreeEntry>)> = futures_util::future::try_join_all(
+        listed_bases(selections).into_iter().map(|base| async move {
+            let entries = match github.list_tree(repo, git_ref, &base).await {
+                Ok(entries) => entries,
+                // A missing folder, or a path that is a file, holds nothing to select.
+                Err(VendorError::RequestFailed {
+                    status: 404 | 422, ..
+                }) => Vec::new(),
+                Err(error) => return Err(error),
+            };
+            Ok((base, entries))
+        }),
+    )
+    .await?;
 
     let mut matched = Vec::with_capacity(selections.len());
     let mut blobs = IndexMap::new();
