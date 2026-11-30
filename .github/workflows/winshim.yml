@@ -1,13 +1,16 @@
 name: winshim
 
 # The prebuilt shims must be what their source builds to. `cargo xtask shim` builds them
-# reproducibly, so this rebuilds them and fails on any byte that differs.
+# reproducibly, so this rebuilds them and fails on any byte that differs. The shims link
+# `windows-sys`, so a lock change can change their bytes too.
 on:
   push:
     branches: [main]
     paths: &shim
       - crates/winshim/**
       - xtask/src/shim.rs
+      - Cargo.toml
+      - Cargo.lock
       - .github/workflows/winshim.yml
   pull_request:
     paths: *shim

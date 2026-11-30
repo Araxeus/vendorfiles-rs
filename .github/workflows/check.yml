@@ -1,8 +1,8 @@
 name: Check
 
-# Only for changes that reach the build. `registry.yml` is fetched at runtime, so the registry
-# and README workflows cover it. Docs are checked by the README workflow and built by the Site
-# workflow.
+# Only for changes that reach the build, including the schemas the tests read. `registry.yml`
+# is fetched at runtime, so the registry and README workflows cover it. Docs are checked by the
+# README workflow and built by the Site workflow.
 on:
   push:
     branches: [main]
@@ -12,6 +12,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - rust-toolchain.toml
+      - vendorfiles.schema.json
+      - registry.schema.json
       - .cargo/**
       - .github/workflows/check.yml
   pull_request:
