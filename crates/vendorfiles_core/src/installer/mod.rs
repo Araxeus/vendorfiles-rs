@@ -157,15 +157,14 @@ impl InstallerOptions {
                 args,
                 scope: None,
                 relaunch: None,
-            } if args.is_empty() => serde_json::Value::String("installer".to_owned()),
+            } if args.is_empty() => serde_json::Value::Bool(true),
             Self {
                 kind: Some(kind),
                 args,
                 scope: None,
                 relaunch: None,
             } if args.is_empty() => serde_json::Value::String(kind.name().to_owned()),
-            full => serde_json::to_value(full)
-                .unwrap_or_else(|_| serde_json::Value::String("installer".to_owned())),
+            full => serde_json::to_value(full).unwrap_or(serde_json::Value::Bool(true)),
         }
     }
 }
@@ -471,7 +470,8 @@ mod tests {
             Some(InstallerOptions::default())
         );
         assert_eq!(key("true").options(), Some(InstallerOptions::default()));
-        assert_eq!(key("true").as_value(), serde_json::json!("installer"));
+        assert_eq!(key("true").as_value(), serde_json::json!(true));
+        assert_eq!(key(r#""installer""#).as_value(), serde_json::json!(true));
         assert_eq!(key("false").options(), None);
         assert_eq!(key("false").as_value(), serde_json::json!(false));
         assert_eq!(
@@ -493,7 +493,7 @@ mod tests {
         assert_eq!(options.as_key(), serde_json::json!({ "relaunch": true }));
         assert_eq!(
             InstallerOptions::default().as_key(),
-            serde_json::json!("installer")
+            serde_json::json!(true)
         );
     }
 
