@@ -96,30 +96,34 @@ impl Session {
         let locked = plans.iter().filter(|plan| plan.dependency.locked).count();
 
         // Closed before any error leaves, so the outcome rows print above it.
-        let outcome = self.run_plans(plans, &options).await;
+        let mut bumps = Vec::new();
+        let outcome = self.run_plans(plans, &options, &mut bumps).await;
         self.progress.end();
-        let (bumps, stale) = outcome?;
-
-        if options.mode == Mode::Install {
-            self.prune_lockfiles().await?;
-        }
-
-        if !stale {
+        let outcome = match outcome {
+            Ok(stale) if options.mode == Mode::Install => {
+                self.prune_lockfiles().await.map(|()| stale)
+            }
+            other => other,
+        };
+        if outcome.as_ref().is_ok_and(|stale| !stale) {
             ui::info(nothing_changed(&options, locked));
         }
 
+        // Printed on failure too: the bumps before it are already in the config.
         if ui::pr_mode() && !bumps.is_empty() {
             print_pull_request_body(&bumps);
         }
-        Ok(())
+        outcome.map(|_| ())
     }
 
-    /// Runs the three passes, returning the version bumps they made and whether anything was stale.
+    /// Runs the three passes, adding the version bumps they made to `bumps`, and returns whether
+    /// anything was stale.
     async fn run_plans(
         &mut self,
         plans: Vec<Plan>,
         options: &SyncOptions,
-    ) -> Result<(Vec<Bump>, bool)> {
+        bumps: &mut Vec<Bump>,
+    ) -> Result<bool> {
         let versions = futures_util::future::join_all(
             plans
                 .iter()
@@ -164,18 +168,21 @@ impl Session {
         }
 
         let mut tasks = self.spawn_downloads(prepared);
-        let bumps = self.commit_in_order(&mut tasks).await;
-        if bumps.is_err() {
+        let committed = self.commit_in_order(&mut tasks, bumps).await;
+        if committed.is_err() {
             cancel(&tasks);
         }
-        bumps.map(|bumps| (bumps, stale))
+        committed.map(|()| stale)
     }
 
     /// Awaits each download in config order and commits it, stopping at the first error.
     ///
     /// Tasks not yet reached stay in `tasks`, so the caller can cancel them.
-    async fn commit_in_order(&mut self, tasks: &mut VecDeque<DownloadTask>) -> Result<Vec<Bump>> {
-        let mut bumps = Vec::new();
+    async fn commit_in_order(
+        &mut self,
+        tasks: &mut VecDeque<DownloadTask>,
+        bumps: &mut Vec<Bump>,
+    ) -> Result<()> {
         while let Some(task) = tasks.pop_front() {
             let prepared = task.await.map_err(|e| VendorError::Http(e.to_string()))??;
 
@@ -189,7 +196,7 @@ impl Session {
             let new_version = self.commit(prepared).await?;
             bumps.extend(candidate.into_bump(new_version));
         }
-        Ok(bumps)
+        Ok(())
     }
 
     /// Validates every dependency and resolves it, in config order.

@@ -3090,3 +3090,27 @@ fn update_named_json_reports_only_that_dependency() {
     assert_eq!(report["changes"].as_array().unwrap().len(), 1, "{report}");
     assert_eq!(report["changes"][0]["name"], "tool");
 }
+
+#[test]
+fn pr_describes_the_bumps_made_before_a_failure() {
+    let dir = project_half_broken();
+    let out = vendor(dir.path(), &["update", "--pr"]);
+    assert_eq!(code(&out), 1);
+    let body = stdout(&out);
+    // No trailing newline: the body is handed to the workflow as is.
+    assert!(
+        body.starts_with("* Bump [tool](") && body.ends_with("from ❌ 1 to ✅ 2"),
+        "{body:?}"
+    );
+    assert!(!body.contains("bad"), "{body}");
+}
+
+#[test]
+fn pr_prints_the_body_alone() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "--no-install", "--pr"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let body = stdout(&out);
+    assert!(body.starts_with("* Bump [tool]("), "{body:?}");
+    assert!(body.ends_with("from ❌ 1 to ✅ 2"), "{body:?}");
+}
