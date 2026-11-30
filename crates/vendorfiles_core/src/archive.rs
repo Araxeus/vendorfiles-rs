@@ -43,6 +43,10 @@ const ZSTD_MAGIC: &[u8] = &[0x28, 0xb5, 0x2f, 0xfd];
 /// RAR 4 follows this with `0x00`, and RAR 5 with `0x01 0x00`.
 const RAR_MAGIC: &[u8] = b"Rar!\x1a\x07";
 
+/// The most memory an xz stream may ask for. `xz -9` needs 65 MiB to decode, and a stream header
+/// may otherwise declare a dictionary of up to 4 GiB.
+const XZ_MEMORY_LIMIT_KIB: u32 = 256 * 1024;
+
 /// The 7z attribute bit that says the high 16 bits hold a Unix mode.
 const SEVEN_ZIP_UNIX_EXTENSION: u32 = 0x8000;
 
@@ -561,14 +565,21 @@ impl Compression {
         let file = BufReader::new(source);
         let (inner, format): (Box<dyn Read>, _) = match self {
             Self::Gzip => (Box::new(flate2::read::MultiGzDecoder::new(file)), "gzip"),
-            Self::Xz => (Box::new(lzma_rust2::XzReader::new(file, true)), "xz"),
+            Self::Xz => (
+                Box::new(lzma_rust2::XzReader::new_mem_limit(
+                    file,
+                    true,
+                    XZ_MEMORY_LIMIT_KIB,
+                )),
+                "xz",
+            ),
             Self::Bzip2 => (Box::new(bzip2::read::MultiBzDecoder::new(file)), "bzip2"),
-            Self::Zstd => {
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(file)?;
-                // Accepts the largest window, which `zstd --long=31` writes.
-                decoder.window_log_max(31)?;
-                (Box::new(decoder), "zstd")
-            }
+            // zstd's default window limit, 128 MiB. A frame header may declare up to 2 GiB,
+            // which the decoder would allocate before reading any data.
+            Self::Zstd => (
+                Box::new(zstd::stream::read::Decoder::with_buffer(file)?),
+                "zstd",
+            ),
             Self::Brotli => (
                 Box::new(brotli_decompressor::Decompressor::new(file, 64 * 1024)),
                 "brotli",
@@ -2013,17 +2024,42 @@ mod tests {
     }
 
     #[test]
-    fn a_long_window_zstd_frame_extracts() {
-        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 1).unwrap();
-        encoder.long_distance_matching(true).unwrap();
-        encoder.window_log(31).unwrap();
-        encoder.write_all(b"long range").unwrap();
-        let compressed = encoder.finish().unwrap();
-
+    fn a_zstd_frame_asking_for_a_2_gib_window_is_refused() {
+        // A frame header declaring a 2 GiB window and no content size, then one raw block.
+        let frame = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xa8, 0x09, 0x00, 0x00, b'x'];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.txt.zst");
+        std::fs::write(&path, frame).unwrap();
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot decompress the zstd data: "),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_xz_stream_asking_for_a_huge_dictionary_is_refused() {
+        let mut compressed = Vec::new();
+        xz_compress(b"tiny", &mut compressed);
+        // The block header follows the 12-byte stream header: its size, flags, the LZMA2 filter
+        // id and property size, then the dictionary byte. 36 declares 1 GiB.
+        let header = 12;
+        let header_len = (usize::from(compressed[header]) + 1) * 4;
+        compressed[header + 4] = 36;
+        let mut crc = flate2::Crc::new();
+        crc.update(&compressed[header..header + header_len - 4]);
+        compressed[header + header_len - 4..header + header_len]
+            .copy_from_slice(&crc.sum().to_le_bytes());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt.xz");
         std::fs::write(&path, compressed).unwrap();
-        assert_eq!(super::members(&path).unwrap(), ["notes.txt"]);
+
+        let error = super::members(&path).unwrap_err().to_string();
+        assert!(
+            error.starts_with("cannot decompress the xz data: "),
+            "{error}"
+        );
     }
 
     #[test]
