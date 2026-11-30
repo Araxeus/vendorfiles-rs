@@ -21,7 +21,7 @@ pub(crate) mod package;
 #[cfg(windows)]
 mod windows;
 
-pub use detect::{detect, msix_identity};
+pub use detect::{detect, msix_family};
 
 /// The installer technologies vendor knows how to run silently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
@@ -189,7 +189,8 @@ pub struct Installed {
         skip_serializing_if = "Option::is_none"
     )]
     pub display_name: Option<String>,
-    /// An MSIX package's identity name.
+    /// An MSIX package's family name, like `28488.ImageGlass_8wekyb3d8bbwe`. Builds before the
+    /// family was recorded wrote the identity name alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub package: Option<String>,
 }
