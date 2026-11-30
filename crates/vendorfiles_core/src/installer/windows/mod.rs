@@ -1,15 +1,19 @@
 //! Running installers and uninstallers on Windows.
 
 mod arp;
+mod msix;
+mod relaunch;
 mod shell;
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, Instant};
 
-use super::{Installed, InstallerKind, InstallerOptions, Outcome, Scope, msix_family};
+use msix::{install_msix, msix_present, uninstall_msix};
+use relaunch::{close, reopen, running_from};
+
+use super::{Installed, InstallerKind, InstallerOptions, Outcome, Scope};
 use crate::error::{Result, VendorError};
 
 /// How long an uninstall may take to remove its Apps & Features entry after the uninstaller
@@ -230,79 +234,10 @@ fn dotted(version: [u16; 4]) -> String {
     version.map(|part| part.to_string()).join(".")
 }
 
-/// A process running from a program's install folder.
-struct Running {
-    pid: u32,
-    parent: u32,
-    image: PathBuf,
-}
-
 /// `path` as Windows compares it: case-folded, with no trailing separator.
 fn folded(path: &Path) -> PathBuf {
     let text = path.to_string_lossy().to_lowercase();
     PathBuf::from(text.trim_end_matches(['\\', '/']))
-}
-
-/// Every process, other than this one, that runs from inside `folder`.
-fn running_from(folder: &Path) -> Vec<Running> {
-    let lower = folded;
-    let folder = lower(&std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned()));
-    let own = std::process::id();
-    shell::processes()
-        .into_iter()
-        .filter(|&(pid, _)| pid != own)
-        .filter_map(|(pid, parent)| {
-            let image = shell::image_path(pid)?;
-            let resolved = std::fs::canonicalize(&image).unwrap_or_else(|_| image.clone());
-            lower(&resolved)
-                .starts_with(&folder)
-                .then_some(Running { pid, parent, image })
-        })
-        .collect()
-}
-
-/// How long a program gets to quit before the install gives up on it.
-const CLOSE_LIMIT: Duration = Duration::from_secs(30);
-
-/// Closes the running processes and waits until every one has exited.
-fn close(name: &str, program: &str, running: &[Running]) -> Result<()> {
-    if running.is_empty() {
-        return Ok(());
-    }
-    let failed = |reason: String| VendorError::InstallerError {
-        name: name.to_owned(),
-        message: format!("could not close {program}: {reason}"),
-    };
-    let pids: Vec<u32> = running.iter().map(|process| process.pid).collect();
-    shell::close(&pids).map_err(|error| failed(error.to_string()))?;
-    let started = Instant::now();
-    while shell::processes().iter().any(|(pid, _)| pids.contains(pid)) {
-        if started.elapsed() > CLOSE_LIMIT {
-            return Err(failed("it is still running".to_owned()));
-        }
-        std::thread::sleep(Duration::from_millis(300));
-    }
-    Ok(())
-}
-
-/// Starts again the programs [`close`] closed. Child processes are left for their parent to start.
-fn reopen(running: &[Running]) {
-    let pids: HashSet<u32> = running.iter().map(|process| process.pid).collect();
-    let mut started = HashSet::new();
-    for process in running
-        .iter()
-        .filter(|process| !pids.contains(&process.parent))
-    {
-        if !started.insert(process.image.clone()) {
-            continue;
-        }
-        if let Err(error) = shell::start(&process.image) {
-            crate::ui::warning(format!(
-                "Could not start {} again: {error}",
-                process.image.display()
-            ));
-        }
-    }
 }
 
 /// The command that runs an installer of `kind` silently.
@@ -675,152 +610,6 @@ fn split_command(command: &str) -> (OsString, String) {
     }
 }
 
-/// Where Windows registers the MSIX packages installed for the current user.
-const MSIX_PACKAGES: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages";
-
-/// Adds an MSIX package. Like the other types, it refuses while the app runs unless relaunch is
-/// on, and then has Windows close the app and starts it again afterwards.
-fn install_msix(name: &str, path: &Path, options: &InstallerOptions) -> Result<Outcome> {
-    let family = msix_family(path).ok_or_else(|| VendorError::InstallerError {
-        name: name.to_owned(),
-        message: "the package has no identity in its manifest".to_owned(),
-    })?;
-    let program = family.split('_').next().unwrap_or(&family).to_owned();
-    let blocked = || VendorError::InstallerBlocked {
-        name: name.to_owned(),
-        program: program.clone(),
-    };
-    let folders = msix_folders(&family);
-    let running: Vec<Running> = folders.iter().flat_map(|f| running_from(f)).collect();
-    let relaunch = options.relaunch == Some(true);
-    if !running.is_empty() && !relaunch {
-        return Err(blocked());
-    }
-    let added = powershell(
-        name,
-        &format!(
-            "Add-AppxPackage -Path {}{}",
-            ps_quote(&path.to_string_lossy()),
-            if relaunch {
-                " -ForceApplicationShutdown"
-            } else {
-                ""
-            }
-        ),
-    );
-    reopen(&running);
-    // ERROR_PACKAGES_IN_USE: the app was running after all.
-    added.map_err(|error| {
-        if error.to_string().contains("80073D02") {
-            blocked()
-        } else {
-            error
-        }
-    })?;
-    Ok(Outcome {
-        preexisting: !folders.is_empty(),
-        installed: Installed {
-            kind: InstallerKind::Msix,
-            uninstall_key: None,
-            display_name: None,
-            package: Some(family),
-        },
-        reboot: false,
-        ran: true,
-    })
-}
-
-fn uninstall_msix(name: &str, package: &str) -> Result<()> {
-    if !msix_present(package) {
-        return Ok(());
-    }
-    // By family, so a package that only shares the name, from another publisher, stays.
-    let select = if package.contains('_') {
-        format!(
-            "Get-AppxPackage | Where-Object {{ $_.PackageFamilyName -eq {} }}",
-            ps_quote(package)
-        )
-    } else {
-        format!("Get-AppxPackage -Name {}", ps_quote(package))
-    };
-    powershell(name, &format!("{select} | Remove-AppxPackage")).map_err(|error| {
-        VendorError::UninstallFailed {
-            name: name.to_owned(),
-            message: error.to_string(),
-        }
-    })
-}
-
-fn msix_present(package: &str) -> bool {
-    !msix_folders(package).is_empty()
-}
-
-/// The folders the current user's installs of `package` live in, one per installed version.
-fn msix_folders(package: &str) -> Vec<PathBuf> {
-    let Ok(root) = windows_registry::CURRENT_USER.open(MSIX_PACKAGES) else {
-        return Vec::new();
-    };
-    let Ok(names) = root.keys() else {
-        return Vec::new();
-    };
-    let apps = std::env::var_os("ProgramFiles")
-        .map_or_else(|| PathBuf::from(r"C:\Program Files"), PathBuf::from)
-        .join("WindowsApps");
-    names
-        .filter(|full| is_package_of(full, package))
-        .map(|full| {
-            root.open(&full)
-                .and_then(|key| key.get_string("PackageRootFolder"))
-                .map_or_else(|_| apps.join(&full), PathBuf::from)
-        })
-        .collect()
-}
-
-/// Whether the full name `full`, like `Name_1.0.0.0_x64__publisherid`, is an install of
-/// `package`: a family name, or an identity name alone as earlier builds recorded it.
-fn is_package_of(full: &str, package: &str) -> bool {
-    match package.split_once('_') {
-        Some((name, publisher)) => {
-            full.starts_with(&format!("{name}_")) && full.ends_with(&format!("_{publisher}"))
-        }
-        None => full.starts_with(&format!("{package}_")),
-    }
-}
-
-/// Runs one Windows PowerShell command, where the Appx cmdlets live.
-fn powershell(name: &str, command: &str) -> Result<()> {
-    let program = shell::system_file(r"WindowsPowerShell\v1.0\powershell.exe");
-    let output = Command::new(program)
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(OsStr::new(&format!(
-            "$ErrorActionPreference = 'Stop'; {command}"
-        )))
-        .output()
-        .map_err(|error| VendorError::InstallerError {
-            name: name.to_owned(),
-            message: format!("could not start PowerShell: {error}"),
-        })?;
-    if output.status.success() {
-        return Ok(());
-    }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let message = stderr
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("PowerShell reported a failure")
-        .to_owned();
-    Err(VendorError::InstallerError {
-        name: name.to_owned(),
-        message,
-    })
-}
-
-/// A PowerShell single-quoted string, in which only `'` needs escaping.
-fn ps_quote(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -994,7 +783,7 @@ mod tests {
 
     #[test]
     fn an_msix_install_is_matched_by_its_family() {
-        use super::is_package_of;
+        use super::msix::is_package_of;
         let full = "28488.ImageGlass_9.3.2.1_x64__8wekyb3d8bbwe";
         assert!(is_package_of(full, "28488.ImageGlass_8wekyb3d8bbwe"));
         assert!(!is_package_of(full, "28488.ImageGlass_0000000000000"));
