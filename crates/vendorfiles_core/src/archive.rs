@@ -134,8 +134,8 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
 
     let (file, kind) = open_sniffed(archive)?;
     match kind {
-        Some(ArchiveKind::Zip) | None => unzip(BufReader::new(file), dest, None),
-        Some(ArchiveKind::Crx) => unzip(crx_zip(archive)?, dest, None),
+        Some(ArchiveKind::Zip) | None => unzip(open_zip(BufReader::new(file), kind)?, dest, None),
+        Some(ArchiveKind::Crx) => unzip(open_zip(crx_zip(archive)?, kind)?, dest, None),
         Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, None),
         Some(ArchiveKind::Compressed(compression)) => {
             uncompress(archive, compression, file, dest, None)
@@ -180,9 +180,17 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
     let (file, kind) = open_sniffed(archive)?;
     match kind {
         Some(ArchiveKind::Zip) | None => {
-            unzip(BufReader::new(file), dest, Some(&mut selection))?;
+            unzip(
+                open_zip(BufReader::new(file), kind)?,
+                dest,
+                Some(&mut selection),
+            )?;
         }
-        Some(ArchiveKind::Crx) => unzip(crx_zip(archive)?, dest, Some(&mut selection))?,
+        Some(ArchiveKind::Crx) => unzip(
+            open_zip(crx_zip(archive)?, kind)?,
+            dest,
+            Some(&mut selection),
+        )?,
         Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, Some(&mut selection))?,
         Some(ArchiveKind::Compressed(compression)) => {
             uncompress(archive, compression, file, dest, Some(&mut selection))?;
@@ -223,7 +231,11 @@ pub fn extract_zip_members(
     }
     std::fs::create_dir_all(dest)?;
     let mut selection = Selection::new(dest, wanted);
-    unzip(reader, dest, Some(&mut selection))?;
+    unzip(
+        open_zip(reader, Some(ArchiveKind::Zip))?,
+        dest,
+        Some(&mut selection),
+    )?;
     Ok(selection.satisfied())
 }
 
@@ -280,17 +292,25 @@ impl Selection {
     }
 }
 
+/// Opens a ZIP. Content that matched no format is tried as one too, since a self-extracting ZIP
+/// opens with an executable, so a failure there says the content was not recognised at all.
+fn open_zip<R: Read + Seek>(reader: R, kind: Option<ArchiveKind>) -> Result<zip::ZipArchive<R>> {
+    zip::ZipArchive::new(reader).map_err(|error| match kind {
+        Some(_) => VendorError::Http(error.to_string()),
+        None => VendorError::Http("not a recognised archive".to_owned()),
+    })
+}
+
 /// Writes out a ZIP's members: all of them, or only the regular files `selection` still wants.
 ///
 /// A selective pass opens no entry it was not asked for. Names are matched against the index
 /// alone: opening an entry reads its local file header, which costs a round trip per member when
 /// [`crate::remote_zip`] reads the ZIP over the network.
 fn unzip(
-    reader: impl Read + Seek,
+    mut archive: zip::ZipArchive<impl Read + Seek>,
     dest: &Path,
     mut selection: Option<&mut Selection>,
 ) -> Result<()> {
-    let mut archive = zip::ZipArchive::new(reader).map_err(|e| VendorError::Http(e.to_string()))?;
     let mut chosen = Vec::new();
     for (index, name) in archive.file_names().enumerate() {
         // Some Windows tools write `\` between folders, which the ZIP format forbids.
@@ -553,8 +573,8 @@ fn lone_file_name(archive: &Path, suffix: &str) -> String {
 pub fn members(archive: &Path) -> Result<Vec<String>> {
     let (file, kind) = open_sniffed(archive)?;
     match kind {
-        Some(ArchiveKind::Zip) | None => zip_names(BufReader::new(file)),
-        Some(ArchiveKind::Crx) => zip_names(crx_zip(archive)?),
+        Some(ArchiveKind::Zip) | None => zip_names(&open_zip(BufReader::new(file), kind)?),
+        Some(ArchiveKind::Crx) => zip_names(&open_zip(crx_zip(archive)?, kind)?),
         Some(ArchiveKind::Tar) => tar_names(BufReader::new(file)),
         Some(ArchiveKind::Compressed(compression)) => compressed_names(archive, compression, file),
         Some(ArchiveKind::SevenZip) => seven_zip_names(file),
@@ -658,8 +678,7 @@ impl Read for Decoder {
     }
 }
 
-fn zip_names(reader: impl Read + Seek) -> Result<Vec<String>> {
-    let archive = zip::ZipArchive::new(reader).map_err(|e| VendorError::Http(e.to_string()))?;
+fn zip_names(archive: &zip::ZipArchive<impl Read + Seek>) -> Result<Vec<String>> {
     let mut names = Vec::new();
     for index in 0..archive.len() {
         // Read from the central directory, without parsing any local header.
@@ -2147,7 +2166,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("x.bin");
         std::fs::write(&path, b"definitely not an archive").unwrap();
-        assert!(extract(&path, &dir.path().join("out")).is_err());
+        let error = extract(&path, &dir.path().join("out")).unwrap_err();
+        assert_eq!(error.to_string(), "not a recognised archive");
+        let error = super::members(&path).unwrap_err();
+        assert_eq!(error.to_string(), "not a recognised archive");
     }
 
     mod seven_zip {
