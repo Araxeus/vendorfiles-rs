@@ -245,16 +245,21 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                     Mode::Install
                 },
             };
-            if dry_run && names.is_empty() {
-                report_all(session, &options, offline).await?;
-            } else if dry_run {
-                report_named(session, names, offline).await?;
-            } else if names.is_empty() {
-                session.sync(options).await?;
+            if names.is_empty() {
+                if dry_run {
+                    report_all(session, &options, offline).await?;
+                } else {
+                    session.sync(options).await?;
+                }
             } else {
-                for name in names {
-                    let name = config_name(session, name);
-                    upgrade_one(session, &name, options.mode).await?;
+                // Every name is checked before the first one changes anything.
+                let dependencies = upgradables(session, names)?;
+                if dry_run {
+                    report_named(session, dependencies, offline).await?;
+                } else {
+                    for dependency in dependencies {
+                        upgrade_one(session, dependency, options.mode).await?;
+                    }
                 }
             }
         }
@@ -321,6 +326,31 @@ fn config_name(session: &Session, typed: String) -> String {
         .map_or(typed, str::to_owned)
 }
 
+/// The config keys `typed` names, once every one of them is known to name a dependency.
+///
+/// Fails before anything changes, listing every name the config doesn't have.
+fn known_names(session: &Session, typed: Vec<String>) -> Result<Vec<String>> {
+    let names: Vec<String> = typed
+        .into_iter()
+        .map(|name| config_name(session, name))
+        .collect();
+    let unknown: Vec<&str> = names
+        .iter()
+        .filter(|name| !session.workspace.dependencies.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    let path = session.workspace.file.display_path();
+    match unknown.as_slice() {
+        [] => Ok(names),
+        [name] => Err(VendorError::DependencyNotFound {
+            name: (*name).to_owned(),
+            path,
+        }
+        .into()),
+        many => bail!("Dependencies {} not found in {path}", many.join(", ")),
+    }
+}
+
 /// `uninstall`, or with `dry_run` what it would do.
 async fn uninstall_all(
     session: &mut Session,
@@ -331,13 +361,18 @@ async fn uninstall_all(
     if names.is_empty() {
         bail!(VendorError::NoPackageNames);
     }
-    for name in names {
-        // `name:variant` removes one variant of a registry program.
-        let removal = if name.contains(':') {
-            variant_removal(session, &name, keep).await?
-        } else {
-            Removal::Whole(config_name(session, name))
-        };
+    // `name:variant` removes one variant of a registry program. Every name is checked before the
+    // first one changes anything.
+    let (variants, whole): (Vec<String>, Vec<String>) =
+        names.into_iter().partition(|name| name.contains(':'));
+    let mut removals: Vec<Removal> = known_names(session, whole)?
+        .into_iter()
+        .map(Removal::Whole)
+        .collect();
+    for name in variants {
+        removals.push(variant_removal(session, &name, keep).await?);
+    }
+    for removal in removals {
         match removal {
             Removal::Whole(name) if dry_run => {
                 report::print_uninstall(&session.plan_uninstall(&name, keep).await?);
@@ -408,7 +443,10 @@ async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Resu
         .dependencies
         .get(&name)
         .cloned()
-        .ok_or_else(|| VendorError::NoDependencyNamed(name.clone()))?;
+        .ok_or_else(|| VendorError::DependencyNotFound {
+            name: name.clone(),
+            path: session.workspace.file.display_path(),
+        })?;
     let held = entry.files.clone().unwrap_or_default();
     let files: Vec<_> = held
         .iter()
@@ -455,15 +493,17 @@ async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> 
 }
 
 /// `update <names> --dry-run`.
-async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> Result<()> {
+async fn report_named(
+    session: &Session,
+    dependencies: Vec<vendorfiles_core::Dependency>,
+    offline: bool,
+) -> Result<()> {
     let options = InstallOptions {
         should_update: true,
         ..InstallOptions::default()
     };
-    let mut plans = Vec::with_capacity(names.len());
-    for name in names {
-        let name = config_name(session, name);
-        let dependency = upgradable(session, &name)?;
+    let mut plans = Vec::with_capacity(dependencies.len());
+    for dependency in dependencies {
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
     }
     report::print_all(&plans);
@@ -474,8 +514,11 @@ async fn report_named(session: &Session, names: Vec<String>, offline: bool) -> R
 }
 
 /// `vendor update <name>` - re-resolve one dependency to its latest version.
-async fn upgrade_one(session: &mut Session, name: &str, mode: Mode) -> Result<()> {
-    let dependency = upgradable(session, name)?;
+async fn upgrade_one(
+    session: &mut Session,
+    dependency: vendorfiles_core::Dependency,
+    mode: Mode,
+) -> Result<()> {
     session
         .install(
             dependency,
@@ -489,14 +532,17 @@ async fn upgrade_one(session: &mut Session, name: &str, mode: Mode) -> Result<()
     Ok(())
 }
 
+/// The dependencies `update <names>` would move, once every one is known to be one that can.
+fn upgradables(session: &Session, names: Vec<String>) -> Result<Vec<vendorfiles_core::Dependency>> {
+    known_names(session, names)?
+        .iter()
+        .map(|name| upgradable(session, name))
+        .collect()
+}
+
 /// The dependency `update <name>` would move, once it is known to be one that can move.
 fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Dependency> {
-    let entry = session
-        .workspace
-        .dependencies
-        .get(name)
-        .cloned()
-        .ok_or_else(|| VendorError::NoDependencyNamed(name.to_owned()))?;
+    let entry = session.workspace.dependencies[name].clone();
 
     if entry.repository.is_none() && !entry.is_url() {
         bail!(VendorError::NoRepositoryForDependency(name.to_owned()));

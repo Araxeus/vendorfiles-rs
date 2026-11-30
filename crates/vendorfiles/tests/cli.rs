@@ -2318,6 +2318,8 @@ fn an_offline_dry_run_reads_only_the_cached_registry() {
         .current_dir(dir.path())
         .env_remove("VENDOR_CONFIG")
         .env_remove("DEFAULT_VENDOR_CONFIG")
+        .env_remove("INIT_CWD")
+        .env_remove("PWD")
         .env("GITHUB_TOKEN", "")
         .env("VENDOR_NO_KEYRING", "1")
         .env("VENDOR_REGISTRY", "http://127.0.0.1:9/registry.yml")
@@ -2693,6 +2695,33 @@ fn uninstalling_an_unknown_dependency_names_the_config_file() {
 }
 
 #[test]
+fn several_names_are_all_checked_before_anything_changes() {
+    let config =
+        r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","files":"t"}}}"#;
+    for args in [
+        vec!["update", "tool", "nope", "gone"],
+        vec!["update", "tool", "nope", "gone", "--no-install"],
+        vec!["uninstall", "tool", "nope", "gone"],
+        vec!["uninstall", "tool", "nope", "gone", "--dry-run"],
+    ] {
+        let dir = project(config);
+        let out = vendor(dir.path(), &args);
+        assert_eq!(code(&out), 1, "{args:?}");
+        assert!(
+            stderr(&out).contains("Dependencies nope, gone not found in"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+        assert_eq!(stdout(&out), "", "{args:?} reported a partial run");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+            config,
+            "{args:?} changed the config"
+        );
+    }
+}
+
+#[test]
 fn uninstall_with_no_names_is_rejected() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor(dir.path(), &["uninstall"]);
@@ -2719,9 +2748,10 @@ fn update_of_an_unknown_or_locked_dependency_is_rejected() {
 "#,
     );
     let out = vendor(dir.path(), &["update", "Missing"]);
-    assert_eq!(
-        stderr(&out),
-        "\u{1b}[31mERROR: No dependency found with name Missing\u{1b}[0m\n"
+    assert!(
+        stderr(&out).contains("ERROR: Dependency Missing not found in"),
+        "{}",
+        stderr(&out)
     );
     assert_eq!(code(&out), 1);
 

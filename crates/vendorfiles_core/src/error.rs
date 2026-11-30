@@ -162,9 +162,6 @@ pub enum VendorError {
     #[error("Dependency {name} not found in {path}")]
     DependencyNotFound { name: String, path: String },
 
-    #[error("No dependency found with name {0}")]
-    NoDependencyNamed(String),
-
     #[error("No repository found for dependency {0}")]
     NoRepositoryForDependency(String),
 
