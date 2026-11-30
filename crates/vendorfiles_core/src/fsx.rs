@@ -153,6 +153,19 @@ fn starts_with_drive(text: &str) -> bool {
         && chars.next() == Some('\\')
 }
 
+/// Whether Windows reserves `name` for a device. It does so whatever the extension, and a write
+/// to one goes nowhere.
+#[must_use]
+pub fn is_reserved_on_windows(name: &str) -> bool {
+    let stem = name[..name.find('.').unwrap_or(name.len())].to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (stem.len() == 4
+        && (stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.ends_with(|c: char| ('1'..='9').contains(&c)))
+}
+
 /// Strips Windows' `\\?\` verbatim prefix from a simple drive path.
 #[must_use]
 pub fn simplify(path: PathBuf) -> PathBuf {

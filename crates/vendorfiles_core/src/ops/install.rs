@@ -1455,17 +1455,8 @@ pub(crate) fn archive_name(url: &str) -> String {
         .chars()
         .map(|c| if unsafe_in_names(c) { '_' } else { c })
         .collect();
-    // Windows reserves these names whatever the extension, and a write to one goes nowhere.
-    let stem_len = name.find('.').unwrap_or(name.len());
-    let stem = name[..stem_len].to_ascii_uppercase();
-    let reserved = matches!(
-        stem.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || (stem.len() == 4
-        && (stem.starts_with("COM") || stem.starts_with("LPT"))
-        && stem.ends_with(|c: char| ('1'..='9').contains(&c)));
-    if reserved {
-        name.insert(stem_len, '_');
+    if fsx::is_reserved_on_windows(&name) {
+        name.insert(name.find('.').unwrap_or(name.len()), '_');
     }
     name
 }

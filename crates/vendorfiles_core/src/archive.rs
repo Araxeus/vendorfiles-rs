@@ -934,6 +934,9 @@ const fn write_link(_: &Path, _: &Path, _: &Path) -> std::io::Result<()> {
 ///
 /// `/` is the only separator. A `\` is refused on every platform, since Windows reads it as a
 /// separator, and every part must be one plain path component there too.
+///
+/// On Windows a device name like `CON` or `aux.txt` is refused, and so is a part ending in a dot
+/// or a space, which Windows strips, so that `a.` and `a` would collide.
 fn enclosed(name: &str) -> Option<PathBuf> {
     if name.starts_with('/') || name.contains('\\') {
         return None;
@@ -946,7 +949,9 @@ fn enclosed(name: &str) -> Option<PathBuf> {
         let mut components = Path::new(part).components();
         let plain =
             matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
-        if !plain || part.contains(':') {
+        let windows_refuses = cfg!(windows)
+            && (crate::fsx::is_reserved_on_windows(part) || part.ends_with(['.', ' ']));
+        if !plain || part.contains(':') || windows_refuses {
             return None;
         }
         path.push(part);
@@ -1173,6 +1178,9 @@ mod tests {
             enclosed("./bin//tool"),
             Some(std::path::Path::new("bin").join("tool"))
         );
+        for name in ["CON", "bin/aux.txt", "com1", "tool.", "tool "] {
+            assert_eq!(enclosed(name).is_none(), cfg!(windows), "{name}");
+        }
     }
 
     #[test]
