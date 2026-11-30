@@ -3052,7 +3052,7 @@ fn a_no_install_dry_run_shows_only_the_version_changes() {
         printed.contains("tool \u{1b}[31m1\u{1b}[0m -> \u{1b}[32m2\u{1b}[0m"),
         "{printed}"
     );
-    assert!(!printed.contains("download"), "{printed}");
+    assert!(!printed.contains("  download"), "{printed}");
     assert!(
         printed.contains("nothing was downloaded or written"),
         "{printed}"

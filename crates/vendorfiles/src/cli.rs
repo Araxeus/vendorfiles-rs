@@ -165,7 +165,7 @@ pub enum Command {
         disable_help_flag = true
     )]
     Uninstall {
-        #[arg(required = true)]
+        #[arg(required = true, value_name = "names")]
         names: Vec<String>,
         /// Only take them out of the config and lockfile, leaving files and programs in place.
         #[arg(long)]
