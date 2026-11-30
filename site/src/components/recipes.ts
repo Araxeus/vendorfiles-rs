@@ -183,7 +183,7 @@ vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    install: installer`,
+    install: true`,
     run: ['$ vendor sync', dim('# downloads the setup, runs it silently, then deletes it'), '', '$ vendor uninstall winmerge'].join('\n'),
     why: 'vendor runs NSIS, Inno, MSI and MSIX setups silently, and uninstalls them later.',
     link: `${base}/configuration/installers/`,

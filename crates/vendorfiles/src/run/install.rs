@@ -448,7 +448,12 @@ async fn install_listed_url(
         files: Some(files),
         bin,
         shortcut,
-        install: existing.install.clone().or(installer),
+        // A new entry says it installs nothing, so a default `install` can't claim it.
+        install: existing
+            .install
+            .clone()
+            .or(installer)
+            .or_else(|| new.then_some(serde_json::Value::Bool(false))),
         ..existing
     };
     if new {
@@ -634,8 +639,10 @@ fn fill_from_source(
         if entry.hash_version_file.is_none() && listed.hash_version_file == Some(true) {
             entry.hash_version_file = Some(HashVersionFile::Flag(true));
         }
+        // A program with no installer says so, so a default `install` can't claim it.
         if entry.install.is_none() {
-            entry.install = listed_installer(listed);
+            entry.install =
+                Some(listed_installer(listed).unwrap_or(serde_json::Value::Bool(false)));
         }
         // A shortcut names files inside the registry's layout, so it comes with its files.
         if entry.shortcut.is_none() && entry.files.as_ref() == Some(&listed.files) {
@@ -768,6 +775,8 @@ async fn report_plan(
     if version.is_some() {
         entry.version.clone_from(&version);
     }
+    // Shown as written, without what the `default` block supplies.
+    entry.strip_defaults(&session.workspace.defaults);
     let rendered = render_entry(&session.workspace, name, &entry)?;
 
     let config = session.workspace.file.display_path();

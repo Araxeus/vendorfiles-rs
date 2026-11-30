@@ -291,7 +291,7 @@ pub enum VendorError {
 
     // ---- installers ----------------------------------------------------------------
     #[error(
-        "config key 'vendorDependencies.{name}.install' must be 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
+        "config key 'vendorDependencies.{name}.install' must be true, false, 'installer', 'font', 'package', an installer type (nsis, inno, msi, msix, exe), or {{ type, args, scope, relaunch }}"
     )]
     InvalidInstallerKey { name: String },
 

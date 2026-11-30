@@ -1391,7 +1391,7 @@ and digest in one request:
                 }
             },
             "files": "gimp-setup.exe",
-            "install": "installer"
+            "install": true
         }
     }
 }
@@ -1415,7 +1415,7 @@ vendorDependencies:
         sha256:
           json: STABLE/0/windows/0/sha256
     files: gimp-setup.exe
-    install: installer
+    install: true
 ```
 
 </details>
@@ -1427,7 +1427,7 @@ vendorDependencies:
 [vendorDependencies.gimp]
 url = 'https://download.gimp.org/gimp/v{version.2}/windows/{file}'
 files = 'gimp-setup.exe'
-install = 'installer'
+install = true
 
 [vendorDependencies.gimp.latest]
 url = 'https://www.gimp.org/gimp_versions.json'
@@ -1673,12 +1673,13 @@ delete stays deleted until `vendor sync --force`. A dependency that runs an inst
 
 ### Installers
 
-vendor can install a program instead of keeping the download:
+`install: true` installs a program instead of keeping the download. vendor checks the file to
+see what it is:
 
-- On Windows, `install: installer` runs the setup program silently.
-- On Linux, [`install: package`](#linux-packages) hands a `.deb` or `.rpm` to the package manager.
+- On Windows, a setup program runs silently.
+- On Linux, a [`.deb` or `.rpm`](#linux-packages) goes to the package manager.
 
-For a Windows installer, `files` must name exactly one download, the setup:
+`files` must name exactly one download, the one to install:
 
 <!-- formats -->
 <details open>
@@ -1690,7 +1691,7 @@ For a Windows installer, `files` must name exactly one download, the setup:
         "winmerge": {
             "repository": "https://github.com/WinMerge/winmerge",
             "files": "{release}/WinMerge-{version}-x64-PerUser-Setup.exe",
-            "install": "installer"
+            "install": true
         }
     }
 }
@@ -1706,7 +1707,7 @@ vendorDependencies:
   winmerge:
     repository: https://github.com/WinMerge/winmerge
     files: '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-    install: installer
+    install: true
 ```
 
 </details>
@@ -1718,7 +1719,7 @@ vendorDependencies:
 [vendorDependencies.winmerge]
 repository = 'https://github.com/WinMerge/winmerge'
 files = '{release}/WinMerge-{version}-x64-PerUser-Setup.exe'
-install = 'installer'
+install = true
 ```
 
 </details>
@@ -1751,7 +1752,8 @@ An `exe` setup often wraps an Inno or NSIS one. vendor spots that when uninstall
 matching switches. Otherwise it uses the uninstaller's own quiet command, or warns you it may ask
 questions.
 
-`install` also takes a type, like `install: inno`, or an object:
+`install: installer` means the same as `true`. `install` also takes a type, like `inno` or
+`package`, or an object:
 
 | Key | What it holds |
 | --- | --- |
@@ -1804,7 +1806,7 @@ Trust this config? [y/N]
 
 #### Linux packages
 
-On Linux, `install: package` hands a `.deb` or `.rpm` to the system's package manager instead of
+On Linux, `install: true` hands a `.deb` or `.rpm` to the system's package manager instead of
 extracting it, so the package's dependencies and setup scripts get installed too:
 
 | Package | Manager | Installs with | Removes with |
@@ -1818,9 +1820,10 @@ extracting it, so the package's dependencies and setup scripts get installed too
 - `vendor uninstall` only removes packages this workspace installed on this machine.
 - A package already installed at the same version and architecture is recorded without running
   the manager, and `vendor uninstall` leaves it alone.
-- Registry entries don't set `install: package`, since they target an OS, not a distribution. Set
-  it in your own config. On a system without the right manager, vendor stops and names the one it
-  needs.
+- `install: package` refuses any other file.
+- Registry entries never install packages, since they target an OS, not a distribution. Set
+  `install` in your own config. On a system without the right manager, vendor stops and names
+  the one it needs.
 - Some packages, like Chrome or VS Code, add their own repository, so the system updates them too.
 
 ### Fonts
@@ -1970,6 +1973,10 @@ version = 'afde2592a6254be7c14ccac520cb608bd1adbaf9'
 
 </details>
 <!-- /formats -->
+
+- `install` works here too, like `install: font` for a config that holds only fonts. A
+  dependency sets `install: false` to opt out.
+- `alias`, `bin` and `shortcut` name one dependency's own things, so `default` can't hold them.
 
 ## Commands
 
