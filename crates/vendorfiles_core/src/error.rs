@@ -190,9 +190,6 @@ pub enum VendorError {
         repository: String,
     },
 
-    #[error("No package names provided")]
-    NoPackageNames,
-
     #[error(
         "{repository} is already vendored as '{name}'. {advice}, or pass -n <name> to add a second entry"
     )]

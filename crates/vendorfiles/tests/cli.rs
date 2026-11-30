@@ -2367,6 +2367,26 @@ fn a_name_nothing_like_the_registry_gets_no_suggestion() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
+fn a_dry_run_writes_the_entry_in_the_config_s_own_format() {
+    for (file, config, expected) in [
+        ("vendor.toml", "", "[vendorDependencies.fd]"),
+        (
+            "vendor.yml",
+            "vendorDependencies: {}\n",
+            "vendorDependencies:\n  fd:\n",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(file), config).unwrap();
+        let out = vendor_with_registry(dir.path(), &["add", "fd", "--dry-run", "--offline"]);
+        assert_eq!(code(&out), 0, "{file}: {}", stderr(&out));
+        let printed = stdout(&out);
+        assert!(printed.contains(expected), "{file}: {printed}");
+        assert!(!printed.contains("\"fd\": {"), "{file}: {printed}");
+    }
+}
+
+#[test]
 fn a_dry_run_reports_every_source_it_was_given() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor_with_registry(dir.path(), &["add", "rg", "fd", "--dry-run", "--offline"]);
@@ -2375,9 +2395,14 @@ fn a_dry_run_reports_every_source_it_was_given() {
     assert_eq!(code(&out), 0, "stderr: {}", stderr(&out));
     assert!(printed.contains("\"ripgrep\": {"), "{printed}");
     assert!(printed.contains("\"fd\": {"), "{printed}");
-    // Reported in the order they were named, one entry at a time.
+    // Reported in the order they were named, one entry at a time, with one footer.
     assert!(
         printed.find("ripgrep would be added to ") < printed.find("fd would be added to "),
+        "{printed}"
+    );
+    assert_eq!(
+        printed.matches("nothing was downloaded or written").count(),
+        1,
         "{printed}"
     );
 }
@@ -2727,10 +2752,7 @@ fn several_names_are_all_checked_before_anything_changes() {
 fn uninstall_with_no_names_is_rejected() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let out = vendor(dir.path(), &["uninstall"]);
-    assert_eq!(
-        stderr(&out),
-        "\u{1b}[31mERROR: No package names provided\u{1b}[0m\n"
-    );
+    assert_eq!(stderr(&out), "error: missing required argument 'names'\n");
     assert_eq!(code(&out), 1);
 }
 
@@ -3013,15 +3035,33 @@ fn update_no_install_writes_the_config_and_downloads_nothing() {
 }
 
 #[test]
+fn a_no_install_dry_run_shows_only_the_version_changes() {
+    let (dir, _base) = project_behind();
+    let before = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+    let out = vendor(dir.path(), &["update", "--no-install", "--dry-run"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let printed = stdout(&out);
+    assert!(
+        printed.contains("tool \u{1b}[31m1\u{1b}[0m -> \u{1b}[32m2\u{1b}[0m"),
+        "{printed}"
+    );
+    assert!(!printed.contains("download"), "{printed}");
+    assert!(
+        printed.contains("nothing was downloaded or written"),
+        "{printed}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("vendor.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn json_refuses_dry_run_and_pr() {
     let dir = project("{}");
     for (args, message) in [
         (
             vec!["update", "--json", "--dry-run"],
-            "can't be combined with --dry-run",
-        ),
-        (
-            vec!["update", "--no-install", "--dry-run"],
             "can't be combined with --dry-run",
         ),
         (vec!["update", "--json", "--pr"], "use one of them"),

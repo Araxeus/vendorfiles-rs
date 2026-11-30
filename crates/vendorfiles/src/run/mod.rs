@@ -10,7 +10,9 @@ mod search;
 use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::progress::Reporter;
-use vendorfiles_core::{GitHubClient, InstallOptions, Mode, Session, SyncOptions, Workspace, auth};
+use vendorfiles_core::{
+    GitHubClient, InstallOptions, InstallPlan, Mode, Session, SyncOptions, Workspace, auth,
+};
 
 use crate::cli::{Cli, Command, ConfigCommand};
 use completions::completions;
@@ -233,7 +235,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 mode: Mode::Install,
             };
             if dry_run {
-                report_all(session, &options, offline).await?;
+                report_all(session, &options, offline, false).await?;
             } else {
                 session.sync(options).await?;
             }
@@ -257,7 +259,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             };
             if names.is_empty() {
                 if dry_run {
-                    report_all(session, &options, offline).await?;
+                    report_all(session, &options, offline, no_install).await?;
                 } else {
                     session.sync(options).await?;
                 }
@@ -265,7 +267,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
                 // Every name is checked before the first one changes anything.
                 let dependencies = upgradables(session, names)?;
                 if dry_run {
-                    report_named(session, dependencies, offline).await?;
+                    report_named(session, dependencies, offline, no_install).await?;
                 } else {
                     for dependency in dependencies {
                         upgrade_one(session, dependency, options.mode).await?;
@@ -368,9 +370,6 @@ async fn uninstall_all(
     keep: bool,
     dry_run: bool,
 ) -> Result<()> {
-    if names.is_empty() {
-        bail!(VendorError::NoPackageNames);
-    }
     // `name:variant` removes one variant of a registry program. Every name is checked before the
     // first one changes anything.
     let (variants, whole): (Vec<String>, Vec<String>) =
@@ -489,17 +488,36 @@ async fn variant_removal(session: &mut Session, typed: &str, keep: bool) -> Resu
 }
 
 /// `sync --dry-run` and `update --dry-run` for the whole config.
-async fn report_all(session: &Session, options: &SyncOptions, offline: bool) -> Result<()> {
+async fn report_all(
+    session: &Session,
+    options: &SyncOptions,
+    offline: bool,
+    no_install: bool,
+) -> Result<()> {
     let plans = session.plan_all(options, offline).await?;
     if plans.is_empty() {
         vendorfiles_core::ui::info(session.workspace.no_dependencies_notice());
         return Ok(());
     }
-    report::print_all(&plans);
-    report::print_config_note(&plans, &session.workspace.file.display_path());
-    report::print_offline_update_note(offline && options.should_update);
-    report::print_nothing_written();
+    finish_report(
+        session,
+        &plans,
+        offline && options.should_update,
+        no_install,
+    );
     Ok(())
+}
+
+/// Prints the plans of a dry run and its footer. `no_install` shows only the version changes.
+fn finish_report(session: &Session, plans: &[InstallPlan], offline_update: bool, no_install: bool) {
+    if no_install {
+        report::print_versions(plans);
+    } else {
+        report::print_all(plans);
+    }
+    report::print_config_note(plans, &session.workspace.file.display_path());
+    report::print_offline_update_note(offline_update);
+    report::print_nothing_written();
 }
 
 /// `update <names> --dry-run`.
@@ -507,6 +525,7 @@ async fn report_named(
     session: &Session,
     dependencies: Vec<vendorfiles_core::Dependency>,
     offline: bool,
+    no_install: bool,
 ) -> Result<()> {
     let options = InstallOptions {
         should_update: true,
@@ -516,10 +535,7 @@ async fn report_named(
     for dependency in dependencies {
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
     }
-    report::print_all(&plans);
-    report::print_config_note(&plans, &session.workspace.file.display_path());
-    report::print_offline_update_note(offline);
-    report::print_nothing_written();
+    finish_report(session, &plans, offline, no_install);
     Ok(())
 }
 

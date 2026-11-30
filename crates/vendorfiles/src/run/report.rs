@@ -33,6 +33,17 @@ pub(super) fn print_all(plans: &[InstallPlan]) {
     }
 }
 
+/// Prints only the version each entry would move to, for `update --no-install --dry-run`.
+pub(super) fn print_versions(plans: &[InstallPlan]) {
+    let moving: Vec<&InstallPlan> = plans.iter().filter(|plan| plan.config_change).collect();
+    if moving.is_empty() {
+        print_out("everything is up to date");
+    }
+    for plan in moving {
+        print_out(&heading(plan));
+    }
+}
+
 /// Says an offline `update` dry run kept the configured versions, when it was one.
 pub(super) fn print_offline_update_note(offline: bool) {
     if offline {

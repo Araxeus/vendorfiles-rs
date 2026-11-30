@@ -165,6 +165,7 @@ pub enum Command {
         disable_help_flag = true
     )]
     Uninstall {
+        #[arg(required = true)]
         names: Vec<String>,
         /// Only take them out of the config and lockfile, leaving files and programs in place.
         #[arg(long)]
@@ -217,7 +218,6 @@ pub struct RunFlags {
     pub refresh: bool,
     pub json: bool,
     pub pr: bool,
-    pub no_install: bool,
     /// Run installers even though the config is not the user's own.
     pub allow_installers: bool,
     /// `update` was given names, so it is not a whole-project run.
@@ -238,8 +238,6 @@ impl RunFlags {
             Some("--pr reports what an update changed, so it can't be combined with --dry-run")
         } else if self.json && self.dry_run {
             Some("--json reports what an update changed, so it can't be combined with --dry-run")
-        } else if self.no_install && self.dry_run {
-            Some("--no-install writes the config, so it can't be combined with --dry-run")
         } else if self.pr && self.json {
             Some("--pr and --json both write the summary, so use one of them")
         } else if self.pr && self.named {
@@ -281,7 +279,6 @@ impl Command {
             refresh: false,
             json: false,
             pr: false,
-            no_install: false,
             allow_installers: false,
             named: false,
         };
@@ -300,17 +297,16 @@ impl Command {
             Self::Update {
                 ref names,
                 pr,
-                no_install,
                 json,
                 dry_run,
                 offline,
                 allow_installers,
+                ..
             } => RunFlags {
                 dry_run,
                 offline,
                 json,
                 pr,
-                no_install,
                 allow_installers,
                 named: !names.is_empty(),
                 ..NONE
