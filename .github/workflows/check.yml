@@ -66,6 +66,10 @@ jobs:
       - name: Cargo check without rar
         run: cargo check --locked --package vendorfiles --no-default-features
 
+      # Each platform lints its own `cfg` code. The lint groups live in `[workspace.lints]`.
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+
       - name: Tests
         run: cargo test --locked --workspace
 
@@ -179,11 +183,6 @@ jobs:
       - name: README examples
         run: cargo run --locked -p xtask -- readme --check
 
-      - name: Clippy
-        run: >
-          cargo clippy --locked --all-targets --all-features
-          -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery -D warnings
-
   clippy-sarif:
     name: Upload clippy results
     runs-on: ubuntu-latest
@@ -211,8 +210,7 @@ jobs:
 
       - name: Clippy (SARIF)
         run: >
-          cargo clippy --locked --all-targets --all-features --message-format=json
-          -- -W clippy::pedantic -W clippy::cargo -W clippy::nursery
+          cargo clippy --locked --workspace --all-targets --all-features --message-format=json
           | clippy-sarif | tee rust-clippy-results.sarif | sarif-fmt
         continue-on-error: true
 

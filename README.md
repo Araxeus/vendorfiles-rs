@@ -2692,7 +2692,7 @@ You can also run them one at a time:
 ```bash
 cargo check --workspace --all-targets
 cargo fmt --all --check
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
