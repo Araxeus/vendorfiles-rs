@@ -45,6 +45,7 @@ pub struct Session {
 /// One dependency whose version moved, or would move, as `--json` prints it.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Change {
     pub name: String,
     /// The repository or `url` the dependency comes from.

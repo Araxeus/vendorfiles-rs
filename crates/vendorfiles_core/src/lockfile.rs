@@ -28,6 +28,7 @@ pub const LOCKFILE_NAME: &str = "vendor-lock.json";
 
 /// One dependency's entry in the lockfile.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[non_exhaustive]
 pub struct VendorLock {
     /// The GitHub repository, for a dependency that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -520,6 +521,7 @@ pub async fn write_string(path: &Path, data: &str) -> Result<()> {
 ///
 /// Taken while preparing, before any download starts, so a concurrent commit rewriting the
 /// shared file cannot hide it from the cleanup that follows.
+#[cfg(test)]
 pub async fn previous_entry(
     name: &str,
     folder: &Path,

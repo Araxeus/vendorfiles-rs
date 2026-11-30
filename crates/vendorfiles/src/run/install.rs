@@ -364,11 +364,9 @@ async fn install(
         );
     }
     let dependency = entry.resolve(&name)?;
-    let options = InstallOptions {
-        should_update: version.is_none(),
-        new_version: version,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = version.is_none();
+    options.new_version = version;
 
     if preview.dry_run {
         return Box::pin(report_plan(
@@ -463,11 +461,9 @@ async fn install_listed_url(
     entry.apply_defaults(&session.workspace.defaults);
     entry.validate(&name)?;
     let dependency = entry.resolve(&name)?;
-    let options = InstallOptions {
-        should_update: version.is_none(),
-        new_version: version,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = version.is_none();
+    options.new_version = version;
 
     if preview.dry_run {
         return Box::pin(report_plan(

@@ -4,6 +4,7 @@ mod completions;
 mod config;
 mod init;
 mod install;
+mod login;
 mod report;
 mod search;
 mod trust;
@@ -78,7 +79,7 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
             None if !init::can_ask(false) => Err(anyhow::anyhow!(
                 "vendor login needs a terminal to log in through the browser. Pass a token: vendor login <token>, or set GITHUB_TOKEN"
             )),
-            None => auth::login_with_device_flow().await.map_err(Into::into),
+            None => login::device_flow().await,
         },
         Command::Logout => auth::logout().await.map_err(Into::into),
 
@@ -533,10 +534,8 @@ async fn report_named(
     offline: bool,
     no_install: bool,
 ) -> Result<()> {
-    let options = InstallOptions {
-        should_update: true,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = true;
     let mut plans = Vec::with_capacity(dependencies.len());
     for dependency in dependencies {
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
@@ -551,11 +550,9 @@ async fn upgrade_one(
     dependency: vendorfiles_core::Dependency,
     mode: Mode,
 ) -> Result<()> {
-    let options = InstallOptions {
-        should_update: true,
-        mode,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = true;
+    options.mode = mode;
     trusting!(session.install(dependency.clone(), options.clone()).await)?;
     Ok(())
 }

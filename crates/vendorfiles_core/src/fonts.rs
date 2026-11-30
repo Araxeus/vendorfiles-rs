@@ -55,6 +55,10 @@ pub fn is_font(path: &Path) -> bool {
 /// # Errors
 ///
 /// On Windows, an error when a font can't be listed in the registry, loaded or recorded.
+#[cfg_attr(
+    not(windows),
+    expect(clippy::unnecessary_wraps, reason = "only Windows can fail")
+)]
 pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) -> Result<()> {
     let fonts: Vec<PathBuf> = files
         .iter()

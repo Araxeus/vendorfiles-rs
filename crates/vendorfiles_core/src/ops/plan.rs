@@ -45,6 +45,7 @@ pub enum PlannedInstaller {
 
 /// What installing a dependency would do.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct InstallPlan {
     /// The dependency's name in the config.
     pub name: String,

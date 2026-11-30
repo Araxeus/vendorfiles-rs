@@ -246,6 +246,7 @@ pub fn is_git_url(version_url: &str) -> bool {
 /// # Errors
 ///
 /// As [`latest`].
+#[cfg(test)]
 pub async fn latest_version(http: &reqwest::Client, source: &UrlSource) -> Result<Option<String>> {
     Ok(latest(http, source).await?.map(|found| found.version))
 }

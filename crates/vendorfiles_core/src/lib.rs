@@ -4,6 +4,10 @@
 //! contract (help text, exit codes, the `ERROR:` prefix). Nothing here exits the process or
 //! prints usage, which is what makes the operations testable in-process.
 //!
+//! This is the CLI's internal library. It is published only so `cargo install vendorfiles`
+//! builds, follows the CLI's version, and makes no API stability promise: any release may
+//! change or remove public items.
+//!
 //! ```no_run
 //! # async fn run() -> Result<(), vendorfiles_core::VendorError> {
 //! use vendorfiles_core::{GitHubClient, Session, SyncOptions, Workspace, auth};
@@ -22,29 +26,29 @@
 // that happens to unify them should not fail the build.
 #![allow(clippy::multiple_crate_versions)]
 
-pub mod archive;
-pub mod bin_links;
+pub(crate) mod archive;
+pub(crate) mod bin_links;
 pub mod config;
 pub mod error;
-pub mod fonts;
+pub(crate) mod fonts;
 pub mod fsx;
 pub mod github;
 pub mod installer;
-pub mod lockfile;
+pub(crate) mod lockfile;
 pub mod model;
 pub mod ops;
 pub mod ownership;
 pub mod progress;
 pub mod registry;
-pub mod remote_zip;
-pub mod selection;
-pub mod shortcuts;
+pub(crate) mod remote_zip;
+pub(crate) mod selection;
+pub(crate) mod shortcuts;
 pub mod template;
 #[cfg(test)]
 mod test_server;
 pub mod trust;
 pub mod ui;
-pub mod url_source;
+pub(crate) mod url_source;
 
 pub use config::{ConfigFile, ConfigFormat, Workspace};
 pub use error::{Result, VendorError};
