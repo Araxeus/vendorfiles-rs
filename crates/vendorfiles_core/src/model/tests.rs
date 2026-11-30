@@ -529,12 +529,23 @@ fn find_lookups_are_checked_and_written_back() {
 }
 
 #[test]
+fn a_font_dependency_takes_no_shortcut() {
+    let fonts = dep(
+        r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font","shortcut":"a.ttf"}"#,
+    );
+    assert!(matches!(
+        fonts.validate("Foo"),
+        Err(crate::error::VendorError::ShortcutWithFonts { .. })
+    ));
+}
+
+#[test]
 fn a_font_dependency_lands_in_the_user_font_folder() {
     let fonts =
         dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":"font"}"#);
     fonts.validate("Foo").unwrap();
     assert_eq!(fonts.folder_key(), Some(crate::fonts::FONT_FOLDER));
-    assert!(fonts.resolve("Foo").unwrap().fonts);
+    assert!(fonts.resolve("Foo").unwrap().placement.is_fonts());
     let config = crate::model::VendorConfig::default();
     assert_eq!(
         crate::config::dependency_folder(
