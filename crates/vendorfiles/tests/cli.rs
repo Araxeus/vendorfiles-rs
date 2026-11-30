@@ -7,17 +7,26 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Runs the built binary in `dir` and returns its output.
-fn vendor(dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
+/// The built binary in `dir`, in an environment that can't redirect config discovery, grant
+/// credentials, or turn colours off.
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_vendor"));
+    command
         .args(args)
         .current_dir(dir)
-        // Keep the environment from redirecting config discovery or granting credentials.
         .env_remove("VENDOR_CONFIG")
         .env_remove("DEFAULT_VENDOR_CONFIG")
         .env_remove("INIT_CWD")
         .env_remove("PWD")
+        .env_remove("NO_COLOR")
         .env("GITHUB_TOKEN", "")
+        .env("VENDOR_NO_KEYRING", "1");
+    command
+}
+
+/// Runs the built binary in `dir` and returns its output.
+fn vendor(dir: &Path, args: &[&str]) -> Output {
+    command(dir, args)
         .output()
         .expect("running the vendor binary")
 }
@@ -588,6 +597,19 @@ fn no_command_prints_usage_to_stderr_and_fails() {
 // ---------------------------------------------------------------------------------------
 
 #[test]
+fn no_color_turns_the_colours_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = command(dir.path(), &["sync"])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("running the vendor binary");
+    assert_eq!(
+        stderr(&out),
+        "ERROR: No configuration file found in the current directory. Run vendor init to create one.\n"
+    );
+}
+
+#[test]
 fn a_missing_config_is_reported_in_colour_on_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let out = vendor(dir.path(), &["sync"]);
@@ -820,7 +842,9 @@ fn sync_dry_run_lists_what_it_would_fetch_and_writes_nothing() {
     let out = vendor(dir.path(), &["sync", "--dry-run", "--offline"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let printed = stdout(&out);
-    assert!(printed.contains("\u{1b}]8;;\u{1b}\\ v2\n"), "{printed}");
+    // Piped, so the name is not a link.
+    assert!(printed.contains("tool v2\n"), "{printed}");
+    assert!(!printed.contains("\u{1b}]8;;"), "{printed}");
     assert!(printed.contains("LICENSE"), "{printed}");
     assert!(printed.contains("tool-2.zip  → tool"), "{printed}");
     assert!(printed.contains("2 files"), "{printed}");
@@ -945,11 +969,8 @@ fn the_config_option_accepts_a_folder_or_a_file() {
 fn the_vendor_config_env_var_is_honoured() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let elsewhere = tempfile::tempdir().unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .arg("sync")
-        .current_dir(elsewhere.path())
+    let out = command(elsewhere.path(), &["sync"])
         .env("VENDOR_CONFIG", dir.path())
-        .env_remove("DEFAULT_VENDOR_CONFIG")
         .output()
         .expect("running the vendor binary");
     assert_eq!(stderr(&out), "");
@@ -958,13 +979,7 @@ fn the_vendor_config_env_var_is_honoured() {
 
 /// Runs the binary in `dir` with `DEFAULT_VENDOR_CONFIG` pointing at `fallback`.
 fn vendor_with_default_config(dir: &Path, fallback: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("DEFAULT_VENDOR_CONFIG", fallback)
         .output()
         .expect("running the vendor binary")
@@ -1471,14 +1486,7 @@ fn edit_with_no_editor_named_uses_the_environment() {
 
 /// Runs the binary with `EDITOR` set, which [`vendor`] deliberately does not do.
 fn vendor_with_editor(dir: &Path, editor: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("DEFAULT_VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("EDITOR", editor)
         .output()
         .expect("running the vendor binary")
@@ -1961,14 +1969,7 @@ programs:
 /// Runs the binary with a registry of our own and no network reachable through it.
 fn vendor_with_registry(dir: &Path, args: &[&str]) -> Output {
     let registry = registry(dir);
-    Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(args)
-        .current_dir(dir)
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("DEFAULT_VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
+    command(dir, args)
         .env("VENDOR_REGISTRY", &registry)
         .output()
         .expect("running the vendor binary")
@@ -2325,15 +2326,7 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
 fn an_offline_dry_run_reads_only_the_cached_registry() {
     // A URL override would need the network, so offline refuses it rather than fetching.
     let dir = project(r#"{"vendorDependencies":{}}"#);
-    let out = Command::new(env!("CARGO_BIN_EXE_vendor"))
-        .args(["add", "zzz", "--dry-run", "--offline"])
-        .current_dir(dir.path())
-        .env_remove("VENDOR_CONFIG")
-        .env_remove("DEFAULT_VENDOR_CONFIG")
-        .env_remove("INIT_CWD")
-        .env_remove("PWD")
-        .env("GITHUB_TOKEN", "")
-        .env("VENDOR_NO_KEYRING", "1")
+    let out = command(dir.path(), &["add", "zzz", "--dry-run", "--offline"])
         .env("VENDOR_REGISTRY", "http://127.0.0.1:9/registry.yml")
         .output()
         .expect("running the vendor binary");
@@ -2539,10 +2532,7 @@ fn outdated_reports_dependencies_in_config_order() {
     let out = vendor(dir.path(), &["outdated"]);
     let expected = names.iter().fold(String::new(), |mut acc, name| {
         use std::fmt::Write as _;
-        let _ = writeln!(
-            acc,
-            "\u{1b}]8;;https://github.com/example/{name}\u{1b}\\{name}\u{1b}]8;;\u{1b}\\ v1"
-        );
+        let _ = writeln!(acc, "{name} v1");
         acc
     });
     assert_eq!(stdout(&out), expected);
