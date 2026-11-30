@@ -925,6 +925,51 @@ fn blame(progress: &progress::Dependency, error: VendorError) -> VendorError {
     error
 }
 
+/// The files the previous install left that clearing it deletes, relative to the folder it went
+/// to, which comes first: every output its lock entry records but those in `keep`.
+///
+/// The lockfile never authorises a delete outside the folder it describes: a file it records
+/// elsewhere goes only when the config declares it too. See [`delete_root`].
+pub(crate) fn removals(
+    prepared: &Prepared,
+    keep: &std::collections::HashSet<String>,
+) -> Option<(PathBuf, Vec<String>)> {
+    let locked = prepared.previous.as_ref()?;
+    let folder = prepared.folder.as_path();
+    let lock_dir = prepared
+        .lockfile_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."));
+    let old_folder = delete_root(
+        lock_dir,
+        locked,
+        folder,
+        prepared.project(),
+        prepared.trusted,
+    )?;
+    let declared: std::collections::HashSet<PathBuf> =
+        literal_outputs(&prepared.dependency.files, &prepared.version)
+            .iter()
+            .map(|file| anchor(folder, file))
+            .collect();
+    let files = locked
+        .outputs()
+        .into_iter()
+        .filter(|file| {
+            let path = anchor(&old_folder, file.as_str());
+            !keep.contains(file)
+                && (path.starts_with(&old_folder) || declared.contains(&path))
+                // `symlink_metadata`, so a link whose target is gone is still removed.
+                && std::fs::symlink_metadata(&path).is_ok()
+                // The running binary cannot be deleted while it runs - on Windows the attempt
+                // fails outright - and it does not need to be: the download that follows
+                // replaces it in place.
+                && !fsx::is_running_executable(&path)
+        })
+        .collect();
+    Some((old_folder, files))
+}
+
 /// Deletes whatever the previous install left behind, per the lockfile.
 ///
 /// With `singleLockfile` the entry records where it was installed, which may no longer be
@@ -936,49 +981,13 @@ async fn remove_previously_installed(
     prepared: &Prepared,
     kept: &std::collections::HashSet<String>,
 ) -> Result<()> {
-    let Some(locked) = prepared.previous.as_ref() else {
+    let Some((old_folder, files)) = removals(prepared, kept) else {
         return Ok(());
     };
-    let folder = prepared.folder.as_path();
-    let lock_dir = prepared
-        .lockfile_path
-        .parent()
-        .unwrap_or_else(|| Path::new("."));
-    let Some(old_folder) = delete_root(
-        lock_dir,
-        locked,
-        folder,
-        prepared.project(),
-        prepared.trusted,
-    ) else {
-        return Ok(());
-    };
-    let declared: std::collections::HashSet<PathBuf> =
-        literal_outputs(&prepared.dependency.files, &prepared.version)
-            .iter()
-            .map(|file| anchor(folder, file))
-            .collect();
-    for file in locked.outputs() {
-        // A file the new install would download unchanged stays where it is.
-        if kept.contains(&file) {
-            continue;
-        }
-        let path = anchor(&old_folder, file.as_str());
-        if !path.starts_with(&old_folder) && !declared.contains(&path) {
-            continue;
-        }
-        // `symlink_metadata`, so a link whose target is gone is still removed.
-        if tokio::fs::symlink_metadata(&path).await.is_err() {
-            continue;
-        }
-        // The running binary cannot be deleted while it runs - on Windows the attempt fails
-        // outright - and it does not need to be: the download that follows replaces it in place.
-        if fsx::is_running_executable(&path) {
-            continue;
-        }
+    for file in files {
         delete_file_and_empty_folders(&old_folder, &file).await?;
     }
-    if old_folder != folder {
+    if old_folder != prepared.folder {
         // Best-effort: only removes the abandoned folder when nothing else is in it.
         let _ = tokio::fs::remove_dir(&old_folder).await;
     }
