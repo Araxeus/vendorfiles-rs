@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sevenz_rust2::EntryDecision;
 
@@ -746,18 +746,25 @@ const fn unix_mode(entry: &sevenz_rust2::ArchiveEntry) -> Option<u32> {
 }
 
 /// `name` as a relative path that stays inside the folder it is joined to, or `None`.
+///
+/// `/` is the only separator. A `\` is refused on every platform, since Windows reads it as a
+/// separator, and every part must be one plain path component there too.
 fn enclosed(name: &str) -> Option<PathBuf> {
-    if name.starts_with('/') {
+    if name.starts_with('/') || name.contains('\\') {
         return None;
     }
     let mut path = PathBuf::new();
     for part in name.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => return None,
-            _ if part.contains(':') => return None,
-            _ => path.push(part),
+        if matches!(part, "" | ".") {
+            continue;
         }
+        let mut components = Path::new(part).components();
+        let plain =
+            matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+        if !plain || part.contains(':') {
+            return None;
+        }
+        path.push(part);
     }
     path.components().next().is_some().then_some(path)
 }
@@ -957,6 +964,29 @@ pub fn crx_payload_offset(bytes: &[u8]) -> Option<usize> {
 mod tests {
     use super::{ArchiveKind, Compression, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
     use std::io::Write;
+
+    #[test]
+    fn enclosed_refuses_backslashes_and_anything_but_plain_parts() {
+        use super::enclosed;
+        for name in [
+            r"a\..\x",
+            r"\x",
+            r"\\h\s\x",
+            "../x",
+            "a/../../x",
+            "/x",
+            "C:x",
+            "c:/x",
+            "",
+            "./",
+        ] {
+            assert_eq!(enclosed(name), None, "{name}");
+        }
+        assert_eq!(
+            enclosed("./bin//tool"),
+            Some(std::path::Path::new("bin").join("tool"))
+        );
+    }
 
     #[test]
     fn sniffing_recognises_the_supported_containers() {

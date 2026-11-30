@@ -268,7 +268,9 @@ fn next_entry(cpio: &mut impl Read) -> Result<Option<Entry>> {
     cpio.read_exact(&mut name)
         .map_err(|_| error("its payload ends early"))?;
     name.truncate(name_len.saturating_sub(1));
-    let name = super::package_path(&String::from_utf8_lossy(&name)).to_owned();
+    // `/` separators, as for 7z and RAR, so listing and extraction agree on every platform.
+    let name = String::from_utf8_lossy(&name).replace('\\', "/");
+    let name = super::package_path(&name).to_owned();
 
     if name == CPIO_TRAILER {
         return Ok(None);
@@ -626,6 +628,47 @@ mod tests {
         let picked = dir.path().join("picked");
         extract_members(&path, &picked, &["usr/bin/gh".to_owned()]).unwrap();
         assert_eq!(std::fs::read(picked.join("usr/bin/gh")).unwrap(), b"hi");
+    }
+
+    #[test]
+    fn backslashed_names_never_land_outside_the_destination() {
+        let names = [r"./a\..\..\..\escaped", r"\escaped", r"\\h\s\escaped"];
+        let entries: Vec<_> = (1..)
+            .zip(names)
+            .map(|(ino, name)| file(name, ino, b"x"))
+            .collect();
+        let payload = cpio(&entries, "070701");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("evil.rpm");
+        std::fs::write(&path, rpm(&gzip(&payload))).unwrap();
+
+        let out = dir.path().join("a/b/c/out");
+        // A wanted name the package does not hold, as a crafted package would arrange.
+        let _ = extract_members(&path, &out, &["usr/bin/tool".to_owned()]);
+        extract(&path, &out).unwrap();
+        let mut stray = Vec::new();
+        for entry in walk(dir.path()) {
+            if entry.file_name().is_some_and(|name| name == "escaped") && !entry.starts_with(&out) {
+                stray.push(entry);
+            }
+        }
+        assert!(stray.is_empty(), "{stray:?}");
+    }
+
+    /// Every path under `root`.
+    fn walk(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let mut found = Vec::new();
+        let mut folders = vec![root.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path.clone());
+                }
+                found.push(path);
+            }
+        }
+        found
     }
 
     #[test]
