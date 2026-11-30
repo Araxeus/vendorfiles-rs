@@ -116,19 +116,19 @@ pub async fn verify(path: &std::path::Path, checksum: &Checksum, file: &str) -> 
 fn digest(path: &std::path::Path, algorithm: &str) -> std::io::Result<String> {
     use sha2::Digest as _;
 
-    fn hash<D: sha2::Digest + std::io::Write>(
-        mut hasher: D,
-        path: &std::path::Path,
-    ) -> std::io::Result<String> {
-        std::io::copy(&mut std::fs::File::open(path)?, &mut hasher)?;
-        Ok(hasher
-            .finalize()
-            .iter()
-            .fold(String::new(), |mut hex, byte| {
-                use std::fmt::Write as _;
-                let _ = write!(hex, "{byte:02x}");
-                hex
-            }))
+    fn hash<D: sha2::Digest>(mut hasher: D, path: &std::path::Path) -> std::io::Result<String> {
+        use std::io::Read as _;
+
+        let mut file = std::fs::File::open(path)?;
+        let mut buffer = vec![0; 64 * 1024];
+        loop {
+            let read = file.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(crate::hex(&hasher.finalize()))
     }
     match algorithm {
         "sha512" => hash(sha2::Sha512::new(), path),

@@ -59,6 +59,16 @@ pub use ops::{
 /// The outcome of a task joined back from the runtime.
 ///
 /// A panic inside the task resumes here, so it surfaces as the panic it was.
+/// `bytes` as lowercase hex, for digests.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    bytes.iter().fold(String::new(), |mut hex, byte| {
+        let _ = write!(hex, "{byte:02x}");
+        hex
+    })
+}
+
 pub(crate) fn joined<T>(joined: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
     joined.map_err(|error| {
         if error.is_panic() {

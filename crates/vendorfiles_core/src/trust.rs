@@ -69,7 +69,7 @@ impl Need {
             digest.update(source);
             digest.update([0]);
         }
-        format!("{:x}", digest.finalize())
+        crate::hex(&digest.finalize())
     }
 
     /// Whether the user trusted exactly this for the config at `config` before.

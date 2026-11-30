@@ -71,7 +71,7 @@ pub fn ownership_key(config: &Path, name: &str) -> String {
     digest.update(config.as_os_str().as_encoded_bytes());
     digest.update([0]);
     digest.update(name);
-    format!("{:x}", digest.finalize())
+    crate::hex(&digest.finalize())
 }
 
 /// The folder vendor keeps its local state in. `VENDOR_STATE_DIR` replaces it, for tests.
