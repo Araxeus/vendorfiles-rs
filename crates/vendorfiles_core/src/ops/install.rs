@@ -893,7 +893,12 @@ async fn fetch_all(github: &GitHubClient, prepared: &Prepared) -> Result<()> {
         .staging
         .as_ref()
         .map_or(prepared.folder.as_path(), tempfile::TempDir::path);
-    tokio::fs::create_dir_all(folder).await?;
+    tokio::fs::create_dir_all(folder)
+        .await
+        .map_err(|source| VendorError::WriteFile {
+            path: folder.to_owned(),
+            source,
+        })?;
 
     download_all(
         github,
@@ -1704,7 +1709,12 @@ async fn save_and_extract(
     // suffix, so a random temporary name would produce the wrong member. Its own folder keeps
     // that name, whatever it is, clear of `extracted`.
     let archive_folder = temp.join("archive");
-    tokio::fs::create_dir_all(&archive_folder).await?;
+    tokio::fs::create_dir_all(&archive_folder)
+        .await
+        .map_err(|source| VendorError::WriteFile {
+            path: archive_folder.clone(),
+            source,
+        })?;
     let archive_path = archive_folder.join(archive_name);
     // Reported as the extraction failure the reference prints for it, because that is what a
     // half-written archive amounts to - but carrying the reason, which used to be dropped here

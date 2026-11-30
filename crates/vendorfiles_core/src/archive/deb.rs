@@ -105,7 +105,7 @@ fn member_tar(archive: &Path, prefix: &str) -> Result<Box<dyn Read>> {
 }
 
 fn error(reason: &str) -> VendorError {
-    VendorError::Http(format!("cannot read the Debian package: {reason}"))
+    VendorError::Archive(format!("cannot read the Debian package: {reason}"))
 }
 
 #[cfg(test)]

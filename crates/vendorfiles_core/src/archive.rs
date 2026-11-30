@@ -296,8 +296,8 @@ impl Selection {
 /// opens with an executable, so a failure there says the content was not recognised at all.
 fn open_zip<R: Read + Seek>(reader: R, kind: Option<ArchiveKind>) -> Result<zip::ZipArchive<R>> {
     zip::ZipArchive::new(reader).map_err(|error| match kind {
-        Some(_) => VendorError::Http(error.to_string()),
-        None => VendorError::Http("not a recognised archive".to_owned()),
+        Some(_) => VendorError::Archive(error.to_string()),
+        None => VendorError::Archive("not a recognised archive".to_owned()),
     })
 }
 
@@ -315,7 +315,7 @@ fn unzip(
     for (index, name) in archive.file_names().enumerate() {
         // Some Windows tools write `\` between folders, which the ZIP format forbids.
         let name = name
-            .map_err(|e| VendorError::Http(e.to_string()))?
+            .map_err(|e| VendorError::Archive(e.to_string()))?
             .replace('\\', "/");
         if let Some(out) = member_out(selection.as_deref_mut(), dest, &name) {
             chosen.push((index, name, out));
@@ -326,7 +326,7 @@ fn unzip(
     for (index, name, out) in chosen {
         let mut entry = archive
             .by_index(index)
-            .map_err(|e| VendorError::Http(e.to_string()))?;
+            .map_err(|e| VendorError::Archive(e.to_string()))?;
         if entry.is_dir() {
             if selection.is_none() {
                 std::fs::create_dir_all(&out)?;
@@ -684,8 +684,10 @@ fn zip_names(archive: &zip::ZipArchive<impl Read + Seek>) -> Result<Vec<String>>
         // Read from the central directory, without parsing any local header.
         let entry = archive
             .by_index_data(index)
-            .map_err(|e| VendorError::Http(e.to_string()))?;
-        let name = entry.name().map_err(|e| VendorError::Http(e.to_string()))?;
+            .map_err(|e| VendorError::Archive(e.to_string()))?;
+        let name = entry
+            .name()
+            .map_err(|e| VendorError::Archive(e.to_string()))?;
         // A folder written with `\` ends in one.
         if entry.is_file() && !name.ends_with('\\') {
             // Some Windows tools write `\` between folders, which the ZIP format forbids.
@@ -964,7 +966,7 @@ fn enclosed(name: &str) -> Option<PathBuf> {
 }
 
 fn seven_zip_error(error: &sevenz_rust2::Error) -> VendorError {
-    VendorError::Http(format!("cannot read the 7z archive: {error}"))
+    VendorError::Archive(format!("cannot read the 7z archive: {error}"))
 }
 
 /// RAR archives, read through RARLAB's `UnRAR` library, which opens them by path.
@@ -1105,7 +1107,7 @@ mod rar {
     }
 
     fn error(error: impl std::fmt::Display) -> VendorError {
-        VendorError::Http(format!("cannot read the RAR archive: {error}"))
+        VendorError::Archive(format!("cannot read the RAR archive: {error}"))
     }
 }
 
@@ -1126,7 +1128,7 @@ mod rar {
     }
 
     fn unsupported() -> VendorError {
-        VendorError::Http("this build of vendor cannot read RAR archives".to_owned())
+        VendorError::Archive("this build of vendor cannot read RAR archives".to_owned())
     }
 }
 
@@ -1137,7 +1139,7 @@ fn crx_zip(archive: &Path) -> Result<Offset<BufReader<File>>> {
     let length = file.metadata()?.len();
     let start = crx_payload_offset(&head)
         .filter(|start| *start <= length)
-        .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
+        .ok_or_else(|| VendorError::Archive("unsupported CRX header".to_owned()))?;
     Ok(Offset::new(BufReader::new(file), start)?)
 }
 

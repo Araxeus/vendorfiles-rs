@@ -56,9 +56,6 @@ pub use ops::{
     InstallOptions, InstallPlan, Mode, PlannedDownload, Session, SyncOptions, UninstallPlan,
 };
 
-/// The outcome of a task joined back from the runtime.
-///
-/// A panic inside the task resumes here, so it surfaces as the panic it was.
 /// `bytes` as lowercase hex, for digests.
 pub(crate) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -69,6 +66,9 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The outcome of a task joined back from the runtime.
+///
+/// A panic inside the task resumes here, so it surfaces as the panic it was.
 pub(crate) fn joined<T>(joined: std::result::Result<T, tokio::task::JoinError>) -> Result<T> {
     joined.map_err(|error| {
         if error.is_panic() {

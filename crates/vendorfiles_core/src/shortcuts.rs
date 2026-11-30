@@ -227,7 +227,10 @@ fn write_in(
     folder: &Path,
     shortcuts: &[Shortcut],
 ) -> Result<Vec<String>> {
-    std::fs::create_dir_all(menu)?;
+    std::fs::create_dir_all(menu).map_err(|source| VendorError::WriteFile {
+        path: menu.to_owned(),
+        source,
+    })?;
     let mut written: Vec<String> = Vec::new();
     for shortcut in shortcuts {
         let name = file_name(owner, shortcut);

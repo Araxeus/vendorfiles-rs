@@ -98,9 +98,7 @@ pub struct Checksum {
 pub async fn verify(path: &std::path::Path, checksum: &Checksum, file: &str) -> Result<()> {
     let owned = path.to_owned();
     let algorithm = checksum.algorithm;
-    let actual = tokio::task::spawn_blocking(move || digest(&owned, algorithm))
-        .await
-        .map_err(|error| VendorError::Http(error.to_string()))??;
+    let actual = crate::blocking(move || digest(&owned, algorithm)).await??;
     if actual == checksum.hex {
         return Ok(());
     }
