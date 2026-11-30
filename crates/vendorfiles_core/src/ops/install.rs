@@ -29,7 +29,7 @@ use crate::model::{
     flatten_files,
 };
 use crate::ops::expand::{Fetched, Planned, download_selected};
-use crate::ops::{Change, OpResult, Session};
+use crate::ops::{Change, OpResult, Output, Session};
 use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
@@ -496,7 +496,7 @@ impl Session {
         needs_update: bool,
         progress: &progress::Dependency,
     ) {
-        if ui::json_mode() {
+        if self.output == Output::Json {
             if needs_update {
                 self.note_change(dependency, version).await;
             }
@@ -531,17 +531,20 @@ impl Session {
         Ok(Some(version))
     }
 
-    /// Records that `dependency` moves to `version`, for `--json`. Does nothing outside it, or
-    /// when the version stays the same.
+    /// Records that `dependency` moves to `version`. Does nothing when the version stays the
+    /// same. Only JSON output looks up the release.
     async fn note_change(&mut self, dependency: &Dependency, version: &str) {
-        if !ui::json_mode() || version.is_empty() || dependency.version.as_deref() == Some(version)
-        {
+        if version.is_empty() || dependency.version.as_deref() == Some(version) {
             return;
         }
-        let release = self.release_of(dependency, version).await;
+        let release = match self.output {
+            Output::Json => self.release_of(dependency, version).await,
+            Output::Human | Output::Pr => None,
+        };
         self.changes.push(Change {
             name: dependency.name.clone(),
             source: dependency.repository.clone(),
+            link: dependency.link().into_owned(),
             from: dependency.version.clone().filter(|v| !v.is_empty()),
             to: version.to_owned(),
             release_url: release.as_ref().map(|release| release.url.clone()),

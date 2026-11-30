@@ -220,8 +220,6 @@ pub struct RunFlags {
     pub pr: bool,
     /// Run installers even though the config is not the user's own.
     pub trust: bool,
-    /// `update` was given names, so it is not a whole-project run.
-    pub named: bool,
 }
 
 impl RunFlags {
@@ -240,8 +238,6 @@ impl RunFlags {
             Some("--json reports what an update changed, so it can't be combined with --dry-run")
         } else if self.pr && self.json {
             Some("--pr and --json both write the summary, so use one of them")
-        } else if self.pr && self.named {
-            Some("--pr summarises a whole-project update, so it can't be combined with names")
         } else {
             None
         }
@@ -280,7 +276,6 @@ impl Command {
             json: false,
             pr: false,
             trust: false,
-            named: false,
         };
         match *self {
             Self::Sync {
@@ -295,7 +290,6 @@ impl Command {
                 ..NONE
             },
             Self::Update {
-                ref names,
                 pr,
                 json,
                 dry_run,
@@ -308,7 +302,6 @@ impl Command {
                 json,
                 pr,
                 trust,
-                named: !names.is_empty(),
                 ..NONE
             },
             Self::Outdated { json } => RunFlags { json, ..NONE },

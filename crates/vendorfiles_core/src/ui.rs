@@ -48,38 +48,18 @@ fn links() -> bool {
             .get_or_init(|| std::io::stdout().is_terminal() && std::io::stderr().is_terminal())
 }
 
-/// `--pr` mode: suppresses INFO/SUCCESS so only the pull-request body reaches stdout.
-static PR_MODE: AtomicBool = AtomicBool::new(false);
+/// Set when stdout carries machine-readable output, which INFO and SUCCESS lines would corrupt.
+static QUIET: AtomicBool = AtomicBool::new(false);
 
-/// Enables or disables `--pr` mode for the remainder of the process.
-pub fn set_pr_mode(enabled: bool) {
-    PR_MODE.store(enabled, Ordering::Relaxed);
-}
-
-/// Whether `--pr` mode is active.
-#[must_use]
-pub fn pr_mode() -> bool {
-    PR_MODE.load(Ordering::Relaxed)
-}
-
-/// `--json` mode: suppresses INFO/SUCCESS and result lines so only the JSON reaches stdout.
-static JSON_MODE: AtomicBool = AtomicBool::new(false);
-
-/// Enables or disables `--json` mode for the remainder of the process.
-pub fn set_json_mode(enabled: bool) {
-    JSON_MODE.store(enabled, Ordering::Relaxed);
-}
-
-/// Whether `--json` mode is active.
-#[must_use]
-pub fn json_mode() -> bool {
-    JSON_MODE.load(Ordering::Relaxed)
+/// Keeps INFO and SUCCESS off stdout for the rest of the process, for `--pr` and `--json`.
+pub fn set_quiet(enabled: bool) {
+    QUIET.store(enabled, Ordering::Relaxed);
 }
 
 /// Whether stdout belongs to `--pr` or `--json` output.
 #[must_use]
 pub fn quiet() -> bool {
-    pr_mode() || json_mode()
+    QUIET.load(Ordering::Relaxed)
 }
 
 macro_rules! color_fn {

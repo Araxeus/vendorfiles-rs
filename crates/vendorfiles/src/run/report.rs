@@ -1,9 +1,11 @@
-//! How `--dry-run` shows an install plan: a labelled block per dependency, under one heading.
+//! How `--dry-run` shows an install plan, a labelled block per dependency under one heading,
+//! and how `--pr` summarises the changes a run made.
 
 use std::fmt::Write;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use vendorfiles_core::ops::PlannedInstaller;
+use vendorfiles_core::ops::{Change, PlannedInstaller};
 use vendorfiles_core::progress::print_out;
 use vendorfiles_core::progress::view::human;
 use vendorfiles_core::ui;
@@ -222,4 +224,27 @@ fn paths(out: &mut String, label: &str, paths: &[PathBuf], folder: &Path) {
 /// One labelled line. An empty label continues the line above.
 fn line(out: &mut String, label: &str, text: &str) {
     let _ = writeln!(out, "  {}{text}", ui::dim(&format!("{label:<LABEL$}")));
+}
+
+/// Writes the `--pr` summary of `changes` to stdout, without a trailing newline.
+///
+/// A new dependency has no version to bump from, so it is left out.
+pub(super) fn print_pull_request_body(changes: &[Change]) {
+    let body = changes
+        .iter()
+        .filter_map(|change| {
+            let from = change.from.as_deref()?;
+            Some(format!(
+                "* Bump [{}]({}) from ❌ {from} to ✅ {}",
+                change.name, change.link, change.to
+            ))
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(body.as_bytes());
+    let _ = stdout.flush();
 }
