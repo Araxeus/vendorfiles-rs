@@ -247,7 +247,7 @@ const fn copy_executable_mode(_staged: &Path) -> std::result::Result<(), std::io
 
 /// Whether `head` opens like a native executable or a script: ELF, Mach-O (thin or fat) or `#!`.
 #[cfg(unix)]
-fn looks_executable(head: &[u8]) -> bool {
+pub(crate) fn looks_executable(head: &[u8]) -> bool {
     const MAGICS: [&[u8]; 8] = [
         b"\x7fELF",
         b"#!",

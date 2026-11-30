@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Cursor, Read, Write};
+use std::io::{BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use super::{ArchiveKind, S_IFMT, Selection, enclosed, read_head, sniff};
+use super::{ArchiveKind, S_IFMT, Selection, member_out, read_head, sniff, write_member};
 use crate::error::{Result, VendorError};
 
 const RPM_MAGIC: &[u8] = &[0xed, 0xab, 0xee, 0xdb];
@@ -56,19 +56,10 @@ pub(super) fn extract(
     // A hard-linked file carries its data in the last of its links. The earlier ones have no
     // data, so their paths wait here for it, keyed by inode, with their mode.
     let mut waiting: HashMap<u32, (u32, Vec<PathBuf>)> = HashMap::new();
+    let mut written = 0;
 
     while let Some(entry) = next_entry(&mut cpio)? {
-        if let Some(wanted) = selection.as_deref_mut() {
-            wanted.see(dest, &entry.name);
-        }
-        let out = selection.as_deref().map_or_else(
-            || enclosed(&entry.name).map(|relative| dest.join(relative)),
-            |wanted| {
-                wanted
-                    .target(dest, &entry.name)
-                    .filter(|_| enclosed(&entry.name).is_some())
-            },
-        );
+        let out = member_out(selection.as_deref_mut(), dest, &entry.name);
         let kind = entry.mode & S_IFMT;
         if kind == S_IFDIR {
             if let (Some(out), None) = (&out, &selection) {
@@ -101,7 +92,14 @@ pub(super) fn extract(
             skip_data(&mut cpio, entry.size)?;
             continue;
         }
-        write_file(&mut cpio, entry.size, entry.mode, &targets)?;
+        write_file(
+            &mut cpio,
+            entry.size,
+            entry.mode,
+            dest,
+            &targets,
+            &mut written,
+        )?;
         if let Some(wanted) = selection.as_deref_mut() {
             for target in &targets {
                 wanted.claim(target);
@@ -114,7 +112,7 @@ pub(super) fn extract(
 
     // An empty hard-linked file has no link with data, so its links are still waiting.
     for (mode, targets) in waiting.into_values() {
-        write_file(&mut std::io::empty(), 0, mode, &targets)?;
+        write_file(&mut std::io::empty(), 0, mode, dest, &targets, &mut written)?;
         if let Some(wanted) = selection.as_deref_mut() {
             for target in &targets {
                 wanted.claim(target);
@@ -302,36 +300,24 @@ fn skip(cpio: &mut impl Read, length: u64) -> Result<()> {
 }
 
 /// Writes an entry's data to each of `targets`, then reads past its padding.
-fn write_file(cpio: &mut impl Read, size: u64, mode: u32, targets: &[PathBuf]) -> Result<()> {
+fn write_file(
+    cpio: &mut impl Read,
+    size: u64,
+    mode: u32,
+    dest: &Path,
+    targets: &[PathBuf],
+    written: &mut u64,
+) -> Result<()> {
     let (first, rest) = targets
         .split_first()
         .expect("write_file is called with at least one target");
-    if let Some(parent) = first.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut sink = File::create(first)?;
-    let written = std::io::copy(&mut cpio.take(size), &mut sink)?;
-    sink.flush()?;
-    drop(sink);
-    if written < size {
+    if write_member(dest, first, &mut cpio.take(size), Some(mode), written)? < size {
         return Err(error("its payload ends early"));
     }
     skip(cpio, size.next_multiple_of(4) - size)?;
-
     for path in rest {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::copy(first, path)?;
+        write_member(dest, path, &mut File::open(first)?, Some(mode), written)?;
     }
-    #[cfg(unix)]
-    for path in targets {
-        use std::os::unix::fs::PermissionsExt;
-        // Permission bits only. Setuid, setgid and sticky stay off, as the tar extraction does.
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode & 0o777))?;
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
     Ok(())
 }
 
