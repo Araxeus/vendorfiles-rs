@@ -819,6 +819,8 @@ pub struct DefaultOptions {
     pub locked: Option<bool>,
     #[serde(default, deserialize_with = "de_lenient")]
     pub name: Option<String>,
+    #[serde(default)]
+    pub install: Option<serde_json::Value>,
 }
 
 /// A dependency exactly as written in the config file.
@@ -1093,6 +1095,7 @@ impl RawDependency {
                 .get_or_insert_with(Latest::default)
                 .fill_from(default);
         }
+        fill!(install);
         // Fonts go to the user font folder unless the dependency itself names another.
         if !self.installs_fonts() {
             fill!(vendor_folder);
@@ -1149,7 +1152,12 @@ impl RawDependency {
             release_regex,
             locked,
             name,
+            install,
         );
+        // `install: false` matters only to override a default.
+        if defaults.install.is_none() && self.install == Some(serde_json::Value::Bool(false)) {
+            self.install = None;
+        }
         if !self.installs_fonts() {
             clear_if_default!(vendor_folder);
         }
@@ -2349,6 +2357,31 @@ mod tests {
         );
         d.strip_defaults(&defaults);
         assert_eq!(d.vendor_folder.as_deref(), Some("./third_party"));
+    }
+
+    #[test]
+    fn default_install_fills_and_false_opts_out() {
+        let fonts: super::DefaultOptions =
+            serde_json::from_str(r#"{"install":"font","vendorFolder":"./third_party"}"#).unwrap();
+        let mut d = dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"]}"#);
+        d.apply_defaults(&fonts);
+        assert!(d.installs_fonts());
+        assert_eq!(d.vendor_folder, None);
+        d.validate("Foo").unwrap();
+        d.strip_defaults(&fonts);
+        assert_eq!(d.install, None);
+
+        let mut d =
+            dep(r#"{"repository":"https://github.com/a/b","files":["a.ttf"],"install":false}"#);
+        d.apply_defaults(&fonts);
+        assert!(!d.installs_fonts());
+        assert_eq!(d.vendor_folder.as_deref(), Some("./third_party"));
+        d.strip_defaults(&fonts);
+        assert_eq!(d.install, Some(serde_json::json!(false)));
+
+        // Without a default, `false` says nothing and isn't written.
+        d.strip_defaults(&super::DefaultOptions::default());
+        assert_eq!(d.install, None);
     }
 
     #[test]

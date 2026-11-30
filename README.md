@@ -1974,6 +1974,10 @@ version = 'afde2592a6254be7c14ccac520cb608bd1adbaf9'
 </details>
 <!-- /formats -->
 
+- `install` works here too, like `install: font` for a config that holds only fonts. A
+  dependency sets `install: false` to opt out.
+- `alias`, `bin` and `shortcut` name one dependency's own things, so `default` can't hold them.
+
 ## Commands
 
 Every command has short aliases, like `vendor s` for `vendor sync`. Run `vendor help <command>` to

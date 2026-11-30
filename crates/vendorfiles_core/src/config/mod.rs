@@ -425,7 +425,7 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
         let not_string = |value: &serde_json::Value| !value.is_null() && !value.is_string();
         // Each names the dependency's own files, so no default fits more than one.
         if !prefix.starts_with("vendorDependencies")
-            && let Some(key) = ["install", "shortcut", "bin"]
+            && let Some(key) = ["shortcut", "bin"]
                 .into_iter()
                 .find(|key| map.get(*key).is_some_and(|value| !value.is_null()))
         {
@@ -694,9 +694,9 @@ mod tests {
             Some("config key 'vendorDependencies.a.bin' must be a path or a list of paths")
         );
         assert_eq!(
-            message(r#"{"default":{"install":"font"}}"#).as_deref(),
+            message(r#"{"default":{"shortcut":true}}"#).as_deref(),
             Some(
-                "config key 'default.install' is not allowed in the default block. Set it on each dependency"
+                "config key 'default.shortcut' is not allowed in the default block. Set it on each dependency"
             )
         );
         for fine in [

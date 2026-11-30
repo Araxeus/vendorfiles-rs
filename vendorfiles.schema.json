@@ -235,7 +235,6 @@
       "not": {
         "anyOf": [
           { "required": ["alias"] },
-          { "required": ["install"] },
           { "required": ["shortcut"] },
           { "required": ["bin"] }
         ]
