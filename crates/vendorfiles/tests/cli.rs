@@ -2285,7 +2285,35 @@ fn a_dry_run_of_an_unknown_name_never_reaches_the_network() {
         &["add", "definitely-not-a-program", "--dry-run", "--offline"],
     );
     assert_ne!(code(&out), 0);
+    assert!(
+        stderr(&out).contains("--offline can't search GitHub for it. Name it as owner/repo"),
+        "{}",
+        stderr(&out)
+    );
     assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn an_offline_dry_run_reads_only_the_cached_registry() {
+    // A URL override would need the network, so offline refuses it rather than fetching.
+    let dir = project(r#"{"vendorDependencies":{}}"#);
+    let out = Command::new(env!("CARGO_BIN_EXE_vendor"))
+        .args(["add", "zzz", "--dry-run", "--offline"])
+        .current_dir(dir.path())
+        .env_remove("VENDOR_CONFIG")
+        .env_remove("DEFAULT_VENDOR_CONFIG")
+        .env("GITHUB_TOKEN", "")
+        .env("VENDOR_NO_KEYRING", "1")
+        .env("VENDOR_REGISTRY", "http://127.0.0.1:9/registry.yml")
+        .output()
+        .expect("running the vendor binary");
+    assert_eq!(code(&out), 1);
+    let err = stderr(&out);
+    assert!(
+        err.contains("VENDOR_REGISTRY is a URL, and --offline asks the network nothing"),
+        "{err}"
+    );
+    assert!(err.contains("--offline can't search GitHub"), "{err}");
 }
 
 #[test]
@@ -2297,7 +2325,7 @@ fn a_near_miss_suggests_the_registry_name() {
         "{}",
         stdout(&out)
     );
-    // Only a hint: the name still goes on to the search, which offline cannot succeed.
+    // Only a hint: the name still needs a GitHub search, which offline refuses.
     assert_ne!(code(&out), 0);
 }
 

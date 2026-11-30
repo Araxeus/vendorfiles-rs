@@ -120,6 +120,32 @@ impl Registry {
     }
 }
 
+/// Loads the registry without touching the network: a local override, else the cached copy
+/// however old it is.
+///
+/// # Errors
+///
+/// Returns an error when the override is a URL, or when nothing is cached.
+pub async fn load_cached() -> Result<Registry> {
+    let offline = |why: &str| {
+        VendorError::RegistryUnreachable(format!("{why}, and --offline asks the network nothing"))
+    };
+    if let Some(source) = std::env::var_os(cache::OVERRIDE) {
+        let text = source.to_string_lossy();
+        if text.starts_with("http://") || text.starts_with("https://") {
+            return Err(offline(&format!("{} is a URL", cache::OVERRIDE)));
+        }
+        return Registry::parse(&from_override(&source).await?);
+    }
+    let file = cache::directory()
+        .map(|directory| directory.join("registry.yml"))
+        .ok_or_else(|| offline("no copy is cached"))?;
+    let text = tokio::fs::read_to_string(&file)
+        .await
+        .map_err(|_| offline("no copy is cached"))?;
+    Registry::parse(&text)
+}
+
 /// Loads the registry from the override, the cache or the network.
 ///
 /// # Errors
