@@ -5,6 +5,8 @@ entrys = "entrys"
 # A misspelled JSON Schema keyword, on purpose.
 minum = "minum"
 ratatui = "ratatui"
+# The Shotcut video editor.
+shotcut = "shotcut"
 unparseable = "unparseable"
 
 [default]
