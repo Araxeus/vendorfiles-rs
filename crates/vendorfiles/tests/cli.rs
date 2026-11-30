@@ -871,6 +871,10 @@ fn dry_run_flags_refuse_what_they_cannot_do() {
             vec!["update", "--pr", "--dry-run"],
             "can't be combined with --dry-run",
         ),
+        (
+            vec!["add", "rg", "--dry-run", "--offline", "--refresh"],
+            "--refresh re-checks the registry over the network, so it can't be combined with --offline",
+        ),
     ] {
         let out = vendor(dir.path(), &args);
         assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));

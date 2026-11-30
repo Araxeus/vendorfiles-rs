@@ -205,69 +205,111 @@ pub enum Command {
     },
 }
 
-impl Command {
-    /// Whether the command line said to run installers from a config that is not the user's own.
-    #[must_use]
-    pub const fn allows_installers(&self) -> bool {
-        matches!(
-            self,
-            Self::Sync {
-                allow_installers: true,
-                ..
-            } | Self::Update {
-                allow_installers: true,
-                ..
-            } | Self::Install {
-                allow_installers: true,
-                ..
-            }
-        )
-    }
+/// The flags that change how a command runs, read off whichever command carries them.
+#[derive(Debug, Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "one field per command-line flag"
+)]
+pub struct RunFlags {
+    pub dry_run: bool,
+    pub offline: bool,
+    pub refresh: bool,
+    pub json: bool,
+    pub pr: bool,
+    pub no_install: bool,
+    /// Run installers even though the config is not the user's own.
+    pub allow_installers: bool,
+    /// `update` was given names, so it is not a whole-project run.
+    pub named: bool,
 }
 
-impl Command {
-    /// Why the dry-run flags given cannot be honoured, if they cannot.
+impl RunFlags {
+    /// Why these flags cannot be honoured together, if they cannot.
     #[must_use]
-    pub const fn dry_run_misuse(&self) -> Option<&'static str> {
-        let (dry_run, offline, pr, no_install, json) = match *self {
-            Self::Sync {
-                dry_run, offline, ..
-            }
-            | Self::Install {
-                dry_run, offline, ..
-            } => (dry_run, offline, false, false, false),
-            Self::Update {
-                dry_run,
-                offline,
-                pr,
-                no_install,
-                json,
-                ..
-            } => (dry_run, offline, pr, no_install, json),
-            _ => return None,
-        };
-        if offline && !dry_run {
+    pub const fn misuse(self) -> Option<&'static str> {
+        if self.offline && !self.dry_run {
             Some("--offline only works with --dry-run, since a real run has to download")
-        } else if pr && dry_run {
+        } else if self.offline && self.refresh {
+            Some(
+                "--refresh re-checks the registry over the network, so it can't be combined with --offline",
+            )
+        } else if self.pr && self.dry_run {
             Some("--pr reports what an update changed, so it can't be combined with --dry-run")
-        } else if json && dry_run {
+        } else if self.json && self.dry_run {
             Some("--json reports what an update changed, so it can't be combined with --dry-run")
-        } else if no_install && dry_run {
+        } else if self.no_install && self.dry_run {
             Some("--no-install writes the config, so it can't be combined with --dry-run")
-        } else if pr && json {
+        } else if self.pr && self.json {
             Some("--pr and --json both write the summary, so use one of them")
         } else {
             None
         }
     }
+}
 
-    /// Whether the command prints its version changes as JSON.
+impl Command {
+    /// The run flags this command was given.
     #[must_use]
-    pub const fn json(&self) -> bool {
-        matches!(
-            self,
-            Self::Update { json: true, .. } | Self::Outdated { json: true }
-        )
+    pub const fn flags(&self) -> RunFlags {
+        const NONE: RunFlags = RunFlags {
+            dry_run: false,
+            offline: false,
+            refresh: false,
+            json: false,
+            pr: false,
+            no_install: false,
+            allow_installers: false,
+            named: false,
+        };
+        match *self {
+            Self::Sync {
+                dry_run,
+                offline,
+                allow_installers,
+                ..
+            } => RunFlags {
+                dry_run,
+                offline,
+                allow_installers,
+                ..NONE
+            },
+            Self::Update {
+                ref names,
+                pr,
+                no_install,
+                json,
+                dry_run,
+                offline,
+                allow_installers,
+            } => RunFlags {
+                dry_run,
+                offline,
+                json,
+                pr,
+                no_install,
+                allow_installers,
+                named: !names.is_empty(),
+                ..NONE
+            },
+            Self::Outdated { json } => RunFlags { json, ..NONE },
+            Self::Install {
+                refresh,
+                dry_run,
+                offline,
+                allow_installers,
+                ..
+            } => RunFlags {
+                dry_run,
+                offline,
+                refresh,
+                allow_installers,
+                ..NONE
+            },
+            Self::Uninstall { dry_run, .. } => RunFlags { dry_run, ..NONE },
+            Self::Search { refresh, .. } => RunFlags { refresh, ..NONE },
+            _ => NONE,
+        }
     }
 }
 

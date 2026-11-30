@@ -88,25 +88,21 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
 
 /// Loads the workspace and runs the requested command.
 pub async fn dispatch(cli: Cli) -> Result<()> {
+    let flags = cli.command.flags();
+    if let Some(complaint) = flags.misuse() {
+        bail!(complaint);
+    }
     if let Some(result) = dispatch_without_workspace(&cli).await {
         return result;
-    }
-
-    if let Some(complaint) = cli.command.dry_run_misuse() {
-        bail!(complaint);
     }
 
     // Set before the session builds its display: `--pr` means stdout is a machine-readable
     // summary, so nothing should animate. It only applies to a whole-project update, matching
     // the reference.
-    if let Command::Update {
-        names, pr: true, ..
-    } = &cli.command
-        && names.is_empty()
-    {
+    if flags.pr && !flags.named {
         vendorfiles_core::ui::set_pr_mode(true);
     }
-    let json = cli.command.json();
+    let json = flags.json;
     vendorfiles_core::ui::set_json_mode(json);
 
     let config_location = cli.config;
@@ -146,7 +142,7 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     } else {
         Session::new(github, workspace)
     };
-    session.allow_installers |= cli.command.allows_installers();
+    session.allow_installers |= flags.allow_installers;
 
     let outcome = run_command(&mut session, cli.command).await;
     if json && outcome.is_ok() {
