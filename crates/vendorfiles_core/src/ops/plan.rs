@@ -413,7 +413,7 @@ mod tests {
             .sync(SyncOptions {
                 should_update: false,
                 force: false,
-                show_outdated_only: false,
+                mode: crate::ops::Mode::Install,
             })
             .await
             .unwrap();

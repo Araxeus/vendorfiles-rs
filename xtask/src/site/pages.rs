@@ -166,6 +166,12 @@ pub const PAGES: &[PageSpec] = &[
         "Let vendor update itself along with everything else.",
     ),
     page(
+        "reference/github-action",
+        Some("GitHub Action"),
+        Start::Heading("GitHub Action"),
+        "Open pull requests that update your vendored dependencies on a schedule.",
+    ),
+    page(
         "reference/agent-skill",
         Some("Agent skill"),
         Start::Heading("Using vendor from an AI agent"),
@@ -243,6 +249,7 @@ pub const SIDEBAR: &[(&str, &[&str])] = &[
             "reference/commands",
             "reference/program-list",
             "reference/self-update",
+            "reference/github-action",
             "reference/agent-skill",
             "reference/authentication",
             "reference/lockfile",

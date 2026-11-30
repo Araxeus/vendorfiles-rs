@@ -88,6 +88,12 @@ pub enum Command {
         names: Vec<String>,
         #[arg(long = "pr")]
         pr: bool,
+        /// Write the new versions to the config, and download and install nothing.
+        #[arg(long = "no-install")]
+        no_install: bool,
+        /// Print the version changes as JSON.
+        #[arg(long = "json")]
+        json: bool,
         /// Print what updating would do, without downloading or writing anything.
         #[arg(long = "dry-run")]
         dry_run: bool,
@@ -101,7 +107,11 @@ pub enum Command {
 
     /// List outdated dependencies.
     #[command(alias = "o", disable_help_flag = true)]
-    Outdated,
+    Outdated {
+        /// Print the newer versions as JSON.
+        #[arg(long = "json")]
+        json: bool,
+    },
 
     /// Install dependencies.
     #[command(aliases = ["add", "i", "a"], disable_help_flag = true)]
@@ -219,28 +229,45 @@ impl Command {
     /// Why the dry-run flags given cannot be honoured, if they cannot.
     #[must_use]
     pub const fn dry_run_misuse(&self) -> Option<&'static str> {
-        let (dry_run, offline, pr) = match *self {
+        let (dry_run, offline, pr, no_install, json) = match *self {
             Self::Sync {
                 dry_run, offline, ..
             }
             | Self::Install {
                 dry_run, offline, ..
-            } => (dry_run, offline, false),
+            } => (dry_run, offline, false, false, false),
             Self::Update {
                 dry_run,
                 offline,
                 pr,
+                no_install,
+                json,
                 ..
-            } => (dry_run, offline, pr),
+            } => (dry_run, offline, pr, no_install, json),
             _ => return None,
         };
         if offline && !dry_run {
             Some("--offline only works with --dry-run, since a real run has to download")
         } else if pr && dry_run {
             Some("--pr reports what an update changed, so it can't be combined with --dry-run")
+        } else if json && dry_run {
+            Some("--json reports what an update changed, so it can't be combined with --dry-run")
+        } else if no_install && dry_run {
+            Some("--no-install writes the config, so it can't be combined with --dry-run")
+        } else if pr && json {
+            Some("--pr and --json both write the summary, so use one of them")
         } else {
             None
         }
+    }
+
+    /// Whether the command prints its version changes as JSON.
+    #[must_use]
+    pub const fn json(&self) -> bool {
+        matches!(
+            self,
+            Self::Update { json: true, .. } | Self::Outdated { json: true }
+        )
     }
 }
 

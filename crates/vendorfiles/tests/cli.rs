@@ -143,11 +143,15 @@ fn expected_help(name: &str) -> String {
   -h, --help  display help for command",
                 &format!(
                     "{:<23}Output pull request text for gh action (default: false)
+{:<23}Write the new versions to the config, download nothing
+{:<23}Print the version changes as JSON
 {:<23}{DRY_RUN} updating does, change nothing
 {:<23}With --dry-run, skip the network
 {:<23}{ALLOW_INSTALLERS}
 {:<23}display help for command",
                     "  --pr",
+                    "  --no-install",
+                    "  --json",
                     "  --dry-run",
                     "  --offline",
                     "  --allow-installers",
@@ -159,6 +163,7 @@ fn expected_help(name: &str) -> String {
 ",
                 "    vendor update React Express
     vendor update --dry-run
+    vendor update --no-install
 ",
             )
             .replace(
@@ -184,6 +189,18 @@ fn expected_help(name: &str) -> String {
                 "    vendor remove React youtube-music\n    vendor rm qbittorrent --keep\n    vendor rm ripgrep --dry-run\n",
             ),
         "install" => expected_install_help(&reference),
+        "outdated" => reference
+            .replace(
+                "Options:
+",
+                "Options:
+  --json      Print the newer versions as JSON
+",
+            )
+            .replace("    vendor o
+", "    vendor o
+    vendor outdated --json
+"),
         _ => reference,
     }
 }
@@ -2833,4 +2850,107 @@ fn an_installer_entry_must_name_exactly_one_file() {
         stderr(&out)
     );
     assert_eq!(code(&out), 1);
+}
+
+// ---------------------------------------------------------------------------------------
+// JSON output and config-only updates
+// ---------------------------------------------------------------------------------------
+
+/// Answers every request with `body` until the test process ends, and returns the base URL.
+fn serve_text(body: &'static str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a free port");
+    let port = listener.local_addr().expect("a bound address").port();
+    std::thread::spawn(move || {
+        for mut socket in listener.incoming().flatten() {
+            let mut request = [0_u8; 4096];
+            let _ = socket.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body.as_bytes());
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// A project whose `tool` is at version 1 while the page it checks says 2.
+fn project_behind() -> (tempfile::TempDir, String) {
+    let base = serve_text("2");
+    let config = serde_json::json!({
+        "vendorDependencies": {
+            "tool": {
+                "version": "1",
+                "url": format!("{base}/{{version}}/f.txt"),
+                "latest": format!("{base}/latest"),
+                "files": [{ "{url}": "f.txt" }],
+            }
+        }
+    });
+    (project(&config.to_string()), base)
+}
+
+#[test]
+fn outdated_json_lists_the_newer_version() {
+    let (dir, base) = project_behind();
+    let out = vendor(dir.path(), &["outdated", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(
+        changes,
+        serde_json::json!([{
+            "name": "tool",
+            "source": format!("{base}/{{version}}/f.txt"),
+            "from": "1",
+            "to": "2",
+            "releaseUrl": null,
+            "publishedAt": null,
+        }])
+    );
+}
+
+#[test]
+fn outdated_json_prints_an_empty_list_when_nothing_is_newer() {
+    let dir = project_with_lock(&format!("{{{LIVE_ENTRY}}}"), &["one"]);
+    let out = vendor(dir.path(), &["outdated", "--json"]);
+    assert_eq!(stdout(&out), "[]\n");
+    assert_eq!(code(&out), 0);
+}
+
+#[test]
+fn update_no_install_writes_the_config_and_downloads_nothing() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "--no-install", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(changes[0]["from"], "1");
+    assert_eq!(changes[0]["to"], "2");
+
+    let config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("vendor.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["vendorDependencies"]["tool"]["version"], "2");
+    assert!(!dir.path().join("vendor").exists());
+}
+
+#[test]
+fn json_refuses_dry_run_and_pr() {
+    let dir = project("{}");
+    for (args, message) in [
+        (
+            vec!["update", "--json", "--dry-run"],
+            "can't be combined with --dry-run",
+        ),
+        (
+            vec!["update", "--no-install", "--dry-run"],
+            "can't be combined with --dry-run",
+        ),
+        (vec!["update", "--json", "--pr"], "use one of them"),
+    ] {
+        let out = vendor(dir.path(), &args);
+        assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
+        assert_eq!(code(&out), 1, "{args:?}");
+    }
 }

@@ -28,7 +28,7 @@ use crate::model::{
     flatten_files,
 };
 use crate::ops::expand::{Fetched, Planned, download_selected};
-use crate::ops::{OpResult, Session};
+use crate::ops::{Change, OpResult, Session};
 use crate::progress;
 use crate::remote_zip;
 use crate::selection::is_selection;
@@ -45,8 +45,20 @@ pub struct InstallOptions {
     pub force: bool,
     /// Install this exact version.
     pub new_version: Option<String>,
-    /// Report what would change and stop.
-    pub show_outdated_only: bool,
+    /// What to do once the dependency is known to be stale.
+    pub mode: Mode,
+}
+
+/// What a run does with a dependency it finds stale.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Download and install it.
+    #[default]
+    Install,
+    /// Report that it is outdated, and change nothing.
+    Outdated,
+    /// Write the new version to the config, and download and install nothing.
+    ConfigOnly,
 }
 
 /// A dependency with its version decided and its staleness known.
@@ -82,7 +94,7 @@ impl Prepared {
     /// Whether the download stage has any work to do.
     #[must_use]
     pub const fn has_work(&self) -> bool {
-        self.needs_update && !self.options.show_outdated_only
+        self.needs_update && matches!(self.options.mode, Mode::Install)
     }
 }
 
@@ -167,7 +179,7 @@ impl Session {
         match candidate.filter(|v| !v.is_empty()) {
             Some(version) => Ok(version),
             None => {
-                self.resolve_new_version(dependency, options.show_outdated_only)
+                self.resolve_new_version(dependency, options.mode == Mode::Outdated)
                     .await
             }
         }
@@ -185,11 +197,18 @@ impl Session {
             .workspace
             .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
-        let needs_update = options.force
-            || (!options.show_outdated_only && self.entry_change(&dependency, &version).any())
-            || self
-                .needs_update(&dependency, &lockfile_path, &folder, &version)
-                .await;
+        // A config-only bump compares against the config alone, since the lockfile may belong
+        // to another machine.
+        let needs_update = if options.mode == Mode::ConfigOnly {
+            self.entry_change(&dependency, &version).any()
+        } else {
+            options.force
+                || (options.mode != Mode::Outdated
+                    && self.entry_change(&dependency, &version).any())
+                || self
+                    .needs_update(&dependency, &lockfile_path, &folder, &version)
+                    .await
+        };
         let previous = previous_entry(
             &dependency.name,
             &folder,
@@ -241,20 +260,19 @@ impl Session {
             ..
         } = prepared;
 
-        if options.show_outdated_only {
-            // An unversioned `url` dependency has nothing newer to offer.
-            if needs_update && !(version.is_empty() && dependency.is_url()) {
-                let release = self.release_of(&dependency, &version).await;
-                progress.finish_with_line(outdated_line(&dependency, &version, release.as_ref()));
-            } else {
-                progress.finish_quietly();
-            }
+        if options.mode == Mode::Outdated {
+            self.report_outdated(&dependency, &version, needs_update, &progress)
+                .await;
             return Ok(None);
         }
 
         if !needs_update {
             progress.up_to_date();
             return Ok(None);
+        }
+
+        if options.mode == Mode::ConfigOnly {
+            return self.record_only(&dependency, version, &progress).await;
         }
 
         // Installers run here, one at a time in config order, while later downloads go on.
@@ -326,6 +344,7 @@ impl Session {
         }
 
         if options.should_update {
+            self.note_change(&dependency, &version).await;
             match old_version.as_deref() {
                 Some(old) if old != version => progress.updated(old, &version),
                 _ => progress.installed(&version),
@@ -335,6 +354,67 @@ impl Session {
 
         progress.installed(&version);
         Ok(None)
+    }
+
+    /// Prints the `outdated` line for a stale dependency, and settles the row quietly otherwise.
+    async fn report_outdated(
+        &mut self,
+        dependency: &Dependency,
+        version: &str,
+        needs_update: bool,
+        progress: &progress::Dependency,
+    ) {
+        if ui::json_mode() {
+            if needs_update {
+                self.note_change(dependency, version).await;
+            }
+            progress.finish_quietly();
+            return;
+        }
+        // An unversioned `url` dependency has nothing newer to offer.
+        if needs_update && !(version.is_empty() && dependency.is_url()) {
+            let release = self.release_of(dependency, version).await;
+            progress.finish_with_line(outdated_line(dependency, version, release.as_ref()));
+        } else {
+            progress.finish_quietly();
+        }
+    }
+
+    /// Writes `version` to the config entry, and touches no files or lockfile.
+    async fn record_only(
+        &mut self,
+        dependency: &Dependency,
+        version: String,
+        progress: &progress::Dependency,
+    ) -> OpResult {
+        progress.committing("updating config");
+        self.record(dependency, &version)
+            .await
+            .map_err(|error| blame(progress, error))?;
+        self.note_change(dependency, &version).await;
+        match dependency.version.as_deref() {
+            Some(old) if old != version => progress.updated(old, &version),
+            _ => progress.installed(&version),
+        }
+        Ok(Some(version))
+    }
+
+    /// Records that `dependency` moves to `version`, for `--json`. Does nothing outside it, or
+    /// when the version stays the same.
+    async fn note_change(&mut self, dependency: &Dependency, version: &str) {
+        if !ui::json_mode() || version.is_empty() || dependency.version.as_deref() == Some(version)
+        {
+            return;
+        }
+        let release = self.release_of(dependency, version).await;
+        self.changes.push(Change {
+            name: dependency.name.clone(),
+            source: dependency.repository.clone(),
+            from: dependency.version.clone().filter(|v| !v.is_empty()),
+            to: version.to_owned(),
+            release_url: release.as_ref().map(|release| release.url.clone()),
+            published_at: release.and_then(|release| release.date),
+        });
     }
 
     /// The GitHub release `version` came from, for `outdated` to link and date. `None` for a
@@ -357,6 +437,7 @@ impl Session {
         Some(ReleaseLink {
             url: release.html_url.to_string(),
             published: release.published_at.map(|at| at.timestamp()),
+            date: release.published_at.map(|at| at.to_rfc3339()),
         })
     }
 
@@ -531,6 +612,8 @@ struct ReleaseLink {
     url: String,
     /// Unix seconds.
     published: Option<i64>,
+    /// RFC 3339.
+    date: Option<String>,
 }
 
 /// The link files `bin` writes for `dependency`, relative to its folder. An installer keeps none.
@@ -1564,7 +1647,7 @@ mod tests {
 
     use serde_json::json;
 
-    use super::InstallOptions;
+    use super::{InstallOptions, Mode};
     use crate::config::Workspace;
     use crate::error::VendorError;
     use crate::github::GitHubClient;
@@ -1579,6 +1662,13 @@ mod tests {
 
     async fn session(dir: &Path, config: &str) -> Session {
         std::fs::write(dir.join("vendor.json"), config).unwrap();
+        let workspace = Workspace::load(dir.to_str()).await.unwrap();
+        let github = GitHubClient::new(None).unwrap();
+        Session::with_reporter(github, workspace, Reporter::new(false))
+    }
+
+    /// A session on the config already in `dir`.
+    async fn session_at(dir: &Path) -> Session {
         let workspace = Workspace::load(dir.to_str()).await.unwrap();
         let github = GitHubClient::new(None).unwrap();
         Session::with_reporter(github, workspace, Reporter::new(false))
@@ -1908,7 +1998,11 @@ mod tests {
         session
             .sync(SyncOptions {
                 should_update,
-                show_outdated_only,
+                mode: if show_outdated_only {
+                    Mode::Outdated
+                } else {
+                    Mode::Install
+                },
                 ..SyncOptions::default()
             })
             .await
@@ -2248,6 +2342,60 @@ mod tests {
         let mut second = session(dir.path(), &config("v2/f.txt")).await;
         sync(&mut second, false, false).await.unwrap();
 
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            std::fs::read(dir.path().join("vendor/tool/f.txt")).unwrap(),
+            b"two"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_config_only_bump_downloads_nothing_and_leaves_the_lockfile() {
+        let (base, hits) = serve_counted(vec![
+            route("/1/f.txt", 200, "", b"one"),
+            route("/2/f.txt", 200, "", b"two"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(
+            dir.path(),
+            &tool_config(&json!({
+                "version": "1",
+                "url": format!("{base}/{{version}}/f.txt"),
+                "files": [{ "{url}": "f.txt" }],
+            })),
+        )
+        .await;
+        sync(&mut session, false, false).await.unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let tool = session.workspace.dependencies["tool"]
+            .resolve("tool")
+            .unwrap();
+        let bumped = session
+            .install(
+                tool,
+                InstallOptions {
+                    should_update: true,
+                    new_version: Some("2".to_owned()),
+                    mode: Mode::ConfigOnly,
+                    ..InstallOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(bumped.as_deref(), Some("2"));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        let written = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
+        assert!(written.contains(r#""version":"2""#), "{written}");
+        let lock = read_lockfile(&dir.path().join("vendor/tool/vendor-lock.json"))
+            .await
+            .unwrap();
+        assert_eq!(lock["tool"].version, "1");
+
+        // The next plain sync sees the config ahead of the lockfile and installs.
+        let mut machine = session_at(dir.path()).await;
+        sync(&mut machine, false, false).await.unwrap();
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(
             std::fs::read(dir.path().join("vendor/tool/f.txt")).unwrap(),
