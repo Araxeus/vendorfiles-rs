@@ -27,7 +27,7 @@ const MAX_PARENT_HOPS: usize = 2;
 pub const LOCKFILE_NAME: &str = "vendor-lock.json";
 
 /// One dependency's entry in the lockfile.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub struct VendorLock {
     /// The GitHub repository, for a dependency that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -410,11 +410,15 @@ async fn read_existing(path: &Path) -> Result<Lockfile> {
     }
 }
 
-/// Marks `name`'s entry in the lockfile at `path` as pending and adds `incoming` to its files.
+/// Marks `name`'s entry in the lockfile at `path` as pending and adds `incoming`'s files to it.
 ///
 /// Links are left out: one is recorded only once it has been written, so a link that was refused
 /// never names someone else's file as this entry's.
-/// A missing file or entry leaves nothing to mark.
+/// Without an entry, `incoming` itself is recorded, so a first install that stops part-way
+/// still names every file it may have written.
+///
+/// Only the blobs of `kept` sources stay. Every other file is about to be rewritten, and a run
+/// cut short may leave it half-written, so its old blob must not vouch for it.
 ///
 /// The entry keeps its place, which keeps the lockfile's order stable across reinstalls.
 ///
@@ -422,13 +426,28 @@ async fn read_existing(path: &Path) -> Result<Lockfile> {
 ///
 /// Returns [`VendorError::UnreadableLockfile`] for a lockfile that cannot be parsed, or
 /// [`VendorError::SerializeConfig`] or [`VendorError::WriteFile`].
-pub async fn mark_pending(name: &str, path: &Path, incoming: LockFiles) -> Result<()> {
+pub async fn mark_pending<S: std::hash::BuildHasher + Sync>(
+    name: &str,
+    path: &Path,
+    incoming: VendorLock,
+    kept: &std::collections::HashSet<String, S>,
+) -> Result<()> {
     let mut lockfile = read_existing(path).await?;
     let Some(entry) = lockfile.get_mut(name) else {
-        return Ok(());
+        lockfile.insert(
+            name.to_owned(),
+            VendorLock {
+                pending: true,
+                blobs: IndexMap::new(),
+                bin: Vec::new(),
+                ..incoming
+            },
+        );
+        return write_string(path, &format!("{}\n", to_json(&lockfile)?)).await;
     };
     entry.pending = true;
-    for (file, target) in incoming {
+    entry.blobs.retain(|source, _| kept.contains(source));
+    for (file, target) in incoming.files {
         match entry.files.get_mut(&file) {
             None => {
                 entry.files.insert(file, target);
@@ -548,6 +567,7 @@ async fn folder_lockfile(folder: &Path, shared: &Path) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::Path;
 
     use super::{
@@ -582,7 +602,11 @@ mod tests {
             error.to_string().contains("delete it to reinstall"),
             "{error}"
         );
-        assert!(mark_pending("a", &path, LockFiles::new()).await.is_err());
+        assert!(
+            mark_pending("a", &path, VendorLock::default(), &HashSet::new())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
     }
 
@@ -605,7 +629,9 @@ mod tests {
             shortcut_targets: Vec::new(),
         };
 
-        mark_pending("a", &path, LockFiles::new()).await.unwrap();
+        mark_pending("a", &path, VendorLock::default(), &HashSet::new())
+            .await
+            .unwrap();
         write_lockfile("a", entry, &path).await.unwrap();
 
         assert!(read_lockfile(&path).await.unwrap().contains_key("a"));
@@ -637,13 +663,63 @@ mod tests {
         );
         std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
 
-        mark_pending("a", &path, config_files_to_lock_files(&files, "2"))
+        let incoming = VendorLock {
+            files: config_files_to_lock_files(&files, "2"),
+            ..VendorLock::default()
+        };
+        mark_pending("a", &path, incoming, &HashSet::new())
             .await
             .unwrap();
 
         let entry = &read_lockfile(&path).await.unwrap()["a"];
         assert!(entry.pending);
         assert_eq!(flat_files(&entry.files), ["a-1", "a-2"]);
+    }
+
+    #[tokio::test]
+    async fn a_first_install_is_recorded_pending_with_the_files_it_may_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor-lock.json");
+        let incoming = VendorLock {
+            repository: Some("r".to_owned()),
+            files: config_files_to_lock_files(&files(r#"["LICENSE"]"#), "1"),
+            ..VendorLock::default()
+        };
+
+        mark_pending("a", &path, incoming, &HashSet::new())
+            .await
+            .unwrap();
+
+        let entry = &read_lockfile(&path).await.unwrap()["a"];
+        assert!(entry.pending);
+        assert_eq!(entry.repository.as_deref(), Some("r"));
+        assert_eq!(flat_files(&entry.files), ["LICENSE"]);
+    }
+
+    #[tokio::test]
+    async fn a_pending_entry_keeps_only_the_blobs_of_kept_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor-lock.json");
+        let mut lockfile = Lockfile::new();
+        lockfile.insert(
+            "a".to_owned(),
+            VendorLock {
+                blobs: [("kept", "k1"), ("rewritten", "r1")]
+                    .into_iter()
+                    .map(|(source, blob)| (source.to_owned(), blob.to_owned()))
+                    .collect(),
+                ..VendorLock::default()
+            },
+        );
+        std::fs::write(&path, to_json(&lockfile).unwrap()).unwrap();
+
+        let kept = HashSet::from(["kept".to_owned()]);
+        mark_pending("a", &path, VendorLock::default(), &kept)
+            .await
+            .unwrap();
+
+        let entry = &read_lockfile(&path).await.unwrap()["a"];
+        assert_eq!(entry.blobs.keys().collect::<Vec<_>>(), ["kept"]);
     }
 
     #[tokio::test]

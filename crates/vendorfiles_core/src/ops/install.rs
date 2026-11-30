@@ -71,6 +71,8 @@ pub struct Prepared {
     pub folder: PathBuf,
     pub lockfile_path: PathBuf,
     config_path: PathBuf,
+    /// The `savePath` the lock entry records, with `singleLockfile` only.
+    save_path: Option<String>,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -95,6 +97,20 @@ impl Prepared {
     #[must_use]
     pub const fn has_work(&self) -> bool {
         self.needs_update && matches!(self.options.mode, Mode::Install)
+    }
+
+    /// The lock entry of an install that has started writing `files` and not finished.
+    fn pending_entry(&self, files: LockFiles) -> VendorLock {
+        let dependency = &self.dependency;
+        VendorLock {
+            repository: (!dependency.is_url()).then(|| dependency.repository.clone()),
+            url: dependency.is_url().then(|| dependency.repository.clone()),
+            version: self.version.clone(),
+            files,
+            save_path: self.save_path.clone(),
+            pending: true,
+            ..VendorLock::default()
+        }
     }
 }
 
@@ -224,13 +240,20 @@ impl Session {
         .await;
         let refused_installer = (dependency.installer.is_some() && !self.allow_installers)
             .then(|| self.workspace.file.display_path());
+        let config_path = self.workspace.file.settings.path.clone();
+        let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
+            let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+            let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+            save_path(lock_dir, config_dir, &folder)
+        });
 
         Prepared {
             dependency,
             options,
             folder,
             lockfile_path,
-            config_path: self.workspace.file.settings.path.clone(),
+            config_path,
+            save_path,
             version,
             needs_update,
             previous,
@@ -263,6 +286,7 @@ impl Session {
             previous,
             staging,
             plan,
+            save_path,
             ..
         } = prepared;
 
@@ -320,10 +344,7 @@ impl Session {
         )
         .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
-        let single_lock = self.workspace.config.single_lockfile.is_some();
-        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
-        let save_path = single_lock.then(|| save_path(lock_dir, config_dir, &folder));
+        let single_lock = save_path.is_some();
         write_lockfile(
             &dependency.name,
             VendorLock {
@@ -691,7 +712,9 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
 ///
 /// The lock entry is marked pending before any file goes, listing the files this install may
 /// write as well, and `commit` writes the finished entry last. A run that stops anywhere in
-/// between leaves a pending entry, so the next install reinstalls and clears all of it.
+/// between leaves a pending entry, so the next install reinstalls and clears all of it. A first
+/// install gets a pending entry too, and an entry keeps the blobs of kept files only, so a file
+/// cut short is never reused.
 ///
 /// # Errors
 ///
@@ -766,7 +789,19 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         };
         crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback);
     }
-    let marked = mark_pending(&prepared.dependency.name, &prepared.lockfile_path, incoming).await;
+    let pending = prepared.pending_entry(incoming);
+    let kept_sources = prepared
+        .plan
+        .as_ref()
+        .map(Planned::kept_sources)
+        .unwrap_or_default();
+    let marked = mark_pending(
+        &prepared.dependency.name,
+        &prepared.lockfile_path,
+        pending,
+        &kept_sources,
+    )
+    .await;
     let cleared = match marked {
         Ok(()) => {
             remove_previously_installed(

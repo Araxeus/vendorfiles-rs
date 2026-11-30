@@ -86,6 +86,11 @@ impl Planned {
             .collect()
     }
 
+    /// The sources whose file from the previous install stays in place.
+    pub(super) fn kept_sources(&self) -> HashSet<String> {
+        self.kept.clone()
+    }
+
     /// The blobs to record in the lockfile.
     pub(super) fn into_blobs(self) -> IndexMap<String, String> {
         self.blobs
@@ -473,6 +478,7 @@ pub(super) async fn download_selected(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
     use serde_json::json;
@@ -482,7 +488,8 @@ mod tests {
     use crate::github::{GitHubClient, Token};
     use crate::lockfile::read_lockfile;
     use crate::model::FileEntry;
-    use crate::ops::{Session, SyncOptions};
+    use crate::ops::install::clear_previous;
+    use crate::ops::{InstallOptions, Session, SyncOptions};
     use crate::progress::Reporter;
     use crate::selection::selections;
     use crate::test_server::{Route, route, serve_counted};
@@ -530,13 +537,18 @@ mod tests {
         .to_string()
     }
 
-    async fn sync(dir: &Path, config: &str, base: &str) -> crate::error::Result<()> {
+    async fn session(dir: &Path, config: &str, base: &str) -> Session {
         std::fs::write(dir.join("vendor.json"), config).unwrap();
         let workspace = Workspace::load(dir.to_str()).await.unwrap();
         let github = GitHubClient::new(Some(Token::new("test")))
             .unwrap()
             .with_roots(base, base);
         Session::with_reporter(github, workspace, Reporter::new(false))
+    }
+
+    async fn sync(dir: &Path, config: &str, base: &str) -> crate::error::Result<()> {
+        session(dir, config, base)
+            .await
             .sync(SyncOptions::default())
             .await
     }
@@ -751,6 +763,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(lock["skills"].blobs["skills/xlsx/SKILL.md"], "x2");
+    }
+
+    #[tokio::test]
+    async fn a_file_cut_short_by_an_interrupted_reinstall_is_downloaded_again() {
+        let (base, _) = serve_counted(vec![
+            route(
+                "/repos/a/b/git/trees/v1%3Afonts?recursive=1",
+                200,
+                "",
+                &tree(&[("a.ttf", "f1"), ("sub/b.ttf", "f2")]),
+            ),
+            route("/a/b/v1/fonts/a.ttf", 200, "", b"a"),
+            route("/a/b/v1/fonts/sub/b.ttf", 200, "", b"b"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let config = json!({ "vendorDependencies": { "fonts": {
+            "repository": "https://github.com/a/b",
+            "version": "v1",
+            "files": [{ "fonts/": "myfonts/" }],
+        }}})
+        .to_string();
+        sync(dir.path(), &config, &base).await.unwrap();
+        let folder = dir.path().join("vendor/fonts");
+        std::fs::remove_file(folder.join("myfonts/a.ttf")).unwrap();
+
+        // The reinstall clears the way, then stops part-way through writing the missing file.
+        let session = session(dir.path(), &config, &base).await;
+        let dependency = session.workspace.dependencies["fonts"]
+            .resolve("fonts")
+            .unwrap();
+        let progress = Arc::new(session.progress.dependency("fonts"));
+        let mut prepared = session
+            .prepare(
+                dependency,
+                InstallOptions::default(),
+                "v1".to_owned(),
+                progress,
+            )
+            .await;
+        session.expand(&mut prepared).await;
+        clear_previous(&mut prepared).await.unwrap();
+        std::fs::write(folder.join("myfonts/a.ttf"), "fo").unwrap();
+
+        sync(dir.path(), &config, &base).await.unwrap();
+        assert_eq!(read(&folder.join("myfonts/a.ttf")), "a");
+        assert_eq!(read(&folder.join("myfonts/sub/b.ttf")), "b");
     }
 
     fn zip_bytes(members: &[(&str, &[u8])]) -> Vec<u8> {
