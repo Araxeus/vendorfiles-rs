@@ -451,7 +451,7 @@ pub enum VendorError {
     OnlyPackageTags { url: String, example: String },
 
     // ---- files & downloads ---------------------------------------------------------
-    #[error("File {0}\nis not a string, and {{release}} is not used}}")]
+    #[error("File {0}\nis not a string, and {{release}} is not used")]
     NonStringOutputWithoutRelease(String),
 
     #[error("File \"{file}\" was not found in {repository}")]
