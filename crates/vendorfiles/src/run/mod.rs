@@ -142,8 +142,13 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     session.allow_installers |= flags.allow_installers;
 
     let outcome = run_command(&mut session, cli.command).await;
-    if json && outcome.is_ok() {
-        println!("{}", serde_json::to_string_pretty(&session.changes)?);
+    // Printed on failure too: the changes made before it are already in the config.
+    if json {
+        let mut report = serde_json::json!({ "changes": session.changes });
+        if let Err(error) = &outcome {
+            report["error"] = error.to_string().into();
+        }
+        println!("{}", serde_json::to_string_pretty(&report)?);
     }
 
     let already_said = outcome

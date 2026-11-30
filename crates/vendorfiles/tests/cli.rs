@@ -2971,17 +2971,17 @@ fn outdated_json_lists_the_newer_version() {
     let (dir, base) = project_behind();
     let out = vendor(dir.path(), &["outdated", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     assert_eq!(
-        changes,
-        serde_json::json!([{
+        report,
+        serde_json::json!({ "changes": [{
             "name": "tool",
             "source": format!("{base}/{{version}}/f.txt"),
             "from": "1",
             "to": "2",
             "releaseUrl": null,
             "publishedAt": null,
-        }])
+        }] })
     );
 }
 
@@ -2989,7 +2989,7 @@ fn outdated_json_lists_the_newer_version() {
 fn outdated_json_prints_an_empty_list_when_nothing_is_newer() {
     let dir = project_with_lock(&format!("{{{LIVE_ENTRY}}}"), &["one"]);
     let out = vendor(dir.path(), &["outdated", "--json"]);
-    assert_eq!(stdout(&out), "[]\n");
+    assert_eq!(stdout(&out), "{\n  \"changes\": []\n}\n");
     assert_eq!(code(&out), 0);
 }
 
@@ -2998,9 +2998,10 @@ fn update_no_install_writes_the_config_and_downloads_nothing() {
     let (dir, _base) = project_behind();
     let out = vendor(dir.path(), &["update", "--no-install", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    let changes: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
-    assert_eq!(changes[0]["from"], "1");
-    assert_eq!(changes[0]["to"], "2");
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"][0]["from"], "1");
+    assert_eq!(report["changes"][0]["to"], "2");
+    assert!(report.get("error").is_none(), "{report}");
 
     let config: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(dir.path().join("vendor.json")).unwrap())
@@ -3027,4 +3028,65 @@ fn json_refuses_dry_run_and_pr() {
         assert!(stderr(&out).contains(message), "{args:?}: {}", stderr(&out));
         assert_eq!(code(&out), 1, "{args:?}");
     }
+}
+
+/// A project whose `tool` updates cleanly and whose `bad` fails to download, after `tool` in
+/// config order.
+fn project_half_broken() -> tempfile::TempDir {
+    let base = serve_text("2");
+    let config = serde_json::json!({
+        "vendorDependencies": {
+            "tool": {
+                "version": "1",
+                "url": format!("{base}/{{version}}/f.txt"),
+                "latest": format!("{base}/latest"),
+                "files": [{ "{url}": "f.txt" }],
+            },
+            "bad": {
+                "version": "1",
+                "url": "http://127.0.0.1:9/{version}/g.txt",
+                "latest": format!("{base}/latest"),
+                "files": [{ "{url}": "g.txt" }],
+            }
+        }
+    });
+    project(&config.to_string())
+}
+
+#[test]
+fn json_reports_the_changes_made_before_a_failure() {
+    let dir = project_half_broken();
+    let out = vendor(dir.path(), &["update", "--json"]);
+    assert_eq!(code(&out), 1);
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout(&out)).unwrap_or_else(|e| panic!("{e}: {}", stdout(&out)));
+    let names: Vec<&str> = report["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| change["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["tool"], "{report}");
+    assert!(report["error"].is_string(), "{report}");
+    assert!(stderr(&out).contains("ERROR:"), "{}", stderr(&out));
+}
+
+#[test]
+fn update_json_installs_and_reports_the_change() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"][0]["to"], "2", "{report}");
+    assert!(dir.path().join("vendor/tool/f.txt").exists());
+}
+
+#[test]
+fn update_named_json_reports_only_that_dependency() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "tool", "--no-install", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(report["changes"].as_array().unwrap().len(), 1, "{report}");
+    assert_eq!(report["changes"][0]["name"], "tool");
 }
