@@ -29,6 +29,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # A newer push to the same pull request replaces its build. Builds on main always finish.
     concurrency:
       group: site-build-${{ github.ref }}
@@ -77,6 +78,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # One deploy at a time, and a running one is never cancelled halfway. Only deploys share
     # this group, so a pull request can never displace a queued deploy.
     concurrency:

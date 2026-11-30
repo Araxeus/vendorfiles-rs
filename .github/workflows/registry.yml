@@ -21,6 +21,11 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces its run. Runs on main always finish.
+concurrency:
+  group: registry-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   # Line numbers only: backtraces keep file and line, and the cached target is about 40% smaller.
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -31,6 +36,7 @@ jobs:
   entries-resolve:
     name: Entries name assets and members that exist
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
