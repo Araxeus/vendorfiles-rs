@@ -60,7 +60,11 @@ impl ConfigFile {
     ///
     /// Returns [`VendorError::WriteFile`] if the file cannot be written.
     pub async fn write(&self) -> Result<()> {
-        let body = self.document.render();
+        let mut body = self.document.render();
+        // `toml_edit` writes LF throughout, so a CRLF file gets its line endings back here.
+        if self.settings.format == ConfigFormat::Toml && self.settings.final_newline == "\r\n" {
+            body = body.replace("\r\n", "\n").replace('\n', "\r\n");
+        }
         let data = format!("{body}{}", self.settings.final_newline);
         crate::fsx::write_atomic(&self.settings.path, &data)
             .await
@@ -150,6 +154,41 @@ impl Workspace {
     /// exist.
     pub async fn locate(config_location: Option<&str>) -> Result<PathBuf> {
         discover(config_location).await.map(|(path, _, _)| path)
+    }
+
+    /// Holds this config for one mutating command, waiting while another process holds it.
+    ///
+    /// The lock file lives in the temporary folder, named after the config's path, so no project
+    /// gains a file. It is released when the returned file is dropped.
+    ///
+    /// # Errors
+    ///
+    /// Returns the I/O error of a lock file that cannot be opened or locked.
+    pub async fn lock(&self) -> Result<std::fs::File> {
+        use sha2::{Digest, Sha256};
+
+        let digest = Sha256::digest(self.file.settings.path.to_string_lossy().as_bytes());
+        let mut id = [0_u8; 8];
+        id.copy_from_slice(&digest[..8]);
+        let id = u64::from_be_bytes(id);
+        let path = std::env::temp_dir().join(format!("vendorfiles-{id:016x}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+        }
+        crate::ui::warning(format!(
+            "Waiting for another vendor command on {}",
+            self.file.display_path()
+        ));
+        crate::blocking(move || file.lock().map(|()| file))
+            .await?
+            .map_err(Into::into)
     }
 
     /// The folder a dependency's files are written to.
@@ -380,6 +419,29 @@ fn check_url_keys(canonical: &serde_json::Value) -> Result<()> {
             continue;
         };
         let not_string = |value: &serde_json::Value| !value.is_null() && !value.is_string();
+        // Each names the dependency's own files, so no default fits more than one.
+        if !prefix.starts_with("vendorDependencies")
+            && let Some(key) = ["install", "shortcut", "bin"]
+                .into_iter()
+                .find(|key| map.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err(VendorError::KeyInDefaults {
+                key: format!("{prefix}.{key}"),
+            });
+        }
+        let paths = |value: &serde_json::Value| match value {
+            serde_json::Value::String(_) => true,
+            serde_json::Value::Array(items) => items.iter().all(serde_json::Value::is_string),
+            _ => false,
+        };
+        if map
+            .get("bin")
+            .is_some_and(|bin| !bin.is_null() && !paths(bin))
+        {
+            return Err(VendorError::InvalidBinKey {
+                key: format!("{prefix}.bin"),
+            });
+        }
         if map.get("url").is_some_and(not_string) {
             return Err(VendorError::KeyNotString {
                 key: format!("{prefix}.url"),
@@ -512,6 +574,9 @@ mod tests {
         for valid in [
             serde_json::json!({ "url": "https://x.io", "files": [{ "{url}": "a" }] }),
             serde_json::json!({ "repository": "https://github.com/a/b", "files": ["a"] }),
+            // The default block may supply the source and the files.
+            serde_json::json!({ "version": "v1" }),
+            serde_json::json!({ "repository": "https://github.com/a/b", "bin": "x/y", "name": "y" }),
             serde_json::json!({
                 "url": "https://x.io/v{tag}",
                 "latest": { "url": "https://x.io/changes", "regex": "v(\\d+)", "selector": "#latest" },
@@ -521,7 +586,6 @@ mod tests {
             assert!(validator.is_valid(&config(valid.clone())), "{valid}");
         }
         for invalid in [
-            serde_json::json!({ "files": ["a"] }),
             serde_json::json!({
                 "repository": "https://github.com/a/b", "url": "https://x.io", "files": ["a"],
             }),
@@ -621,6 +685,16 @@ mod tests {
                 "config key 'default.latest.find.f.json' must be a string. In YAML, quote a value that starts with '{'"
             )
         );
+        assert_eq!(
+            message(r#"{"vendorDependencies":{"a":{"bin":true}}}"#).as_deref(),
+            Some("config key 'vendorDependencies.a.bin' must be a path or a list of paths")
+        );
+        assert_eq!(
+            message(r#"{"default":{"install":"font"}}"#).as_deref(),
+            Some(
+                "config key 'default.install' is not allowed in the default block. Set it on each dependency"
+            )
+        );
         for fine in [
             r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":null,"locked":1}}}"#,
             r#"{"vendorDependencies":{"a":{"url":"https://x.io","latest":"https://x.io/v"}}}"#,
@@ -628,6 +702,24 @@ mod tests {
         ] {
             assert_eq!(message(fine), None, "{fine}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_crlf_toml_config_keeps_crlf_when_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("vendor.toml");
+        std::fs::write(&path, "[vendorDependencies.a]\r\nversion = \"v1\"\r\n").unwrap();
+        let mut workspace = super::Workspace::load(dir.path().to_str()).await.unwrap();
+
+        workspace
+            .file
+            .document
+            .set_dependency_version("a", "v2")
+            .unwrap();
+        workspace.file.write().await.unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, "[vendorDependencies.a]\r\nversion = \"v2\"\r\n");
     }
 
     #[test]

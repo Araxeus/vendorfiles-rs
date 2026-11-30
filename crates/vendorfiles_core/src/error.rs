@@ -35,6 +35,12 @@ pub enum VendorError {
         reason: String,
     },
 
+    #[error(
+        "'{input}' appears more than once in vendorDependencies.{name}.files. List it once, \
+         with every output it needs"
+    )]
+    RepeatedFile { name: String, input: String },
+
     #[error("vendorDependencies.{name} writes {output} from both '{first}' and '{second}'")]
     OutputCollision {
         name: String,
@@ -118,6 +124,12 @@ pub enum VendorError {
 
     #[error("config key '{key}.alias' is not allowed, because an alias names one dependency")]
     AliasInDefaults { key: String },
+
+    #[error("config key '{key}' is not allowed in the default block. Set it on each dependency")]
+    KeyInDefaults { key: String },
+
+    #[error("config key '{key}' must be a path or a list of paths")]
+    InvalidBinKey { key: String },
 
     #[error(
         "config key 'vendorDependencies.{name}.alias' repeats '{alias}', which already names '{owner}'"

@@ -42,7 +42,14 @@ impl ConfigFormat {
         };
         match self {
             Self::Toml => toml_edit::de::from_str(text).map_err(|e| fail(&e)),
-            Self::Yml => serde_yaml_ng::from_str(text).map_err(|e| fail(&e)),
+            // Merge keys (`<<: *base`) are applied, as YAML 1.1 tooling does.
+            Self::Yml => serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+                .and_then(|mut value| {
+                    value.apply_merge()?;
+                    Ok(value)
+                })
+                .map_err(|e| fail(&e))
+                .and_then(|value| serde_json::to_value(value).map_err(|e| fail(&e))),
             Self::Json => {
                 jsonc_parser::parse_to_serde_value(text, &json5_options()).map_err(|e| fail(&e))
             }
@@ -209,6 +216,16 @@ mod tests {
         );
         // No indentation at all falls back to two spaces.
         assert_eq!(Indent::detect("{}").as_str(), "  ");
+    }
+
+    #[test]
+    fn yaml_merge_keys_are_applied() {
+        let yaml = "base: &b\n  repository: https://github.com/a/b\nx:\n  <<: *b\n  version: v1\n";
+        let value = ConfigFormat::Yml
+            .parse(yaml, Path::new("vendor.yml"))
+            .unwrap();
+        assert_eq!(value["x"]["repository"], "https://github.com/a/b");
+        assert!(value["x"].get("<<").is_none());
     }
 
     #[test]
