@@ -32,6 +32,7 @@ use windows_sys::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_UNIQUE_PROCESS, RmEndSession, RmRegisterResources, RmShutdown,
     RmStartSession,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, WaitForSingleObject,
@@ -110,6 +111,25 @@ pub fn run(
         }
         Ok(code)
     }
+}
+
+/// The full path of `file` in the System32 folder.
+///
+/// A bare name like `msiexec.exe` is looked up along a search path that can start with the
+/// current folder, so a planted copy there would run, elevated if asked.
+#[must_use]
+pub fn system_file(file: &str) -> PathBuf {
+    let mut buffer = [0u16; 512];
+    let size = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+    // SAFETY: the buffer's length is passed in, and only the length written is read back.
+    let length = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), size) };
+    let length = usize::try_from(length).unwrap_or(0);
+    let folder = if length == 0 || length >= buffer.len() {
+        PathBuf::from(r"C:\Windows\System32")
+    } else {
+        PathBuf::from(OsString::from_wide(&buffer[..length]))
+    };
+    folder.join(file)
 }
 
 /// Starts `program` from its own folder and returns without waiting for it.

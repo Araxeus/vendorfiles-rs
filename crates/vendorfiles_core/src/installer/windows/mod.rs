@@ -315,7 +315,7 @@ fn installer_launch(path: &Path, kind: InstallerKind, options: &InstallerOptions
             }
         }
         InstallerKind::Msi => {
-            program = OsString::from("msiexec.exe");
+            program = shell::system_file("msiexec.exe").into_os_string();
             params.push(format!(
                 "/i {} /qn /norestart",
                 shell::quote(&path.to_string_lossy())
@@ -562,7 +562,7 @@ fn uninstaller_launch(name: &str, kind: InstallerKind, entry: &arp::Entry) -> Re
     let msi_product = entry.id().starts_with('{').then(|| entry.id().to_owned());
     if let Some(product) = msi_product.filter(|_| kind == InstallerKind::Msi || is_msiexec(entry)) {
         return Ok(Launch {
-            program: OsString::from("msiexec.exe"),
+            program: shell::system_file("msiexec.exe").into_os_string(),
             params: format!("/x {product} /qn /norestart"),
             elevate: entry.is_machine_wide(),
         });
@@ -573,7 +573,7 @@ fn uninstaller_launch(name: &str, kind: InstallerKind, entry: &arp::Entry) -> Re
     if !known && let Some(quiet) = entry.quiet_uninstall.as_deref() {
         let (program, params) = split_command(quiet);
         return Ok(Launch {
-            program,
+            program: from_system(program),
             params,
             elevate: false,
         });
@@ -585,6 +585,7 @@ fn uninstaller_launch(name: &str, kind: InstallerKind, entry: &arp::Entry) -> Re
         });
     };
     let (program, mut params) = split_command(command);
+    let program = from_system(program);
     let silent = match kind {
         InstallerKind::Inno => INNO_UNINSTALL_SILENT,
         InstallerKind::Nsis => "/S",
@@ -603,6 +604,15 @@ fn uninstaller_launch(name: &str, kind: InstallerKind, entry: &arp::Entry) -> Re
         params,
         elevate: false,
     })
+}
+
+/// A bare program name, like the `MsiExec.exe` many entries name, taken from System32 rather
+/// than searched for.
+fn from_system(program: OsString) -> OsString {
+    if Path::new(&program).components().count() == 1 {
+        return shell::system_file(&program.to_string_lossy()).into_os_string();
+    }
+    program
 }
 
 fn is_msiexec(entry: &arp::Entry) -> bool {
@@ -701,7 +711,8 @@ fn msix_present(package: &str) -> bool {
 
 /// Runs one Windows PowerShell command, where the Appx cmdlets live.
 fn powershell(name: &str, command: &str) -> Result<()> {
-    let output = Command::new("powershell.exe")
+    let program = shell::system_file(r"WindowsPowerShell\v1.0\powershell.exe");
+    let output = Command::new(program)
         .args(["-NoProfile", "-NonInteractive", "-Command"])
         .arg(OsStr::new(&format!(
             "$ErrorActionPreference = 'Stop'; {command}"
@@ -762,7 +773,8 @@ mod tests {
             "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER /MERGETASKS=!desktopicon"
         );
         let (program, params, elevate) = launch(InstallerKind::Msi, &plain);
-        assert_eq!(program, "msiexec.exe");
+        assert_eq!(program, super::shell::system_file("msiexec.exe"));
+        assert!(Path::new(&program).is_absolute());
         assert_eq!(params, r#"/i "C:\Temp dir\setup.exe" /qn /norestart"#);
         assert!(elevate);
         assert!(!launch(InstallerKind::Msi, &user).2);
