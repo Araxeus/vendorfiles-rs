@@ -1,6 +1,7 @@
 //! `sync`, `update` and `outdated` - all three are one traversal with different flags.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::Semaphore;
@@ -94,6 +95,15 @@ impl Session {
         }
 
         let locked = plans.iter().filter(|plan| plan.dependency.locked).count();
+        let _held = match options.mode {
+            Mode::Outdated => None,
+            _ => Some(
+                self.workspace
+                    .lock()
+                    .await
+                    .inspect_err(|_| self.progress.end())?,
+            ),
+        };
 
         // Closed before any error leaves, so the outcome rows print above it.
         let mut bumps = Vec::new();
@@ -168,11 +178,17 @@ impl Session {
         for item in &mut prepared {
             item.preflight().await?;
         }
-        for item in &mut prepared {
-            clear_previous(item).await?;
+        // A dependency whose folders and lockfile no other one touches clears on its own task,
+        // just before its download, so another's failure never leaves it deleted. The rest clear
+        // here, before any download, since one may write where another clears.
+        let alone = isolated(&prepared);
+        for (item, alone) in prepared.iter_mut().zip(&alone) {
+            if !alone {
+                clear_previous(item).await?;
+            }
         }
 
-        let mut tasks = self.spawn_downloads(prepared);
+        let mut tasks = self.spawn_downloads(prepared, &alone);
         let committed = self.commit_in_order(&mut tasks, bumps).await;
         if committed.is_err() {
             cancel(&tasks);
@@ -226,16 +242,22 @@ impl Session {
     }
 
     /// Starts one download task per dependency, bounded by a shared permit pool.
-    fn spawn_downloads(&self, prepared: Vec<Prepared>) -> VecDeque<DownloadTask> {
+    ///
+    /// A dependency marked in `clear` clears what its last install left first.
+    fn spawn_downloads(&self, prepared: Vec<Prepared>, clear: &[bool]) -> VecDeque<DownloadTask> {
         let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_DOWNLOADS));
         prepared
             .into_iter()
-            .map(|item| {
+            .zip(clear.iter().copied())
+            .map(|(mut item, clear)| {
                 let github = Arc::clone(&self.github);
                 let permits = Arc::clone(&permits);
                 tokio::spawn(async move {
                     // A closed semaphore is impossible here; treat it as "no limit" anyway.
                     let _permit = permits.acquire().await.ok();
+                    if clear {
+                        clear_previous(&mut item).await?;
+                    }
                     download(github, item).await
                 })
             })
@@ -270,6 +292,41 @@ impl BumpCandidate {
             new_version: new,
         })
     }
+}
+
+/// For each dependency, whether it installs without touching another's folders or lockfile.
+///
+/// Its folders are where it goes now and where its last install went. Two overlap when one
+/// holds the other.
+fn isolated(prepared: &[Prepared]) -> Vec<bool> {
+    let places: Vec<_> = prepared
+        .iter()
+        .map(|item| {
+            item.has_work()
+                .then(|| (item.folders(), item.lockfile_path.as_path()))
+        })
+        .collect();
+    let apart = |a: &[PathBuf], b: &[PathBuf]| {
+        a.iter()
+            .all(|a| b.iter().all(|b| !a.starts_with(b) && !b.starts_with(a)))
+    };
+    places
+        .iter()
+        .enumerate()
+        .map(|(index, mine)| {
+            let Some((folders, lockfile)) = mine else {
+                return false;
+            };
+            places
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .filter_map(|(_, place)| place.as_ref())
+                .all(|(others, other_lockfile)| {
+                    other_lockfile != lockfile && apart(folders, others)
+                })
+        })
+        .collect()
 }
 
 /// What a traversal says when no dependency was stale.

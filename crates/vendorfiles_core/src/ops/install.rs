@@ -73,6 +73,8 @@ pub struct Prepared {
     config_path: PathBuf,
     /// The `savePath` the lock entry records, with `singleLockfile` only.
     save_path: Option<String>,
+    /// The config that owns the lock entry, recorded when the lockfile lies outside its folder.
+    owner: Option<String>,
     pub version: String,
     pub needs_update: bool,
     /// The dependency's lock entry as it stood before this run, read before any download so a
@@ -143,6 +145,21 @@ impl Prepared {
         bin_links::check_free(&dependency.name, &self.folder, &dependency.links(), owned).await
     }
 
+    /// The folders the install writes to or clears: its own, and the last install's.
+    pub(crate) fn folders(&self) -> Vec<PathBuf> {
+        let lock_dir = self
+            .lockfile_path
+            .parent()
+            .unwrap_or_else(|| Path::new("."));
+        let previous = self
+            .previous
+            .as_ref()
+            .and_then(|previous| saved_folder(lock_dir, previous));
+        std::iter::once(self.folder.clone())
+            .chain(previous)
+            .collect()
+    }
+
     /// The lock entry of an install that has started writing `files` and not finished.
     fn pending_entry(&self, files: LockFiles) -> VendorLock {
         let dependency = &self.dependency;
@@ -152,6 +169,7 @@ impl Prepared {
             version: self.version.clone(),
             files,
             save_path: self.save_path.clone(),
+            config: self.owner.clone(),
             pending: true,
             ..VendorLock::default()
         }
@@ -169,6 +187,10 @@ impl Session {
     /// Returns whichever [`VendorError`](crate::VendorError) the version lookup, the downloads,
     /// the archive extraction or the config/lockfile write produced.
     pub async fn install(&mut self, dependency: Dependency, options: InstallOptions) -> OpResult {
+        let _held = match options.mode {
+            Mode::Outdated => None,
+            _ => Some(self.workspace.lock().await?),
+        };
         self.progress.begin(1);
         let progress = Arc::new(
             self.progress
@@ -289,11 +311,15 @@ impl Session {
         let refused_installer = (dependency.installer.is_some() && !self.allow_installers)
             .then(|| self.workspace.file.display_path());
         let config_path = self.workspace.file.settings.path.clone();
-        let save_path = self.workspace.config.single_lockfile.is_some().then(|| {
-            let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-            let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
-            save_path(lock_dir, config_dir, &folder)
-        });
+        let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+        let config_dir = config_path.parent().unwrap_or_else(|| Path::new("."));
+        let save_path = self
+            .workspace
+            .config
+            .single_lockfile
+            .is_some()
+            .then(|| save_path(lock_dir, config_dir, &folder));
+        let owner = (!lock_dir.starts_with(config_dir)).then(|| config_path.display().to_string());
 
         Prepared {
             dependency,
@@ -302,6 +328,7 @@ impl Session {
             lockfile_path,
             config_path,
             save_path,
+            owner,
             version,
             needs_update,
             previous,
@@ -335,6 +362,7 @@ impl Session {
             staging,
             plan,
             save_path,
+            owner,
             ..
         } = prepared;
 
@@ -404,6 +432,7 @@ impl Session {
                 bin: link_files(&dependency, installed.is_some()),
                 installed,
                 save_path,
+                config: owner,
                 pending: false,
                 values: found_values(&dependency),
                 shortcut_targets: crate::shortcuts::targets(&dependency.shortcuts),
@@ -1857,6 +1886,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn another_repository_at_the_same_tag_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        installed(dir.path());
+        let config = first_config("").replace(REPOSITORY, "https://github.com/fork/b");
+        let session = session(dir.path(), &config).await;
+        let mut fork = dependency("first", "v1", "LICENSE");
+        fork.repository = "https://github.com/fork/b".to_owned();
+        assert!(stale(&session, fork).await);
+
+        let mut slashed = dependency("first", "v1", "LICENSE");
+        slashed.repository = format!("{REPOSITORY}/");
+        let session = super::tests::session(dir.path(), &first_config("")).await;
+        assert!(!stale(&session, slashed).await);
+    }
+
+    #[tokio::test]
     async fn files_the_lockfile_does_not_record_are_stale() {
         let dir = tempfile::tempdir().unwrap();
         installed(dir.path());
@@ -1950,6 +1995,92 @@ mod tests {
             .into_keys()
             .collect();
         assert_eq!(names, ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn uninstalling_an_entry_never_installed_leaves_another_entrys_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let shared = dir.path().join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("LICENSE"), "first's").unwrap();
+        let lock = json!({ "first": {
+            "repository": REPOSITORY, "version": "v1", "files": { "LICENSE": "LICENSE" },
+        }});
+        std::fs::write(shared.join("vendor-lock.json"), lock.to_string()).unwrap();
+        let entry = json!({
+            "repository": REPOSITORY, "version": "v1", "files": ["LICENSE"],
+            "vendorFolder": "./shared",
+        });
+        let config = json!({ "vendorDependencies": { "first": entry, "second": entry } });
+        let mut session = session(dir.path(), &config.to_string()).await;
+
+        session.uninstall("second", false).await.unwrap();
+
+        assert!(shared.join("LICENSE").exists());
+    }
+
+    #[tokio::test]
+    async fn pruning_a_shared_lockfile_keeps_other_configs_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        let shared = dir.path().join("shared");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&shared).unwrap();
+        let entry = json!({
+            "repository": REPOSITORY, "version": "v1", "files": ["LICENSE"],
+            "vendorFolder": "../shared",
+        });
+        let config = json!({ "vendorDependencies": { "first": entry } });
+        let session = session(&project, &config.to_string()).await;
+        let ours = session.workspace.file.display_path();
+        let lock = json!({
+            "other": { "repository": REPOSITORY, "version": "v1", "files": {} },
+            "gone": { "repository": REPOSITORY, "version": "v1", "files": {}, "config": ours },
+        });
+        std::fs::write(shared.join("vendor-lock.json"), lock.to_string()).unwrap();
+
+        session.prune_lockfiles().await.unwrap();
+
+        let names: Vec<_> = read_lockfile(&shared.join("vendor-lock.json"))
+            .await
+            .unwrap()
+            .into_keys()
+            .collect();
+        assert_eq!(names, ["other"]);
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_fails_leaves_the_other_dependencies_installed() {
+        let base = serve(vec![
+            route("/1/f.txt", 200, "", b"one"),
+            route("/2/f.txt", 200, "", b"two"),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let entry = |version: &str| {
+            json!({
+                "url": format!("{base}/{{version}}/f.txt"), "version": version,
+                "files": [{ "{url}": "f.txt" }],
+            })
+        };
+        let config = |version: &str| {
+            json!({ "vendorDependencies": { "a": entry(version), "b": entry(version) } })
+                .to_string()
+        };
+        let mut first = session(dir.path(), &config("1")).await;
+        sync(&mut first, false, false).await.unwrap();
+        // A folder where b's file was cannot be deleted as a file.
+        let held = dir.path().join("vendor/b/f.txt");
+        std::fs::remove_file(&held).unwrap();
+        std::fs::create_dir_all(held.join("x")).unwrap();
+
+        let mut second = session(dir.path(), &config("2")).await;
+        let error = sync(&mut second, false, false).await.unwrap_err();
+
+        assert!(matches!(error, VendorError::DeleteFailed { .. }), "{error}");
+        assert_eq!(
+            std::fs::read(dir.path().join("vendor/a/f.txt")).unwrap(),
+            b"two"
+        );
     }
 
     #[tokio::test]

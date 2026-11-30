@@ -438,12 +438,19 @@ pub async fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
 }
 
 /// A temporary path next to `target`, so the swap never crosses a filesystem.
+///
+/// Unique to this process and write, so two writers never share one staged file.
 fn staged_beside(target: &Path) -> PathBuf {
+    static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let directory = target.parent().unwrap_or_else(|| Path::new("."));
     let name = target
         .file_name()
         .map_or_else(|| "vendor".into(), |name| name.to_string_lossy());
-    directory.join(format!(".{name}.vendorfiles-update"))
+    let write = STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    directory.join(format!(
+        ".{name}.{}-{write}.vendorfiles-update",
+        std::process::id()
+    ))
 }
 
 /// Removes a symlink at `path`, so a write replaces the link rather than the file it points to.
@@ -533,16 +540,22 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     #[tokio::test]
-    async fn a_failed_write_leaves_the_old_contents() {
+    async fn a_failed_write_leaves_the_old_contents_and_nothing_beside() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("vendor.json");
-        std::fs::write(&path, "old").unwrap();
-
-        // A folder in the staging file's place makes the write fail.
-        std::fs::create_dir(staged_beside(&path)).unwrap();
+        // A folder holding a file cannot be renamed over, so the write fails at the swap.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("old"), "old").unwrap();
 
         assert!(write_atomic(&path, "new").await.is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(path.join("old")).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn every_staged_write_gets_its_own_file() {
+        let path = Path::new("dir/vendor.json");
+        assert_ne!(staged_beside(path), staged_beside(path));
     }
 
     #[tokio::test]

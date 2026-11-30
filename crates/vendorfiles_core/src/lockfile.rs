@@ -53,6 +53,10 @@ pub struct VendorLock {
     /// close to it or inside the project, absolute otherwise.
     #[serde(rename = "savePath", default, skip_serializing_if = "Option::is_none")]
     pub save_path: Option<String>,
+    /// The config that installed this entry, recorded only for a lockfile outside that config's
+    /// folder, where other configs may keep entries too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<String>,
     /// An install of this entry started and has not finished. Its `files` then list everything
     /// that install may have written, so the next one can clear it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -591,6 +595,7 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
@@ -623,6 +628,7 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
@@ -655,6 +661,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: None,
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -736,6 +743,7 @@ mod tests {
             bin: Vec::new(),
             installed: None,
             save_path: None,
+            config: None,
             pending: false,
             values: indexmap::IndexMap::new(),
             shortcuts: Vec::new(),
@@ -780,6 +788,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -836,6 +845,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: Some(".".to_owned()),
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),
@@ -864,14 +874,14 @@ mod tests {
     }
 
     #[test]
-    fn later_entries_overwrite_but_keep_the_original_position() {
+    fn member_maps_of_one_archive_are_recorded_together() {
         let lock = config_files_to_lock_files(
-            &files(r#"["LICENSE", {"{release}/a.zip": ["x"], "LICENSE": "LICENSE2"}]"#),
+            &files(r#"["LICENSE", {"a.zip": {"x": "x"}}, {"a.zip": {"y": "z"}}]"#),
             "0.38.0",
         );
         let keys: Vec<_> = lock.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["LICENSE", "{release}/a.zip"]);
-        assert_eq!(lock["LICENSE"], FileTarget::Rename("LICENSE2".to_owned()));
+        assert_eq!(keys, ["LICENSE", "a.zip"]);
+        assert_eq!(flat_files(&lock), ["LICENSE", "x", "z"]);
     }
 
     #[test]
@@ -973,6 +983,7 @@ mod tests {
                 bin: Vec::new(),
                 installed: None,
                 save_path: None,
+                config: None,
                 pending: false,
                 values: indexmap::IndexMap::new(),
                 shortcuts: Vec::new(),

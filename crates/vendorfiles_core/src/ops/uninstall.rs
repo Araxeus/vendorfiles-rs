@@ -4,7 +4,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::delete_file_and_empty_folders;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    Lockfile, VendorLock, literal_outputs, previous_entry, read_lockfile, retire_folder_entry,
+    Lockfile, VendorLock, literal_outputs, previous_from, read_lockfile, retire_folder_entry,
     saved_folder, to_json, write_string,
 };
 use crate::model::RawDependency;
@@ -31,6 +31,7 @@ impl Session {
     /// [`VendorError::DeleteFailed`] for a file that could not be removed, or a write error if
     /// the lockfile or config cannot be updated.
     pub async fn uninstall(&mut self, name: &str, keep: bool) -> Result<()> {
+        let _held = self.workspace.lock().await?;
         let outcome = self.remove(name, keep).await;
 
         // Closed before the error leaves, so earlier outcome rows print above it.
@@ -241,7 +242,9 @@ impl Owned {
         lockfile_path: &Path,
         single: bool,
     ) -> Self {
-        let locked = previous_entry(name, folder, lockfile_path, single).await;
+        let lockfile = read_lockfile(lockfile_path).await.unwrap_or_default();
+        let found = lockfile.get(name).cloned();
+        let locked = previous_from(found, name, folder, lockfile_path, single).await;
 
         // With `singleLockfile` the files may sit where the entry was installed, not where the
         // config points today.
@@ -252,9 +255,10 @@ impl Owned {
             .unwrap_or_else(|| folder.to_path_buf());
         let locked_files = locked.as_ref().map(VendorLock::outputs).unwrap_or_default();
 
-        // An installer's download never lands in the folder, so a file there under its name is
-        // someone else's.
-        let declared = if matches!(dependency.installer(name), Ok(Some(_))) {
+        // The lock entry is the record of what was installed, so the config is consulted only
+        // without one. An installer's download never lands in the folder, so a file there under
+        // its name is someone else's.
+        let declared = if locked.is_some() || matches!(dependency.installer(name), Ok(Some(_))) {
             Vec::new()
         } else {
             let mut declared = literal_outputs(
@@ -271,6 +275,20 @@ impl Owned {
                     })
                     .map(|link| link.file),
             );
+            // A folder many dependencies share holds files other entries installed.
+            let claimed: std::collections::HashSet<PathBuf> = lockfile
+                .iter()
+                .filter(|(other, _)| *other != name)
+                .flat_map(|(_, entry)| {
+                    let root =
+                        saved_folder(lock_dir, entry).unwrap_or_else(|| lock_dir.to_path_buf());
+                    entry
+                        .outputs()
+                        .into_iter()
+                        .map(move |file| crate::fsx::anchor(&root, &file))
+                })
+                .collect();
+            declared.retain(|file| !claimed.contains(&crate::fsx::anchor(folder, file)));
             declared
         };
         Self {

@@ -205,8 +205,15 @@ impl Session {
         {
             return true;
         }
-        // A changed `url` downloads from somewhere else, even at the same version.
+        // A changed `url` or repository downloads from somewhere else, even at the same version.
         if dependency.is_url() && locked.url.as_deref() != Some(dependency.repository.as_str()) {
+            return true;
+        }
+        let unslashed = |repository: &str| repository.trim_end_matches('/').to_owned();
+        if !dependency.is_url()
+            && locked.repository.as_deref().map(unslashed)
+                != Some(unslashed(&dependency.repository))
+        {
             return true;
         }
         // Only `singleLockfile` records a location; there it is what tells a moved dependency
