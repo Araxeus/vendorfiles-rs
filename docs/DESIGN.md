@@ -606,7 +606,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    Running an installer runs downloaded code, so only the user's own config runs one by default.
    That is the config `-c` names, or `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
-   searching needs `--trust`, so `git clone && vendor sync` runs no installer.
+   searching needs trust (§26), so `git clone && vendor sync` runs no installer unasked.
    A lockfile travels with its project, so it never authorizes anything destructive outside the
    dependency folder. vendor keeps a local ownership record per dependency, keyed on a hash of
    the canonical config path and the dependency's name (`ownership.rs`, under
@@ -623,10 +623,29 @@ code and the complete resulting file tree (including binary payloads). Covered:
    its word, so a cloned `vendor.yml` could write `~/.bashrc`, and a committed lockfile could make
    a stale install delete it. The trust model:
    * The user's own config (`personal`, §25) is trusted, and so is any config given
-     `--trust`. Its paths are taken at their word, as before.
-   * Any other config may write only inside the folder that holds it. `Prepared::preflight`
-     refuses a dependency folder, lockfile or output that resolves outside it, before anything is
-     cleared, with `OutsideProject`.
+     `--trust` for that run. Its paths are taken at their word, as before.
+   * Any other config may write only inside the folder that holds it, and may run no installer.
+     `Prepared::preflight` computes a `trust::Need` per dependency with work to do: the outside
+     dependency folder, lockfile and outputs (a path under another listed one is dropped), or
+     the installer's source. A need refuses with `VendorError::Untrusted`, carrying a
+     `TrustRequest`, before anything is cleared. `sync` gathers every dependency's need into
+     one request. Fonts default to the user's font folder, so a cloned font dependency needs
+     trust too.
+   * Core never prompts. The CLI catches `Untrusted`, and when it can ask (stdin and stderr are
+     terminals, no `--plain`, `--json` or `--pr`) it lists the outside paths and installers once.
+     A yes calls `TrustRequest::record`, then runs the same core operation again. The rerun is
+     safe because nothing before preflight writes: version lookups and archive expansion only
+     touch temporary folders, and the config and lockfile are written in `commit`. Commands that
+     loop (`install a b`, `update a b`, `uninstall name:variant`) retry only the operation that
+     failed. `uninstall` never asks, since it only skips what an untrusted config cannot vouch
+     for. `--dry-run` never asks; `InstallPlan::untrusted` and `PlannedInstaller::Refused` show
+     what would need trust.
+   * A yes is kept in the dependency's ownership record (§25) as `trusted`, a SHA-256 of the
+     sorted outside paths and the installer's source. A later need with the same hash passes
+     preflight without asking. Any change, like a pull that adds a path, asks again. Keyed per
+     dependency rather than per config, so updating one dependency does not invalidate another's
+     answer. A recorded trust lifts only this gate: `delete_root` still treats the config as
+     untrusted. `VENDOR_STATE_DIR` relocates the state folder, which the tests use.
    * A lockfile is data anyone can commit, so it never authorises a delete outside the folder it
      describes. `lockfile::delete_root` honours a recorded `savePath` only when it is the
      dependency's current folder, lies inside the config's folder, or the config is trusted.

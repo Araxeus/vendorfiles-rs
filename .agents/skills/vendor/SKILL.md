@@ -104,8 +104,8 @@ placeholders. The README section "Downloading from other sites" explains each.
 | `vendorConfig.vendorFolder` | The base folder for every dependency |
 
 An installer runs code from the internet on the user's machine. Ask before installing one. A
-config vendor found by searching, rather than through `-c` or `DEFAULT_VENDOR_CONFIG`, needs
-`--trust` to run them.
+config vendor found by searching, rather than through `-c`, `VENDOR_CONFIG` or
+`DEFAULT_VENDOR_CONFIG`, needs trust to run them: a yes at vendor's prompt, or `--trust`.
 
 ## 5. Commands
 

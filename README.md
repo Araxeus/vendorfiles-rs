@@ -1772,13 +1772,26 @@ vendorConfig:
 
 Running an installer runs code from the internet, so vendor only runs installers from your own
 config, which is the one `-c` names or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points
-at. A config vendor finds by searching, like one in a project you cloned, needs `--trust` on
-`sync`, `update` or `install`.
+at. A config vendor finds by searching, like one in a project you cloned, needs your trust first.
+Until you trust it, its `vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must
+also stay inside the folder that holds it.
 
-The same flag lets such a config write outside its own folder. Without it, a cloned project's
-`vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must stay inside the folder that
-holds the config. A lockfile never deletes a file outside the folder it describes unless the
-config declares that file too.
+When such a config would run an installer or write outside its folder, vendor lists what it
+would do and asks once:
+
+```text
+vendor.json writes outside its folder: ~/.local/bin
+and runs installers for: gh
+Trust this config? [y/N]
+```
+
+vendor remembers a yes on this machine and asks again only when that list changes, like after a
+`git pull` adds a path. `--trust` trusts the config for one run without asking. Without a terminal,
+or with `--plain`, `--json` or `--pr`, vendor does not ask and the command fails, naming
+`--trust`. `--dry-run` never asks, and shows what would need trust.
+
+A lockfile never deletes a file outside the folder it describes unless the config declares that
+file too.
 
 Pick programs that do not update themselves. vendor records the version it installed, and a
 program that updates itself leaves that record behind.
@@ -2037,7 +2050,8 @@ what's out of date.
 would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
 show as written in the config, without sizes.
 
-`--trust` runs [installers](#installers) from a config that isn't your own.
+`--trust` trusts a config that isn't your own for this run, so it may run
+[installers](#installers) and write outside its folder.
 
 ---
 
@@ -2072,7 +2086,8 @@ changes already written and the error.
 `--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
 With `--offline` it can't look for newer versions, so it shows the configured ones.
 
-`--trust` runs [installers](#installers) from a config that isn't your own.
+`--trust` trusts a config that isn't your own for this run, so it may run
+[installers](#installers) and write outside its folder.
 
 ---
 
@@ -2140,7 +2155,7 @@ When the folder has no config, `vendor install` offers to create one first, as
 | `--dry-run` | Print the entry and what installing it would do, and change nothing |
 | `--offline` | With `--dry-run`, skip the network |
 | `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--trust`. |
-| `--trust` | Run [installers](#installers) from a config that isn't your own |
+| `--trust` | Trust a config that isn't your own for this run, so it may run [installers](#installers) and write outside its folder |
 
 ```bash
 vendor add rg fd
