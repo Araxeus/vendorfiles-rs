@@ -74,6 +74,7 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Adding to the registry](#adding-to-the-registry)
   - [Programs you can add by name](#programs-you-can-add-by-name)
 - [Keeping vendorfiles updated](#keeping-vendorfiles-updated)
+- [GitHub Action](#github-action)
 - [Using vendor from an AI agent](#using-vendor-from-an-ai-agent)
 - [Authentication](#authentication)
   - [Where the token comes from](#where-the-token-comes-from)
@@ -2036,8 +2037,9 @@ vendor update
 vendor update React Express
 ```
 
-`--pr` prints a Markdown summary of the changes, ready to use as a pull request description from a
-GitHub Action. [Locked](#locking-a-dependency) dependencies are skipped.
+`--pr` prints a Markdown summary of the changes, ready to use as a pull request description in your
+own workflow. For a ready-made one, see the [GitHub Action](#github-action).
+[Locked](#locking-a-dependency) dependencies are skipped.
 
 `--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
 installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
@@ -2420,6 +2422,43 @@ vendorFolder = 'C:/tools/bin'
 
 From then on, `vendor update` upgrades `vendor` along with everything else, and safely replaces the
 running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves the binary in place.
+
+## GitHub Action
+
+[vendorfiles-action](https://github.com/Araxeus/vendorfiles-action) runs `vendor` on a schedule and
+opens a pull request when a dependency has a newer version. It downloads the `vendor` binary itself,
+so the workflow needs no install step:
+
+```yml
+name: Update vendors
+
+on:
+  schedule:
+    - cron: 33 7 * * *
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Araxeus/vendorfiles-action@v2
+```
+
+| `mode`             | What it does                                                         |
+| ------------------ | -------------------------------------------------------------------- |
+| `update` (default) | Updates every dependency and commits the new files                   |
+| `bump`             | Writes the new versions to the config and downloads nothing          |
+| `check`            | Lists outdated dependencies, and can fail the job when there are any |
+| `verify`           | Checks that every file the config lists can be downloaded            |
+
+`bump` suits a config of programs for your own machine. After you merge its pull request,
+`vendor sync` installs the new versions. The action's README lists every input, like `grouping` for
+one pull request per dependency, `names` and `ignore`, and `auto-merge`.
 
 ## Using vendor from an AI agent
 
