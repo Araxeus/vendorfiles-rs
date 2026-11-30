@@ -904,6 +904,18 @@ fn login_does_not_need_a_config_file() {
 }
 
 #[test]
+fn login_without_a_token_or_a_terminal_fails_fast() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = vendor(dir.path(), &["login"]);
+    assert_eq!(code(&out), 1);
+    assert!(
+        stderr(&out).contains("Pass a token: vendor login <token>, or set GITHUB_TOKEN"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn the_config_option_accepts_a_folder_or_a_file() {
     let dir = project(r#"{"vendorDependencies":{}}"#);
     let elsewhere = tempfile::tempdir().unwrap();

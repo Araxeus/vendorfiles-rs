@@ -69,6 +69,11 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
         Command::Login { token } => match token.as_deref() {
             Some("status") => auth::status().await.map_err(Into::into),
             Some(token) => auth::login_with_token(token).await.map_err(Into::into),
+            // The device flow needs someone to read a code and open a browser, so without a
+            // terminal it would only poll until the code expired.
+            None if !init::can_ask(false) => Err(anyhow::anyhow!(
+                "vendor login needs a terminal to log in through the browser. Pass a token: vendor login <token>, or set GITHUB_TOKEN"
+            )),
             None => auth::login_with_device_flow().await.map_err(Into::into),
         },
         Command::Logout => auth::logout().await.map_err(Into::into),
