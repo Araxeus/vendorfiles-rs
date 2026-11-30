@@ -59,9 +59,6 @@ pub enum VendorError {
     )]
     TreeTruncated { folder: String },
 
-    #[error("config key 'vendorDependencies.{name}.hashVersionFile' must be a string or true")]
-    InvalidHashVersionFileKey { name: String },
-
     #[error("config key 'vendorDependencies.{name}.releaseRegex' must be a valid regex string")]
     InvalidReleaseRegexKey { name: String },
 
@@ -183,52 +180,10 @@ pub enum VendorError {
     #[error("Dependency {0} is locked and cannot be upgraded")]
     DependencyLocked(String),
 
-    // ---- CLI-level validation ------------------------------------------------------
-    #[error("Invalid GitHub URL \"{0}\"")]
-    InvalidGitHubUrlQuoted(String),
-
     #[error("Invalid GitHub URL: {0}")]
     InvalidGitHubUrl(String),
 
-    #[error("you must provide files to install with -f or --files <files...>")]
-    MissingFilesOption,
-
-    #[error(
-        "'{typed}' {why}, so vendor searched GitHub and found {repository}. Name the release files to download from it with -f or --files <files...>"
-    )]
-    SearchedRepositoryNeedsFiles {
-        typed: String,
-        why: &'static str,
-        repository: String,
-    },
-
-    #[error(
-        "{repository} is already vendored as '{name}'. {advice}, or pass -n <name> to add a second entry"
-    )]
-    AlreadyVendored {
-        repository: String,
-        name: String,
-        advice: String,
-    },
-
-    #[error(
-        "'{name}' already vendors {held}. Pass -n <name> to add {repository} under another name"
-    )]
-    NameTaken {
-        name: String,
-        held: String,
-        repository: String,
-    },
-
-    #[error("'{name}' is already an alias of '{owner}', so it can't name another dependency")]
-    NameIsAlias { name: String, owner: String },
-
-    #[error("{0} describes one dependency, so it cannot be used with more than one source")]
-    SingleSourceOption(&'static str),
-
-    #[error("'{version}' looks like a version, not a source. Did you mean '{suggestion}'?")]
-    VersionAsSource { version: String, suggestion: String },
-
+    // ---- fonts, shortcuts & variants -----------------------------------------------
     /// A font dependency with a folder of its own, where this system finds no fonts.
     #[error(
         "vendorDependencies.{name} installs fonts, which this system reads only from the user font folder, so it can't set vendorFolder"
@@ -457,9 +412,6 @@ pub enum VendorError {
     // ---- files & downloads ---------------------------------------------------------
     #[error("File {0}\nis not a string, and {{release}} is not used")]
     NonStringOutputWithoutRelease(String),
-
-    #[error("File \"{file}\" was not found in {repository}")]
-    FileNotFoundInRepo { file: String, repository: String },
 
     #[error(
         "{source}:\nCould not download file \"{file}\" from {repository}{}",
@@ -709,8 +661,13 @@ pub enum VendorError {
     #[error("Failed to serialize {path}: {message}")]
     SerializeConfig { path: String, message: String },
 
+    /// A transport failure: the request did not complete, or the response broke the protocol.
     #[error("{0}")]
     Http(String),
+
+    /// An archive whose content could not be read.
+    #[error("{0}")]
+    Archive(String),
 
     #[error("a background task was cancelled before it finished")]
     TaskFailed,

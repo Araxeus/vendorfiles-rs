@@ -374,7 +374,12 @@ async fn fetch(
         .tempdir()
         .map_err(VendorError::from)?;
     let folder = temp.path().join("archive");
-    tokio::fs::create_dir_all(&folder).await?;
+    tokio::fs::create_dir_all(&folder)
+        .await
+        .map_err(|source| VendorError::WriteFile {
+            path: folder.clone(),
+            source,
+        })?;
     let path = folder.join(&name);
     progress.status(format!("downloading {name}"));
     save(response, &path, progress)
