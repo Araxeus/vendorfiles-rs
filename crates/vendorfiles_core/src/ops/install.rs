@@ -18,6 +18,7 @@ use crate::bin_links;
 use crate::error::{Result, VendorError};
 use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, stream_to_file};
 use crate::github::GitHubClient;
+use crate::installer::InstallerOptions;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
     LockFiles, VendorLock, config_files_to_lock_files, delete_root, flat_files, literal_outputs,
@@ -25,8 +26,8 @@ use crate::lockfile::{
     write_lockfile,
 };
 use crate::model::{
-    Dependency, Fetch, FileOutput, FileSpec, RawDependency, Repository, Source, files_config_value,
-    flatten_files,
+    Dependency, Fetch, FileOutput, FileSpec, Placement, RawDependency, Repository, Source,
+    files_config_value, flatten_files,
 };
 use crate::ops::expand::{Fetched, Planned, download_selected};
 use crate::ops::{Change, OpResult, Output, Session};
@@ -139,12 +140,13 @@ impl Prepared {
                 needs: vec![need],
             })));
         }
-        if dependency.installer.is_some() {
+        if let Placement::Installer(_) = dependency.placement {
             return Ok(());
         }
         // Validation sees only literal outputs. A folder or pattern's are known once expanded.
         if let Some(plan) = &self.plan {
-            bin_links::check(&dependency.name, &dependency.bin, &flat_files(&plan.files))?;
+            let bin = dependency.placement.bin();
+            bin_links::check(&dependency.name, bin, &flat_files(&plan.files))?;
         }
         let owned = self
             .previous
@@ -180,7 +182,7 @@ impl Prepared {
         if self.trusted {
             return None;
         }
-        let files = lock_files(false, self.plan.as_ref(), &self.dependency, &self.version);
+        let files = lock_files(self.plan.as_ref(), &self.dependency, &self.version);
         let files = flat_files(&files);
         let writes = [self.folder.clone(), self.lockfile_path.clone()]
             .into_iter()
@@ -411,11 +413,14 @@ impl Session {
         // Installers run here, one at a time in config order, while later downloads go on.
         // Two installers at once fight over the Windows Installer lock, and a UAC prompt is
         // easier to answer when it is the only one.
-        let installed = if let Some(staging) = staging {
+        let installed = if let (Placement::Installer(installer), Some(staging)) =
+            (&dependency.placement, staging)
+        {
             progress.committing("running installer");
             Some(
                 run_installer(
                     &dependency,
+                    installer.clone(),
                     &version,
                     options.force,
                     &self.workspace,
@@ -437,15 +442,9 @@ impl Session {
             .await
             .map_err(|error| blame(&progress, error))?;
 
-        let files = lock_files(installed.is_some(), plan.as_ref(), &dependency, &version);
-        let shortcuts = settle(
-            &dependency,
-            &config_path,
-            &folder,
-            &files,
-            installed.is_some(),
-        )
-        .map_err(|error| blame(&progress, error))?;
+        let files = lock_files(plan.as_ref(), &dependency, &version);
+        let shortcuts = settle(&dependency, &config_path, &folder, &files)
+            .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");
         let single_lock = save_path.is_some();
         write_lockfile(
@@ -456,13 +455,13 @@ impl Session {
                 version: version.clone(),
                 files,
                 blobs: plan.map(Planned::into_blobs).unwrap_or_default(),
-                bin: link_files(&dependency, installed.is_some()),
+                bin: dependency.link_files(),
                 installed,
                 save_path,
                 config: owner,
                 pending: false,
                 values: found_values(&dependency),
-                shortcut_targets: crate::shortcuts::targets(&dependency.shortcuts),
+                shortcut_targets: crate::shortcuts::targets(dependency.placement.shortcuts()),
                 shortcuts,
             },
             &lockfile_path,
@@ -685,20 +684,13 @@ fn new_entry(dependency: &Dependency, version: &str) -> RawDependency {
     let entry = RawDependency {
         version: Some(version.to_owned()),
         files: Some(dependency.files.clone()),
-        bin: (!dependency.bin.is_empty()).then(|| dependency.bin.clone()),
+        bin: Some(dependency.placement.bin().to_vec()).filter(|bin| !bin.is_empty()),
         hash_version_file: dependency.hash_version_file.clone(),
         vendor_folder: dependency.vendor_folder.clone(),
         release_regex: dependency.release_regex.clone(),
         locked: dependency.locked.then_some(true),
         shortcut: dependency.shortcut.clone(),
-        install: if dependency.fonts {
-            Some(serde_json::Value::String("font".to_owned()))
-        } else {
-            dependency
-                .installer
-                .as_ref()
-                .map(installer::InstallerOptions::as_key)
-        },
+        install: dependency.placement.install_value(),
         alias: (!dependency.aliases.is_empty())
             .then(|| crate::model::Aliases(dependency.aliases.clone())),
         ..RawDependency::default()
@@ -751,17 +743,6 @@ struct ReleaseLink {
 }
 
 /// The link files `bin` writes for `dependency`, relative to its folder. An installer keeps none.
-fn link_files(dependency: &Dependency, installer: bool) -> Vec<String> {
-    if installer {
-        return Vec::new();
-    }
-    dependency
-        .links()
-        .into_iter()
-        .map(|link| link.file)
-        .collect()
-}
-
 /// Fetches everything a prepared dependency needs, returning it with its pending log lines.
 ///
 /// Deliberately a free function taking an `Arc`: it borrows nothing from the session, so `sync`
@@ -775,7 +756,7 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
     if !prepared.has_work() {
         return Ok(prepared);
     }
-    if prepared.dependency.installer.is_some() {
+    if let Placement::Installer(_) = prepared.dependency.placement {
         match tempfile::Builder::new()
             .prefix("vendorfiles-installer-")
             .tempdir()
@@ -791,7 +772,7 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
         return Err(blame(&prepared.progress, error));
     }
     // Links go last, once the files they run are in place.
-    if prepared.dependency.installer.is_none() {
+    if let Placement::Files { .. } = prepared.dependency.placement {
         let dependency = &prepared.dependency;
         match bin_links::create(&dependency.name, &prepared.folder, &dependency.links()).await {
             Ok(written) => record(&prepared.progress, written.iter()),
@@ -826,7 +807,6 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
     prepared.progress.status("clearing previous install");
     // An installer's download never lands in the dependency folder, so it adds nothing to clear.
     let incoming = lock_files(
-        prepared.dependency.installer.is_some(),
         prepared.plan.as_ref(),
         &prepared.dependency,
         &prepared.version,
@@ -861,7 +841,7 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
             .parent()
             .unwrap_or_else(|| Path::new("."));
         let folder = saved_folder(lock_dir, previous).unwrap_or_else(|| prepared.folder.clone());
-        let fallback = if prepared.dependency.fonts {
+        let fallback = if prepared.dependency.placement.is_fonts() {
             anchored(&folder, &previous.files)
         } else {
             Vec::new()
@@ -919,8 +899,13 @@ async fn fetch_all(github: &GitHubClient, prepared: &Prepared) -> Result<()> {
 ///
 /// `reinstall` runs the installer even when the release is already installed. `relaunch` is
 /// `vendorConfig.relaunchPrograms`, which the entry's own `installer.relaunch` overrides.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the installer's options travel apart from the dependency they belong to"
+)]
 async fn run_installer(
     dependency: &Dependency,
+    mut options: InstallerOptions,
     version: &str,
     reinstall: bool,
     workspace: &crate::config::Workspace,
@@ -928,9 +913,6 @@ async fn run_installer(
     previous: Option<&VendorLock>,
     progress: &progress::Dependency,
 ) -> Result<Installed> {
-    let Some(mut options) = dependency.installer.clone() else {
-        unreachable!("only an installer dependency is staged");
-    };
     options.relaunch = Some(
         options
             .relaunch
@@ -1460,16 +1442,11 @@ async fn download_urls(
 }
 
 /// The files an install records: none for an installer, else what it planned or declared.
-fn lock_files(
-    installed: bool,
-    plan: Option<&Planned>,
-    dependency: &Dependency,
-    version: &str,
-) -> LockFiles {
-    match plan {
-        _ if installed => LockFiles::new(),
-        Some(plan) => plan.files.clone(),
-        None => config_files_to_lock_files(&dependency.files, version),
+fn lock_files(plan: Option<&Planned>, dependency: &Dependency, version: &str) -> LockFiles {
+    match (&dependency.placement, plan) {
+        (Placement::Installer(_), _) => LockFiles::new(),
+        (_, Some(plan)) => plan.files.clone(),
+        (_, None) => config_files_to_lock_files(&dependency.files, version),
     }
 }
 
@@ -1480,20 +1457,18 @@ fn settle(
     config_path: &Path,
     folder: &Path,
     files: &LockFiles,
-    installer: bool,
 ) -> Result<Vec<String>> {
-    if dependency.fonts {
-        crate::fonts::register(
-            &dependency.name,
-            config_path,
-            folder,
-            &anchored(folder, files),
-        )?;
+    match &dependency.placement {
+        Placement::Files { shortcuts, .. } => {
+            crate::shortcuts::write(&dependency.name, config_path, folder, shortcuts)
+        }
+        Placement::Fonts => {
+            let fonts = anchored(folder, files);
+            crate::fonts::register(&dependency.name, config_path, folder, &fonts)?;
+            Ok(Vec::new())
+        }
+        Placement::Installer(_) => Ok(Vec::new()),
     }
-    if installer {
-        return Ok(Vec::new());
-    }
-    crate::shortcuts::write(&dependency.name, config_path, folder, &dependency.shortcuts)
 }
 
 /// The files of `files`, each anchored at `folder`.

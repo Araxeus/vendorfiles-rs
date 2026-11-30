@@ -15,7 +15,7 @@ use crate::error::{Result, VendorError};
 use crate::fsx::anchor;
 use crate::github::{GitHubClient, TreeEntry};
 use crate::lockfile::{LockFiles, VendorLock, expanded_lock, saved_folder};
-use crate::model::{Dependency, FileTarget, Repository, Source};
+use crate::model::{Dependency, FileTarget, Placement, Repository, Source};
 use crate::ops::Session;
 use crate::ops::install::{Prepared, archive_name, cannot_extract, extract, place_members, save};
 use crate::progress;
@@ -140,7 +140,8 @@ impl Session {
     /// A failure is kept on `prepared` and reported by `clear_previous`, so `sync` still meets
     /// errors in config order.
     pub async fn expand(&self, prepared: &mut Prepared) {
-        if !prepared.has_work() || prepared.dependency.installer.is_some() {
+        if !prepared.has_work() || matches!(prepared.dependency.placement, Placement::Installer(_))
+        {
             return;
         }
         let selections = match prepared.dependency.selections(&prepared.version) {

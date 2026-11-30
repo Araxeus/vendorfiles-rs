@@ -208,6 +208,12 @@ pub enum VendorError {
     )]
     ShortcutWithInstaller { name: String },
 
+    /// A `shortcut` on a font dependency, whose files are not programs.
+    #[error(
+        "vendorDependencies.{name} installs fonts, which are not programs, so it can't set shortcut"
+    )]
+    ShortcutWithFonts { name: String },
+
     /// A shortcut the system would not take.
     #[error("could not write the shortcut {path}: {reason}")]
     ShortcutFailed { path: String, reason: String },

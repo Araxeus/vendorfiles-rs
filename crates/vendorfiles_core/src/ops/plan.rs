@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::lockfile::{LockFiles, VendorLock, previous_from, read_entry, saved_folder};
-use crate::model::{Dependency, Fetch, FileOutput, FileSpec, FileTarget, flatten_files};
+use crate::model::{Dependency, Fetch, FileOutput, FileSpec, FileTarget, Placement, flatten_files};
 use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::{is_member_selection, is_selection};
 use crate::template::{replace_version, strip_release_prefix};
@@ -140,16 +140,7 @@ impl Session {
             }
         }
 
-        let installer = dependency.installer.is_some();
-        let links: Vec<String> = if installer {
-            Vec::new()
-        } else {
-            dependency
-                .links()
-                .into_iter()
-                .map(|link| link.file)
-                .collect()
-        };
+        let links = dependency.link_files();
 
         let removed = if up_to_date {
             Vec::new()
@@ -188,14 +179,14 @@ impl Session {
             folder,
             up_to_date,
             config_change,
-            installer: match (installer, &need) {
-                (false, _) => PlannedInstaller::None,
-                (true, None) => PlannedInstaller::Runs,
-                (true, Some(_)) => PlannedInstaller::Refused,
+            installer: match (&dependency.placement, &need) {
+                (Placement::Files { .. } | Placement::Fonts, _) => PlannedInstaller::None,
+                (Placement::Installer(_), None) => PlannedInstaller::Runs,
+                (Placement::Installer(_), Some(_)) => PlannedInstaller::Refused,
             },
             downloads,
             links,
-            shortcuts: crate::shortcuts::names(&dependency.name, &dependency.shortcuts)
+            shortcuts: crate::shortcuts::names(&dependency.name, dependency.placement.shortcuts())
                 .iter()
                 .filter_map(|name| crate::shortcuts::location(name))
                 .collect(),

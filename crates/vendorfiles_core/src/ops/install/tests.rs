@@ -345,7 +345,10 @@ async fn a_new_entry_keeps_its_bin() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = session(dir.path(), r#"{"vendorDependencies":{}}"#).await;
     let mut dependency = dependency("tree", "v1", "LICENSE");
-    dependency.bin = vec!["libexec/tree/bin/tree".to_owned()];
+    dependency.placement = crate::model::Placement::Files {
+        bin: vec!["libexec/tree/bin/tree".to_owned()],
+        shortcuts: Vec::new(),
+    };
 
     commit(&mut session, dependency, "v1").await;
 

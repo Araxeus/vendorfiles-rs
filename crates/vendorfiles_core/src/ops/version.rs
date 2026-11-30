@@ -8,7 +8,7 @@ use crate::installer;
 use crate::lockfile::{
     VendorLock, expanded_lock, flat_files, locked_matches, read_lockfile, saved_folder,
 };
-use crate::model::{Dependency, Repository, Source};
+use crate::model::{Dependency, Placement, Repository, Source};
 use crate::ops::Session;
 use crate::url_source::latest;
 
@@ -226,7 +226,7 @@ impl Session {
         }
         // An installer keeps no files. It is in place while the program it installed is, so one
         // removed through Settings is installed again.
-        if dependency.installer.is_some() {
+        if let Placement::Installer(_) = dependency.placement {
             let present = locked.installed.as_ref().is_some_and(installer::is_present);
             return !locked.files.is_empty() || !present;
         }
@@ -250,10 +250,9 @@ impl Session {
         let links = dependency.links();
         // A shortcut is added, dropped or renamed. One the user deleted stays deleted until
         // `--force`.
-        if dependency.installer.is_none()
-            && (crate::shortcuts::names(&dependency.name, &dependency.shortcuts)
-                != locked.shortcuts
-                || crate::shortcuts::targets(&dependency.shortcuts) != locked.shortcut_targets)
+        let shortcuts = dependency.placement.shortcuts();
+        if crate::shortcuts::names(&dependency.name, shortcuts) != locked.shortcuts
+            || crate::shortcuts::targets(shortcuts) != locked.shortcut_targets
         {
             return true;
         }

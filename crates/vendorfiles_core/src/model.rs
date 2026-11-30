@@ -1015,14 +1015,62 @@ impl RawDependency {
     ///
     /// Returns [`VendorError::InvalidInstallerKey`] when the key holds anything else.
     pub fn installer(&self, name: &str) -> Result<Option<InstallerOptions>> {
-        let Some(value) = &self.install else {
-            return Ok(None);
-        };
-        serde_json::from_value::<InstallKey>(value.clone())
-            .map(|key| key.options())
-            .map_err(|_| VendorError::InvalidInstallerKey {
-                name: name.to_owned(),
+        Ok(self.install_key(name)?.and_then(|key| key.options()))
+    }
+
+    /// The `install` key, parsed.
+    fn install_key(&self, name: &str) -> Result<Option<InstallKey>> {
+        self.install
+            .as_ref()
+            .map(|value| {
+                serde_json::from_value::<InstallKey>(value.clone()).map_err(|_| {
+                    VendorError::InvalidInstallerKey {
+                        name: name.to_owned(),
+                    }
+                })
             })
+            .transpose()
+    }
+
+    /// Where the dependency's files go, checking that `bin` and `shortcut` suit it.
+    ///
+    /// # Errors
+    ///
+    /// [`VendorError::InvalidInstallerKey`] for an `install` key of the wrong shape,
+    /// [`VendorError::InvalidBin`] for `bin` on fonts or an installer,
+    /// [`VendorError::InvalidShortcutKey`] for a `shortcut` of the wrong shape, and
+    /// [`VendorError::ShortcutWithInstaller`] or [`VendorError::ShortcutWithFonts`] for a
+    /// shortcut on either.
+    pub fn placement(&self, name: &str) -> Result<Placement> {
+        let key = self.install_key(name)?;
+        let fonts = key.as_ref().is_some_and(InstallKey::is_font);
+        let installer = key.and_then(|key| key.options());
+        let bin = self.bin.clone().unwrap_or_default();
+        if let Some(entry) = bin.first() {
+            let reason = if fonts {
+                Some("has nothing to link, because fonts are not commands")
+            } else if installer.is_some() {
+                Some("has nothing to link, because an installer keeps no files")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                return Err(VendorError::InvalidBin {
+                    name: name.to_owned(),
+                    entry: entry.clone(),
+                    reason: reason.to_owned(),
+                });
+            }
+        }
+        let shortcuts = self.shortcuts(name)?;
+        let name = name.to_owned();
+        match installer {
+            Some(_) if !shortcuts.is_empty() => Err(VendorError::ShortcutWithInstaller { name }),
+            Some(options) => Ok(Placement::Installer(options)),
+            None if fonts && !shortcuts.is_empty() => Err(VendorError::ShortcutWithFonts { name }),
+            None if fonts => Ok(Placement::Fonts),
+            None => Ok(Placement::Files { bin, shortcuts }),
+        }
     }
 
     /// The menu shortcuts `shortcut` asks for.
@@ -1067,23 +1115,10 @@ impl RawDependency {
     }
 
     /// Checks that `bin` names files to link without replacing any the dependency writes.
-    fn validate_bin(&self, name: &str) -> Result<()> {
-        let Some(bin) = self.bin.as_deref().filter(|bin| !bin.is_empty()) else {
+    fn validate_bin(&self, name: &str, placement: &Placement) -> Result<()> {
+        let bin = placement.bin();
+        if bin.is_empty() {
             return Ok(());
-        };
-        if self.installs_fonts() {
-            return Err(VendorError::InvalidBin {
-                name: name.to_owned(),
-                entry: bin[0].clone(),
-                reason: "has nothing to link, because fonts are not commands".to_owned(),
-            });
-        }
-        if self.installer(name)?.is_some() {
-            return Err(VendorError::InvalidBin {
-                name: name.to_owned(),
-                entry: bin[0].clone(),
-                reason: "has nothing to link, because an installer keeps no files".to_owned(),
-            });
         }
         let outputs = flat_files(&config_files_to_lock_files(
             self.files.as_deref().unwrap_or_default(),
@@ -1221,12 +1256,8 @@ impl RawDependency {
                 input: input.to_owned(),
             });
         }
-        self.validate_bin(name)?;
-        if !self.shortcuts(name)?.is_empty() && self.installer(name)?.is_some() {
-            return Err(VendorError::ShortcutWithInstaller {
-                name: name.to_owned(),
-            });
-        }
+        let placement = self.placement(name)?;
+        self.validate_bin(name, &placement)?;
         self.validate_fonts(name)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
@@ -1504,8 +1535,7 @@ impl RawDependency {
             fallback_name.to_owned()
         };
 
-        let installer = self.installer(&name)?;
-        let shortcuts = self.shortcuts(&name)?;
+        let placement = self.placement(&name)?;
         Ok(Dependency {
             name,
             source,
@@ -1516,12 +1546,9 @@ impl RawDependency {
             vendor_folder: self.vendor_folder.clone(),
             release_regex: self.release_regex.clone().filter(|r| !r.is_empty()),
             locked: self.locked.unwrap_or(false),
-            installer,
-            fonts: self.installs_fonts(),
-            shortcuts,
+            placement,
             shortcut: self.shortcut.clone(),
             aliases: self.alias.clone().unwrap_or_default().0,
-            bin: self.bin.clone().unwrap_or_default(),
         })
     }
 }
@@ -1549,18 +1576,73 @@ pub struct Dependency {
     pub vendor_folder: Option<String>,
     pub release_regex: Option<String>,
     pub locked: bool,
-    /// Run the downloaded file as an installer, with these options.
-    pub installer: Option<InstallerOptions>,
-    /// Install the files as fonts, in the user font folder.
-    pub fonts: bool,
-    /// Menu shortcuts to write once the files are in place.
-    pub shortcuts: Vec<crate::shortcuts::Shortcut>,
+    /// Where the files go once downloaded.
+    pub placement: Placement,
     /// The `shortcut` key as written, for writing the entry back.
     pub shortcut: Option<serde_json::Value>,
     /// Other names a command accepts for this dependency.
     pub aliases: Vec<String>,
-    /// Installed files to expose as commands at the top of the dependency folder.
-    pub bin: Vec<String>,
+}
+
+/// Where a dependency's files go once downloaded, from its `install` key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placement {
+    /// Kept in the dependency folder.
+    Files {
+        /// Installed files to expose as commands at the top of the dependency folder.
+        bin: Vec<String>,
+        /// Menu shortcuts to write once the files are in place.
+        shortcuts: Vec<crate::shortcuts::Shortcut>,
+    },
+    /// Installed as fonts, in the user font folder unless `vendorFolder` names another.
+    Fonts,
+    /// Run as an installer, with these options. Its download keeps no files.
+    Installer(InstallerOptions),
+}
+
+impl Placement {
+    /// The installer this runs, if it is one.
+    #[must_use]
+    pub const fn installer(&self) -> Option<&InstallerOptions> {
+        match self {
+            Self::Installer(options) => Some(options),
+            Self::Files { .. } | Self::Fonts => None,
+        }
+    }
+
+    /// Whether the files are installed as fonts.
+    #[must_use]
+    pub const fn is_fonts(&self) -> bool {
+        matches!(self, Self::Fonts)
+    }
+
+    /// The `bin` entries. Empty unless the files stay in the dependency folder.
+    #[must_use]
+    pub fn bin(&self) -> &[String] {
+        match self {
+            Self::Files { bin, .. } => bin,
+            Self::Fonts | Self::Installer(_) => &[],
+        }
+    }
+
+    /// The menu shortcuts. Empty unless the files stay in the dependency folder.
+    #[must_use]
+    pub fn shortcuts(&self) -> &[crate::shortcuts::Shortcut] {
+        match self {
+            Self::Files { shortcuts, .. } => shortcuts,
+            Self::Fonts | Self::Installer(_) => &[],
+        }
+    }
+
+    /// The `install` key that writes this placement back to a config.
+    #[must_use]
+    pub fn install_value(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::Files { .. } => None,
+            Self::Fonts => Some(InstallKey::Word(crate::installer::Word::Font).as_value()),
+            Self::Installer(options) => Some(options.as_key()),
+        }
+    }
 }
 
 impl Dependency {
@@ -1568,15 +1650,23 @@ impl Dependency {
     /// fonts.
     #[must_use]
     pub fn folder_key(&self) -> Option<&str> {
-        self.vendor_folder
-            .as_deref()
-            .or_else(|| self.fonts.then_some(crate::fonts::FONT_FOLDER))
+        self.vendor_folder.as_deref().or_else(|| {
+            self.placement
+                .is_fonts()
+                .then_some(crate::fonts::FONT_FOLDER)
+        })
     }
 
     /// The links `bin` writes into the dependency folder on this platform.
     #[must_use]
     pub fn links(&self) -> Vec<crate::bin_links::Link> {
-        crate::bin_links::links(&self.bin)
+        crate::bin_links::links(self.placement.bin())
+    }
+
+    /// The files `bin` links write, relative to the dependency folder.
+    #[must_use]
+    pub fn link_files(&self) -> Vec<String> {
+        self.links().into_iter().map(|link| link.file).collect()
     }
 
     /// Where a person can look the dependency up: its repository, or its `url`'s site while the
