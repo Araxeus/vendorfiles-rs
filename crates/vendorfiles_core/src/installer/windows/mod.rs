@@ -134,10 +134,12 @@ fn run_install(
             .program()
             .and_then(|program| shell::file_version(&program));
         let unchanged = before.get(&entry.key) == Some(entry);
+        // The program from before says something only about the same entry.
+        let same = existing.filter(|existing| existing.key == entry.key);
         if let Some(stale) = left_behind(
-            program_before.map(dotted),
+            program_before.filter(|_| same.is_some()).map(dotted),
             program_after.map(dotted),
-            existing.and_then(|existing| existing.version.as_deref()),
+            same.and_then(|existing| existing.version.as_deref()),
             unchanged.then_some(entry.version.as_deref()).flatten(),
             version,
         ) {

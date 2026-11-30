@@ -167,17 +167,16 @@ pub fn existing(
     if let Some(entry) = previous.and_then(|key| entries.get(key)) {
         return Some(entry.clone());
     }
-    let mut every: Vec<&Entry> = entries.values().filter(|entry| entry.visible()).collect();
-    every.sort_by(|a, b| a.key.cmp(&b.key));
-    best_match(name, every.into_iter()).cloned()
+    best_match(name, visible(entries))
 }
 
-/// The entry an install created or rewrote.
+/// The entry an install created or rewrote, or `None` when vendor cannot be sure.
 ///
-/// The entries that changed come first: the one recorded last time if it is among them, else the
-/// only one, else the one whose name matches the dependency. With no change at all - a reinstall
-/// of the same version - the recorded entry stands, and failing that a name match among every
-/// entry.
+/// The entry recorded last time stands while it is still there, changed or not, since installers
+/// often bundle others that rewrite their own entries. Otherwise a changed entry counts only when
+/// its name matches the dependency or its key is new. A lone new entry is refused when another
+/// entry carries the dependency's name, since that one is likelier the program. Anything else is
+/// ambiguous and picks nothing, so vendor never tracks a program it merely guessed at.
 #[must_use]
 pub fn pick(
     name: &str,
@@ -185,48 +184,52 @@ pub fn pick(
     after: &HashMap<String, Entry>,
     previous: Option<&str>,
 ) -> Option<Entry> {
-    let mut changed: Vec<&Entry> = after
-        .values()
-        .filter(|entry| entry.visible() && before.get(&entry.key) != Some(*entry))
-        .collect();
-    changed.sort_by(|a, b| a.key.cmp(&b.key));
-
-    if let Some(previous) = previous
-        && let Some(entry) = changed.iter().find(|entry| entry.key == previous)
-    {
-        return Some((*entry).clone());
-    }
-    if let [only] = changed.as_slice() {
-        return Some((*only).clone());
-    }
-    if let Some(entry) = best_match(name, changed.iter().copied()) {
-        return Some(entry.clone());
-    }
-    if let Some(first) = changed.first() {
-        return Some((*first).clone());
-    }
     if let Some(entry) = previous.and_then(|key| after.get(key)) {
         return Some(entry.clone());
     }
-    let mut every: Vec<&Entry> = after.values().filter(|entry| entry.visible()).collect();
-    every.sort_by(|a, b| a.key.cmp(&b.key));
-    best_match(name, every.into_iter()).cloned()
+    let changed: Vec<&Entry> = visible(after)
+        .into_iter()
+        .filter(|entry| before.get(&entry.key) != Some(*entry))
+        .collect();
+    if let Some(entry) = best_match(name, changed.clone()) {
+        return Some(entry);
+    }
+    let new: Vec<&Entry> = changed
+        .into_iter()
+        .filter(|entry| !before.contains_key(&entry.key))
+        .collect();
+    let [only] = new.as_slice() else {
+        return None;
+    };
+    best_match(name, visible(after))
+        .is_none()
+        .then(|| (*only).clone())
 }
 
-/// The entry whose display name names the dependency, compared on letters and digits only.
-fn best_match<'a>(name: &str, entries: impl Iterator<Item = &'a Entry>) -> Option<&'a Entry> {
+/// The entries Apps & Features shows, in key order.
+fn visible(entries: &HashMap<String, Entry>) -> Vec<&Entry> {
+    let mut shown: Vec<&Entry> = entries.values().filter(|entry| entry.visible()).collect();
+    shown.sort_by(|a, b| a.key.cmp(&b.key));
+    shown
+}
+
+/// The entry whose display name contains the dependency's name, compared on letters and digits
+/// only. The closest wins, so an exact name beats a longer one, and a tie goes to the first key.
+fn best_match(name: &str, entries: Vec<&Entry>) -> Option<Entry> {
     let wanted = squash(name);
     if wanted.len() < 3 {
         return None;
     }
     entries
-        .filter(|entry| {
-            entry.name.as_deref().is_some_and(|display| {
-                let display = squash(display);
-                display.contains(&wanted) || (display.len() >= 3 && wanted.contains(&display))
-            })
+        .into_iter()
+        .filter_map(|entry| {
+            let display = squash(entry.name.as_deref()?);
+            display
+                .contains(&wanted)
+                .then(|| (display.len() - wanted.len(), entry))
         })
-        .min_by_key(|entry| entry.name.as_ref().map_or(usize::MAX, String::len))
+        .min_by_key(|(gap, _)| *gap)
+        .map(|(_, entry)| entry.clone())
 }
 
 fn squash(text: &str) -> String {
@@ -301,7 +304,7 @@ mod tests {
         let before = map(&[entry(r"HKLM\x\qBittorrent", "qBittorrent", "5.3.0")]);
         let after = map(&[entry(r"HKLM\x\qBittorrent", "qBittorrent", "5.3.1")]);
         assert_eq!(
-            pick("anything", &before, &after, None)
+            pick("qbittorrent", &before, &after, None)
                 .unwrap()
                 .version
                 .as_deref(),
@@ -334,5 +337,55 @@ mod tests {
         );
         let after = map(&[hidden]);
         assert_eq!(pick("part", &HashMap::new(), &after, None), None);
+    }
+
+    #[test]
+    fn a_bundled_redistributable_never_replaces_the_recorded_entry() {
+        let app = entry(r"HKLM\x\app", "App", "1");
+        let redist = |version| entry(r"HKLM\x\{VC}", "Visual C++ Redistributable", version);
+        let before = map(&[app.clone(), redist("14.1")]);
+        let after = map(&[app, redist("14.2")]);
+        assert_eq!(
+            pick("zzz", &before, &after, Some(r"HKLM\x\app"))
+                .unwrap()
+                .key,
+            r"HKLM\x\app"
+        );
+        // With nothing recorded, an unrelated update is no evidence at all.
+        assert_eq!(pick("zzz", &before, &after, None), None);
+    }
+
+    #[test]
+    fn an_ambiguous_install_picks_nothing() {
+        let after = map(&[
+            entry(r"HKLM\x\{A}", "Alpha", "1"),
+            entry(r"HKLM\x\{B}", "Beta", "1"),
+        ]);
+        assert_eq!(pick("gamma", &HashMap::new(), &after, None), None);
+
+        // A reinstall that changed nothing is not attributed by name.
+        let same = map(&[entry(r"HKLM\x\Gamma", "Gamma", "1")]);
+        assert_eq!(pick("gamma", &same, &same, None), None);
+
+        // A lone new entry while the named program sits unchanged is likelier a bundled extra.
+        let mut after = same.clone();
+        after.extend(map(&[entry(r"HKLM\x\{VC}", "Redistributable", "14")]));
+        assert_eq!(pick("gamma", &same, &after, None), None);
+    }
+
+    #[test]
+    fn a_shorter_name_inside_the_dependencys_never_matches() {
+        use super::existing;
+        let git = entry(r"HKLM\x\Git_is1", "Git", "2.47");
+        let entries = map(&[
+            git.clone(),
+            entry(r"HKLM\x\{GHD}", "GitHub CLI Desktop Helper", "1"),
+            entry(r"HKLM\x\{GH}", "GitHub CLI", "2.60"),
+        ]);
+        assert_eq!(
+            existing("github-cli", &entries, None).unwrap().key,
+            r"HKLM\x\{GH}"
+        );
+        assert_eq!(existing("github-cli", &map(&[git]), None), None);
     }
 }
