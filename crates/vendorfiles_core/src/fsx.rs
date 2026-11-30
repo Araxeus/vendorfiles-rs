@@ -68,6 +68,26 @@ pub fn join_normalized(base: &Path, parts: &[&str]) -> PathBuf {
     normalize(Path::new(&joined))
 }
 
+/// `path` as a plain relative path with `/` separators, or `None` when it could reach outside
+/// the folder it is joined to.
+///
+/// `./bin/tool`, `/bin/tool`, `bin\tool` and `bin//tool` all read as `bin/tool`, because none
+/// of them changes where anything lands. A `..` segment, a colon (a drive letter or an NTFS
+/// stream), and a path with nothing left after normalising are refused.
+#[must_use]
+pub fn safe_relative(path: &str) -> Option<String> {
+    let mut segments = Vec::new();
+    for segment in path.split(['/', '\\']) {
+        match segment {
+            "" | "." => {}
+            ".." => return None,
+            _ if segment.contains(':') => return None,
+            _ => segments.push(segment),
+        }
+    }
+    (!segments.is_empty()).then(|| segments.join("/"))
+}
+
 /// Where a declared path lands, given the folder it belongs to.
 ///
 /// A relative path hangs off `folder`, which is the ordinary case and keeps a checked-in project
@@ -464,6 +484,26 @@ async fn write_bytes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_safe_relative_path_is_normalised_and_one_that_could_escape_is_refused() {
+        use super::safe_relative;
+
+        for (path, plain) in [
+            ("bin/tool", "bin/tool"),
+            ("./bin/tool", "bin/tool"),
+            ("/bin/tool", "bin/tool"),
+            ("bin\\tool", "bin/tool"),
+            ("bin//tool/", "bin/tool"),
+        ] {
+            assert_eq!(safe_relative(path).as_deref(), Some(plain), "for {path}");
+        }
+        for path in [
+            "", ".", "./", "../x", "a/../b", "a\\..\\b", "C:/x", "C:x", "a:b",
+        ] {
+            assert_eq!(safe_relative(path), None, "for {path}");
+        }
+    }
+
     use super::{
         anchor, expand_home, home_dir, is_running_executable, join_normalized, normalize, simplify,
         staged_beside, stream_to_file, write_atomic,

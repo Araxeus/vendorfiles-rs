@@ -725,25 +725,10 @@ fn extraction(
 /// is remains the config's business, and an absolute `vendorFolder` there still puts the whole
 /// dependency wherever you like.
 fn member_path(name: &str, member: &str) -> Result<String> {
-    let refuse = || VendorError::RegistryInvalidEntry {
+    crate::fsx::safe_relative(member).ok_or_else(|| VendorError::RegistryInvalidEntry {
         name: name.to_owned(),
         reason: format!("'{member}' is not a plain relative path"),
-    };
-
-    let mut segments = Vec::new();
-    for segment in member.split(['/', '\\']) {
-        match segment {
-            // A leading, doubled or trailing separator, or a `.`: nothing to add.
-            "" | "." => {}
-            ".." => return Err(refuse()),
-            _ if segment.contains(':') => return Err(refuse()),
-            _ => segments.push(segment),
-        }
-    }
-    if segments.is_empty() {
-        return Err(refuse());
-    }
-    Ok(segments.join("/"))
+    })
 }
 
 /// A folder or pattern member, checked like [`member_path`].
