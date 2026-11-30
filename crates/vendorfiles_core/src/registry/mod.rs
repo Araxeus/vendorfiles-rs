@@ -128,18 +128,13 @@ impl Registry {
 /// miss - being offline should not stop `vendor add owner/repo` from working - so the message is
 /// the caller's to report.
 pub async fn load(refresh: bool) -> Result<Registry> {
-    Registry::parse(&fetch(refresh).await?)
-}
-
-/// The registry text, from the override, the cache, or the network.
-async fn fetch(refresh: bool) -> Result<String> {
     if let Some(source) = std::env::var_os(cache::OVERRIDE) {
-        return from_override(&source).await;
+        return Registry::parse(&from_override(&source).await?);
     }
 
     let Some(directory) = cache::directory() else {
         // Nowhere to cache: fetch and use it for this run only.
-        return download(None).await.map(Fetched::into_text);
+        return Registry::parse(&download(None).await.map(Fetched::into_text)?);
     };
     let file = directory.join("registry.yml");
     let tag = directory.join("registry.etag");
@@ -152,7 +147,7 @@ async fn fetch(refresh: bool) -> Result<String> {
     if action == cache::Action::UseCache
         && let Ok(text) = tokio::fs::read_to_string(&file).await
     {
-        return Ok(text);
+        return Registry::parse(&text);
     }
 
     let etag = match action {
@@ -173,18 +168,41 @@ async fn fetch(refresh: bool) -> Result<String> {
                         source,
                     })?;
             let _ = touch(&file);
-            Ok(text)
+            Registry::parse(&text)
         }
         Ok(Fetched {
             text: Some(text),
             etag,
-        }) => {
-            store(&directory, &file, &tag, &text, etag.as_deref()).await;
-            Ok(text)
-        }
+        }) => accept(&directory, &file, &tag, &text, etag.as_deref()).await,
         // A failed fetch falls back to whatever is on disk, however old: a registry that cannot be
         // reached should slow nobody down.
-        Err(error) => tokio::fs::read_to_string(&file).await.map_err(|_| error),
+        Err(error) => {
+            let text = tokio::fs::read_to_string(&file).await.map_err(|_| error)?;
+            Registry::parse(&text)
+        }
+    }
+}
+
+/// Parses a freshly fetched registry and caches it only when it parses.
+///
+/// A registry that does not parse leaves the last good copy and its `ETag` alone, and the run
+/// uses that copy. With no copy on disk, the parse error is the answer.
+async fn accept(
+    directory: &Path,
+    file: &Path,
+    tag: &Path,
+    text: &str,
+    etag: Option<&str>,
+) -> Result<Registry> {
+    match Registry::parse(text) {
+        Ok(registry) => {
+            store(directory, file, tag, text, etag).await;
+            Ok(registry)
+        }
+        Err(error) => {
+            let cached = tokio::fs::read_to_string(file).await.map_err(|_| error)?;
+            Registry::parse(&cached)
+        }
     }
 }
 
@@ -435,6 +453,57 @@ programs:
             "version: 1\nprograms: {}\n"
         );
         assert!(std::fs::metadata(&file).unwrap().modified().unwrap() >= before);
+    }
+
+    #[tokio::test]
+    async fn a_fetched_registry_that_does_not_parse_leaves_the_last_good_copy_and_etag() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("registry.yml");
+        let tag = dir.path().join("registry.etag");
+        std::fs::write(&file, REGISTRY).unwrap();
+        std::fs::write(&tag, "\"good\"").unwrap();
+
+        let registry = super::accept(
+            dir.path(),
+            &file,
+            &tag,
+            "not: [a, registry",
+            Some("\"bad\""),
+        )
+        .await
+        .expect("the last good copy is used");
+        assert!(registry.find("fd").is_some());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), REGISTRY);
+        assert_eq!(std::fs::read_to_string(&tag).unwrap(), "\"good\"");
+
+        // A registry that parses replaces both.
+        super::accept(
+            dir.path(),
+            &file,
+            &tag,
+            "version: 1\nprograms: {}\n",
+            Some("\"new\""),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "version: 1\nprograms: {}\n"
+        );
+        assert_eq!(std::fs::read_to_string(&tag).unwrap(), "\"new\"");
+    }
+
+    #[tokio::test]
+    async fn a_registry_that_does_not_parse_with_nothing_cached_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("registry.yml");
+        let tag = dir.path().join("registry.etag");
+        assert!(
+            super::accept(dir.path(), &file, &tag, "not: [a", None)
+                .await
+                .is_err()
+        );
+        assert!(!file.exists());
     }
 
     #[test]
