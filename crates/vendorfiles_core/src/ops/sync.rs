@@ -6,7 +6,7 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
-use crate::error::{Result, VendorError};
+use crate::error::Result;
 use crate::model::Dependency;
 use crate::ops::install::{Prepared, clear_previous, download};
 use crate::ops::{InstallOptions, Mode, Session};
@@ -184,7 +184,7 @@ impl Session {
         bumps: &mut Vec<Bump>,
     ) -> Result<()> {
         while let Some(task) = tasks.pop_front() {
-            let prepared = task.await.map_err(|e| VendorError::Http(e.to_string()))??;
+            let prepared = crate::joined(task.await)??;
 
             // A traversal reports only what it affects. `vendor list` shows the rest.
             if !prepared.needs_update {

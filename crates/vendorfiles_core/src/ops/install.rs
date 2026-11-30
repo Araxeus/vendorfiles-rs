@@ -830,7 +830,7 @@ async fn run_installer(
     let name = dependency.name.clone();
     let release = version.to_owned();
     let previous = previous.and_then(|lock| lock.installed.clone());
-    let outcome = tokio::task::spawn_blocking(move || {
+    let outcome = crate::blocking(move || {
         installer::install(
             &name,
             &path,
@@ -840,15 +840,11 @@ async fn run_installer(
             previous.as_ref(),
         )
     })
-    .await
-    .map_err(|error| VendorError::Http(error.to_string()))??;
+    .await??;
     let config = workspace.file.settings.path.clone();
     let (dependency_name, recorded) = (dependency.name.clone(), outcome.clone());
-    let owned = tokio::task::spawn_blocking(move || {
-        installer::record(&config, &dependency_name, &recorded)
-    })
-    .await
-    .map_err(|error| VendorError::Http(error.to_string()))??;
+    let owned =
+        crate::blocking(move || installer::record(&config, &dependency_name, &recorded)).await??;
     let installed = &outcome.installed;
     let shown = installed.shown().unwrap_or(&dependency.name);
     let stays = if owned || !installed.is_tracked() {
@@ -1532,9 +1528,8 @@ async fn read_remotely(
 
     let destination = extracted.to_path_buf();
     let wanted = wanted.to_vec();
-    let reading = tokio::task::spawn_blocking(move || {
-        remote_zip::extract_members(source, &destination, &wanted)
-    });
+    let reading =
+        crate::blocking(move || remote_zip::extract_members(source, &destination, &wanted));
     // Ends when the blocking task drops the source, and with it the sender.
     let counting = async {
         while let Some(bytes) = arrived.recv().await {
@@ -1597,12 +1592,9 @@ async fn save_and_extract(
     let wanted = wanted.to_vec();
     progress.status(format!("extracting {archive_name}"));
     let name = archive_name.to_owned();
-    tokio::task::spawn_blocking(move || {
-        archive::extract_members(&archive_path, &extract_target, &wanted)
-    })
-    .await
-    .map_err(|e| VendorError::Http(e.to_string()))?
-    .map_err(|source| cannot_extract(&name, source))
+    crate::blocking(move || archive::extract_members(&archive_path, &extract_target, &wanted))
+        .await?
+        .map_err(|source| cannot_extract(&name, source))
 }
 
 /// The reference's wording for an archive that would not open, over the reason it would not.

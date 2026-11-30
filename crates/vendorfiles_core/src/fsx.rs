@@ -220,7 +220,7 @@ pub fn is_running_executable(path: &Path) -> bool {
 pub async fn replace_running_executable(staged: &Path) -> Result<()> {
     let staged = staged.to_path_buf();
     let display = staged.display().to_string();
-    tokio::task::spawn_blocking(move || {
+    crate::blocking(move || {
         // `self-replace` does not document what it does with permissions, so the staged file is
         // given the mode of the binary it is about to become rather than whatever it inherited
         // from the archive or the temporary directory.
@@ -230,8 +230,7 @@ pub async fn replace_running_executable(staged: &Path) -> Result<()> {
         let _ = std::fs::remove_file(&staged);
         outcome
     })
-    .await
-    .map_err(|joined| VendorError::Http(joined.to_string()))?
+    .await?
     .map_err(|source| VendorError::SaveFailed {
         path: display,
         source,

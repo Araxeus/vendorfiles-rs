@@ -395,9 +395,7 @@ pub async fn uninstall(
 ) -> Result<Removal> {
     let owner = Owner::new(config, name)?;
     let name = name.to_owned();
-    tokio::task::spawn_blocking(move || uninstall_with(&owner, &name, &installed, keep, remove))
-        .await
-        .map_err(|error| VendorError::Http(error.to_string()))?
+    crate::blocking(move || uninstall_with(&owner, &name, &installed, keep, remove)).await?
 }
 
 fn uninstall_with(

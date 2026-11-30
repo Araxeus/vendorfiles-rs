@@ -119,9 +119,8 @@ impl Fetched {
         let wanted: Vec<String> = pairs.iter().map(|(member, _)| member.clone()).collect();
         let (archive, target, name) = (self.path.clone(), extracted.clone(), self.name.clone());
         progress.status(format!("extracting {name}"));
-        tokio::task::spawn_blocking(move || archive::extract_members(&archive, &target, &wanted))
-            .await
-            .map_err(|e| VendorError::Http(e.to_string()))?
+        crate::blocking(move || archive::extract_members(&archive, &target, &wanted))
+            .await?
             .map_err(|source| cannot_extract(&name, source))?;
         place_members(&extracted, pairs, version, folder).await
     }
@@ -193,9 +192,8 @@ async fn plan(
     for archive in &selections.archives {
         let fetched = fetch(github, dependency, archive, version, progress).await?;
         let path = fetched.path.clone();
-        let members = tokio::task::spawn_blocking(move || archive::members(&path))
-            .await
-            .map_err(|e| VendorError::Http(e.to_string()))?
+        let members = crate::blocking(move || archive::members(&path))
+            .await?
             .map_err(|source| cannot_extract(&fetched.name, source))?;
         matched
             .archives

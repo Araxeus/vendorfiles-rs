@@ -701,6 +701,9 @@ pub enum VendorError {
 
     #[error("{0}")]
     Http(String),
+
+    #[error("a background task was cancelled before it finished")]
+    TaskFailed,
 }
 
 impl From<std::io::Error> for VendorError {
