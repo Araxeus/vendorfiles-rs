@@ -604,7 +604,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    administrator's hive. vendor then finds no Apps & Features entry and warns that it cannot
    track the install.
    Running an installer runs downloaded code, so only the user's own config runs one by default.
-   That is the config `-c` names or `DEFAULT_VENDOR_CONFIG` points at
+   That is the config `-c` names, or `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at
    (`ConfigFileSettings::personal`). A config found by
    searching needs `--trust`, so `git clone && vendor sync` runs no installer.
    A lockfile travels with its project, so it never authorizes anything destructive outside the

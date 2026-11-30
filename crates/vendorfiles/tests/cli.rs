@@ -2933,7 +2933,11 @@ fn trust_or_the_users_own_config_passes_the_gate() {
     let named = vendor(dir.path(), &["-c", ".", "sync"]);
     let elsewhere = tempfile::tempdir().unwrap();
     let fallback = vendor_with_default_config(elsewhere.path(), dir.path(), &["sync"]);
-    for out in [allowed, named, fallback] {
+    let pointed = command(elsewhere.path(), &["sync"])
+        .env("VENDOR_CONFIG", dir.path())
+        .output()
+        .expect("running the vendor binary");
+    for out in [allowed, named, fallback, pointed] {
         // Past the gate, the download to a closed port is what fails.
         assert!(!stderr(&out).contains(REFUSED), "{}", stderr(&out));
         assert_eq!(code(&out), 1);

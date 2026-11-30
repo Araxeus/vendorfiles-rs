@@ -41,8 +41,8 @@ pub struct ConfigFileSettings {
     pub format: ConfigFormat,
     pub path: PathBuf,
     pub final_newline: String,
-    /// The user's own config: the one `-c` named or `DEFAULT_VENDOR_CONFIG` points at. Only this
-    /// one runs installers without `--trust`, so a cloned project cannot.
+    /// The user's own config: the one `-c` names, or `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG`
+    /// points at. Only this one is trusted without `--trust`, so a cloned project is not.
     pub personal: bool,
 }
 
@@ -227,6 +227,10 @@ impl Workspace {
 /// `DEFAULT_VENDOR_CONFIG` as a last resort.
 async fn discover(config_location: Option<&str>) -> Result<(PathBuf, String, bool)> {
     let explicit = config_location.is_some_and(|location| !location.is_empty());
+    // Without `-c`, a set `VENDOR_CONFIG` is where the search starts, so what it finds is the
+    // config the user pointed at.
+    let chosen =
+        explicit || std::env::var_os("VENDOR_CONFIG").is_some_and(|value| !value.is_empty());
     let start = resolve_start_path(config_location);
     let folder = real_path(&start)?;
     let (path, text) = match find_config_file(&folder).await {
@@ -241,7 +245,7 @@ async fn discover(config_location: Option<&str>) -> Result<(PathBuf, String, boo
         }
     };
     // Running from the home folder finds the global config by searching, and it is still yours.
-    let personal = explicit
+    let personal = chosen
         || matches!(
             default_config_file().await,
             Ok(Some((default, _))) if same_file(&default, &path)

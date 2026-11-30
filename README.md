@@ -1771,9 +1771,9 @@ vendorConfig:
 ```
 
 Running an installer runs code from the internet, so vendor only runs installers from your own
-config, which is the one `-c` names or the one `DEFAULT_VENDOR_CONFIG` points at. A config vendor
-finds by searching, like one in a project you cloned, needs `--trust` on `sync`,
-`update` or `install`.
+config, which is the one `-c` names or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points
+at. A config vendor finds by searching, like one in a project you cloned, needs `--trust` on
+`sync`, `update` or `install`.
 
 The same flag lets such a config write outside its own folder. Without it, a cloned project's
 `vendorFolder`, outputs, `singleLockfile` and lockfile `savePath` must stay inside the folder that
