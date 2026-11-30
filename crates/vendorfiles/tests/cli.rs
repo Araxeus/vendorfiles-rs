@@ -912,10 +912,6 @@ fn dry_run_flags_refuse_what_they_cannot_do() {
             "can't be combined with --dry-run",
         ),
         (
-            vec!["update", "tool", "--pr"],
-            "--pr summarises a whole-project update, so it can't be combined with names",
-        ),
-        (
             vec!["add", "--list", "--dry-run"],
             "--list only searches the registry",
         ),
@@ -3338,6 +3334,16 @@ fn pr_describes_the_bumps_made_before_a_failure() {
 fn pr_prints_the_body_alone() {
     let (dir, _base) = project_behind();
     let out = vendor(dir.path(), &["update", "--no-install", "--pr"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let body = stdout(&out);
+    assert!(body.starts_with("* Bump [tool]("), "{body:?}");
+    assert!(body.ends_with("from ❌ 1 to ✅ 2"), "{body:?}");
+}
+
+#[test]
+fn pr_with_names_describes_only_those_dependencies() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "tool", "--no-install", "--pr"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let body = stdout(&out);
     assert!(body.starts_with("* Bump [tool]("), "{body:?}");

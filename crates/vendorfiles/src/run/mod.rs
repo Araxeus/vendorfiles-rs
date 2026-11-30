@@ -13,7 +13,7 @@ use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::progress::Reporter;
 use vendorfiles_core::{
-    GitHubClient, InstallOptions, InstallPlan, Mode, Session, SyncOptions, Workspace, auth,
+    GitHubClient, InstallOptions, InstallPlan, Mode, Output, Session, SyncOptions, Workspace, auth,
 };
 
 use crate::cli::{Cli, Command, ConfigCommand};
@@ -106,12 +106,17 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         return result;
     }
 
-    // Set before the session builds its display: `--pr` means stdout is a machine-readable
-    // summary, so nothing should animate.
-    vendorfiles_core::ui::set_pr_mode(flags.pr);
-    let json = flags.json;
-    vendorfiles_core::ui::set_json_mode(json);
-    trust::allow_asking(cli.plain, flags.pr || json);
+    let output = if flags.json {
+        Output::Json
+    } else if flags.pr {
+        Output::Pr
+    } else {
+        Output::Human
+    };
+    // Set before the session builds its display: `--pr` and `--json` mean stdout is a
+    // machine-readable summary, so nothing should animate.
+    vendorfiles_core::ui::set_quiet(output != Output::Human);
+    trust::allow_asking(cli.plain, output != Output::Human);
 
     let config_location = cli.config;
     let workspace = match Workspace::load(config_location.as_deref()).await {
@@ -151,15 +156,20 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Session::new(github, workspace)
     };
     session.trust |= flags.trust;
+    session.output = output;
 
     let outcome = run_command(&mut session, cli.command).await;
     // Printed on failure too: the changes made before it are already in the config.
-    if json {
-        let mut report = serde_json::json!({ "changes": session.changes });
-        if let Err(error) = &outcome {
-            report["error"] = error.to_string().into();
+    match session.output {
+        Output::Json => {
+            let mut report = serde_json::json!({ "changes": session.changes });
+            if let Err(error) = &outcome {
+                report["error"] = error.to_string().into();
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        Output::Pr => report::print_pull_request_body(&session.changes),
+        Output::Human => {}
     }
 
     let already_said = outcome

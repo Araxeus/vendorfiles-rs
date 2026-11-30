@@ -57,7 +57,7 @@ pub use model::{
     Dependency, FileEntry, FileTarget, RawDependency, Repository, Source, VendorConfig,
 };
 pub use ops::{
-    InstallOptions, InstallPlan, Mode, PlannedDownload, Session, SyncOptions, UninstallPlan,
+    InstallOptions, InstallPlan, Mode, Output, PlannedDownload, Session, SyncOptions, UninstallPlan,
 };
 
 /// `bytes` as lowercase hex, for digests.

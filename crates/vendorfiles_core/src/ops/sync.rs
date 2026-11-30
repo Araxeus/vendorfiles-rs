@@ -40,24 +40,6 @@ struct Plan {
     progress: Arc<progress::Dependency>,
 }
 
-/// What `commit` needs to know about a dependency after its `Prepared` has been consumed.
-#[derive(Debug)]
-struct BumpCandidate {
-    name: String,
-    url: String,
-    old_version: Option<String>,
-    tracked: bool,
-}
-
-/// One dependency that moved to a new version.
-#[derive(Debug, Clone)]
-struct Bump {
-    name: String,
-    url: String,
-    old_version: String,
-    new_version: String,
-}
-
 type DownloadTask = JoinHandle<Result<Prepared>>;
 
 impl Session {
@@ -106,8 +88,7 @@ impl Session {
         };
 
         // Closed before any error leaves, so the outcome rows print above it.
-        let mut bumps = Vec::new();
-        let outcome = self.run_plans(plans, &options, &mut bumps).await;
+        let outcome = self.run_plans(plans, &options).await;
         self.progress.end();
         let outcome = match outcome {
             Ok(stale) if options.mode == Mode::Install => {
@@ -118,22 +99,11 @@ impl Session {
         if outcome.as_ref().is_ok_and(|stale| !stale) {
             ui::info(nothing_changed(&options, locked));
         }
-
-        // Printed on failure too: the bumps before it are already in the config.
-        if ui::pr_mode() && !bumps.is_empty() {
-            print_pull_request_body(&bumps);
-        }
         outcome.map(|_| ())
     }
 
-    /// Runs the three passes, adding the version bumps they made to `bumps`, and returns whether
-    /// anything was stale.
-    async fn run_plans(
-        &mut self,
-        plans: Vec<Plan>,
-        options: &SyncOptions,
-        bumps: &mut Vec<Bump>,
-    ) -> Result<bool> {
+    /// Runs the three passes and returns whether anything was stale.
+    async fn run_plans(&mut self, plans: Vec<Plan>, options: &SyncOptions) -> Result<bool> {
         let versions = futures_util::future::join_all(
             plans
                 .iter()
@@ -198,7 +168,7 @@ impl Session {
         }
 
         let mut tasks = self.spawn_downloads(prepared, &alone);
-        let committed = self.commit_in_order(&mut tasks, bumps).await;
+        let committed = self.commit_in_order(&mut tasks).await;
         if committed.is_err() {
             cancel(&tasks);
         }
@@ -208,11 +178,7 @@ impl Session {
     /// Awaits each download in config order and commits it, stopping at the first error.
     ///
     /// Tasks not yet reached stay in `tasks`, so the caller can cancel them.
-    async fn commit_in_order(
-        &mut self,
-        tasks: &mut VecDeque<DownloadTask>,
-        bumps: &mut Vec<Bump>,
-    ) -> Result<()> {
+    async fn commit_in_order(&mut self, tasks: &mut VecDeque<DownloadTask>) -> Result<()> {
         while let Some(task) = tasks.pop_front() {
             let prepared = crate::joined(task.await)??;
 
@@ -222,9 +188,7 @@ impl Session {
                 continue;
             }
 
-            let candidate = BumpCandidate::of(&prepared);
-            let new_version = self.commit(prepared).await?;
-            bumps.extend(candidate.into_bump(new_version));
+            self.commit(prepared).await?;
         }
         Ok(())
     }
@@ -271,35 +235,6 @@ impl Session {
                 })
             })
             .collect()
-    }
-}
-
-impl BumpCandidate {
-    fn of(prepared: &Prepared) -> Self {
-        Self {
-            name: prepared.dependency.name.clone(),
-            url: prepared.dependency.link().into_owned(),
-            old_version: prepared.dependency.version.clone(),
-            tracked: prepared.options.should_update && prepared.options.mode != Mode::Outdated,
-        }
-    }
-
-    /// The bump line for this dependency, if it actually moved.
-    fn into_bump(self, new_version: Option<String>) -> Option<Bump> {
-        if !self.tracked {
-            return None;
-        }
-        let old = self.old_version.filter(|v| !v.is_empty())?;
-        let new = new_version.filter(|v| !v.is_empty())?;
-        if old == new {
-            return None;
-        }
-        Some(Bump {
-            name: self.name,
-            url: self.url,
-            old_version: old,
-            new_version: new,
-        })
     }
 }
 
@@ -356,21 +291,6 @@ fn cancel(tasks: &VecDeque<DownloadTask>) {
     for task in tasks {
         task.abort();
     }
-}
-
-/// Writes the `--pr` summary to stdout, without a trailing newline.
-fn print_pull_request_body(bumps: &[Bump]) {
-    let body = bumps
-        .iter()
-        .map(|bump| {
-            format!(
-                "* Bump [{}]({}) from ❌ {} to ✅ {}",
-                bump.name, bump.url, bump.old_version, bump.new_version
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    crate::progress::print_raw(body.as_bytes());
 }
 
 #[cfg(test)]

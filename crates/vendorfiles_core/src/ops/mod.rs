@@ -38,11 +38,25 @@ pub struct Session {
     /// What each `url` dependency's lookup found this run, by name, so the values that came with
     /// a version need no second request.
     pub(crate) found: std::sync::Mutex<std::collections::HashMap<String, crate::url_source::Found>>,
-    /// Version moves this run made or found, in config order. Filled only in `--json` mode.
+    /// What the caller prints once the run ends.
+    pub output: Output,
+    /// Version moves this run made or found, in config order.
     pub changes: Vec<Change>,
 }
 
-/// One dependency whose version moved, or would move, as `--json` prints it.
+/// What a run's caller prints once the run ends, besides the progress rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Output {
+    /// Rows and messages for a person.
+    #[default]
+    Human,
+    /// The changes as JSON. Each change carries its release link and date.
+    Json,
+    /// The changes as a pull request body.
+    Pr,
+}
+
+/// One dependency whose version moved, or would move.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
@@ -50,6 +64,9 @@ pub struct Change {
     pub name: String,
     /// The repository or `url` the dependency comes from.
     pub source: String,
+    /// Where a person can look the dependency up.
+    #[serde(skip)]
+    pub link: String,
     /// The version in the config before the run. `None` for a new dependency.
     pub from: Option<String>,
     pub to: String,
@@ -75,6 +92,7 @@ impl Session {
             workspace,
             progress: Arc::new(progress),
             found: std::sync::Mutex::default(),
+            output: Output::Human,
             changes: Vec::new(),
         }
     }
