@@ -1,6 +1,6 @@
 [package]
 name = "vendorfiles_core"
-description = "Library powering the vendorfiles CLI: pull files from GitHub repositories and URLs and keep them up to date"
+description = "Internal library of the vendorfiles CLI. It follows the CLI's version and makes no API stability promise"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -21,7 +21,6 @@ rar = ["dep:unrar"]
 # The Windows launcher `bin` copies for each command. Unix builds never reference its shims, so
 # they add nothing there.
 winshim.workspace = true
-arboard.workspace = true
 brotli-decompressor.workspace = true
 bzip2.workspace = true
 fancy-regex.workspace = true
@@ -33,7 +32,6 @@ jsonc-parser.workspace = true
 keyring-core.workspace = true
 lzma-rust2.workspace = true
 octocrab.workspace = true
-open.workspace = true
 ratatui.workspace = true
 regex.workspace = true
 reqwest.workspace = true

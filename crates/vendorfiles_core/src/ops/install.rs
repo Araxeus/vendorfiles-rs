@@ -40,6 +40,7 @@ use crate::url_source::{self, UrlSource};
 
 /// How an install should behave.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct InstallOptions {
     /// Resolve the latest version rather than trusting the configured one.
     pub should_update: bool,
@@ -67,6 +68,7 @@ pub enum Mode {
 ///
 /// Fully owned, so the download stage can be moved onto a task.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Prepared {
     pub dependency: Dependency,
     pub options: InstallOptions,

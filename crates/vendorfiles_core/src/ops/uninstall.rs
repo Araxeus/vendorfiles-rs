@@ -120,6 +120,7 @@ impl Session {
 
 /// What uninstalling a dependency would do.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UninstallPlan {
     pub name: String,
     /// The version the config holds, if any.

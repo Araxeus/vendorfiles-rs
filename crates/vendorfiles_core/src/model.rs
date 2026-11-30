@@ -1491,6 +1491,7 @@ pub enum Source {
 
 /// A dependency with everything the install pipeline needs, owned outright.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Dependency {
     pub name: String,
     pub source: Source,

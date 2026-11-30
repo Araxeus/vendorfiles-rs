@@ -2,8 +2,6 @@
 //!
 //! Resolution order is `GITHUB_TOKEN` → OS keyring → anonymous.
 
-use std::io::{BufRead, Write};
-
 use secrecy::ExposeSecret;
 
 use crate::error::{Result, VendorError};
@@ -411,78 +409,66 @@ pub async fn login_with_token(token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Runs the OAuth device flow, storing the resulting token.
+/// An OAuth device flow waiting for the user to enter its code.
 ///
-/// The prompts follow `gh auth login`. The code goes to the clipboard when one is reachable,
-/// and the verification URL is always printed so a headless session can finish elsewhere.
-///
-/// # Errors
-///
-/// Returns [`VendorError::DeviceFlow`] if the code request or the poll for authorisation fails.
-pub async fn login_with_device_flow() -> Result<()> {
-    let crab = octocrab::Octocrab::builder()
-        .base_uri("https://github.com")
-        .map_err(VendorError::from)?
-        .add_header(reqwest::header::ACCEPT, "application/json".to_owned())
-        .build()
-        .map_err(VendorError::from)?;
-
-    let codes = crab
-        .authenticate_as_device(&OAUTH_CLIENT_ID.into(), std::iter::empty::<&str>())
-        .await
-        .map_err(|e| VendorError::DeviceFlow(e.to_string()))?;
-
-    // On X11 the clipboard empties when its owner drops, so the handle lives until login ends.
-
-    let clipboard = copy_to_clipboard(&codes.user_code);
-    let code = ui::cyan(&codes.user_code);
-    if clipboard.is_some() {
-        println!("One-time code ({code}) copied to clipboard");
-    } else {
-        println!("First copy your one-time code: {code}");
-    }
-
-    // The URL is printed because over SSH or on a headless box the opener can exit cleanly
-    // without showing anything.
-
-    print!(
-        "Press Enter to open {} in your browser...",
-        codes.verification_uri
-    );
-    wait_for_enter();
-    if open::that_detached(&codes.verification_uri).is_err() {
-        ui::warning("Could not open a browser. Visit the URL above on any device.");
-    }
-
-    let auth = codes
-        .poll_until_available(&crab, &OAUTH_CLIENT_ID.into())
-        .await
-        .map_err(|e| VendorError::DeviceFlow(e.to_string()))?;
-
-    drop(clipboard);
-    store(Token::new(auth.access_token.expose_secret())).await;
-    ui::success("Logged in successfully");
-    Ok(())
+/// Core starts and finishes the flow. Showing the code and opening the browser is the caller's.
+pub struct DeviceLogin {
+    crab: octocrab::Octocrab,
+    codes: octocrab::auth::DeviceCodes,
 }
 
-/// Puts `text` on the system clipboard, returning the handle that keeps it there.
-///
-/// Returns `None` when no clipboard is reachable, as over SSH.
-fn copy_to_clipboard(text: &str) -> Option<arboard::Clipboard> {
-    let mut clipboard = arboard::Clipboard::new().ok()?;
-    clipboard.set_text(text).ok()?;
-    Some(clipboard)
+impl DeviceLogin {
+    /// Asks GitHub for a one-time code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VendorError::DeviceFlow`] if GitHub does not hand out a code.
+    pub async fn start() -> Result<Self> {
+        let crab = octocrab::Octocrab::builder()
+            .base_uri("https://github.com")
+            .map_err(VendorError::from)?
+            .add_header(reqwest::header::ACCEPT, "application/json".to_owned())
+            .build()
+            .map_err(VendorError::from)?;
+        let codes = crab
+            .authenticate_as_device(&OAUTH_CLIENT_ID.into(), std::iter::empty::<&str>())
+            .await
+            .map_err(|e| VendorError::DeviceFlow(e.to_string()))?;
+        Ok(Self { crab, codes })
+    }
+
+    /// The code the user types at [`verification_uri`](Self::verification_uri).
+    #[must_use]
+    pub fn user_code(&self) -> &str {
+        &self.codes.user_code
+    }
+
+    /// The page where the user enters the code.
+    #[must_use]
+    pub fn verification_uri(&self) -> &str {
+        &self.codes.verification_uri
+    }
+
+    /// Waits for the user to authorise the code, then stores the token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`VendorError::DeviceFlow`] if the poll for authorisation fails.
+    pub async fn finish(self) -> Result<()> {
+        let auth = self
+            .codes
+            .poll_until_available(&self.crab, &OAUTH_CLIENT_ID.into())
+            .await
+            .map_err(|e| VendorError::DeviceFlow(e.to_string()))?;
+        store(Token::new(auth.access_token.expose_secret())).await;
+        ui::success("Logged in successfully");
+        Ok(())
+    }
 }
 
 /// [`save_token`] off the async runtime, for the same reason as [`resolve_token_async`].
 async fn store(token: Token) {
     let _ = tokio::task::spawn_blocking(move || save_token(&token)).await;
-}
-
-fn wait_for_enter() {
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
 }
 
 #[cfg(test)]

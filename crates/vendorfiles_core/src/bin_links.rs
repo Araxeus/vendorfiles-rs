@@ -131,6 +131,7 @@ pub fn check(name: &str, bin: &[String], outputs: &[String]) -> Result<()> {
 
 /// The rules a host's file system and launchers bring.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::enum_variant_names, reason = "MacOs names the platform")]
 pub enum Os {
     /// Launchers instead of links, and names that match in any case.
     Windows,

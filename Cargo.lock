@@ -4129,6 +4129,7 @@ name = "vendorfiles"
 version = "2.4.0"
 dependencies = [
  "anyhow",
+ "arboard",
  "clap",
  "clap_complete",
  "dialoguer",
@@ -4146,7 +4147,6 @@ name = "vendorfiles_core"
 version = "2.4.0"
 dependencies = [
  "apple-native-keyring-store",
- "arboard",
  "brotli",
  "brotli-decompressor",
  "bzip2",
@@ -4162,7 +4162,6 @@ dependencies = [
  "lzma-rust2",
  "mslnk",
  "octocrab",
- "open",
  "ratatui",
  "regex",
  "reqwest",
