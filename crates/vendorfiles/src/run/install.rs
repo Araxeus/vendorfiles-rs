@@ -1,12 +1,13 @@
 //! `vendor install` - resolve sources and add them to the config.
 
 use anyhow::{Result, bail};
+use vendorfiles_core::config::ConfigDocument;
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::model::{Aliases, DefaultOptions, HashVersionFile, RawDependency};
 use vendorfiles_core::template::{
     is_github_url, is_owner_repo_shorthand, owner_and_name_from_repo_url,
 };
-use vendorfiles_core::{FileEntry, InstallOptions, Session, Workspace, registry, ui};
+use vendorfiles_core::{ConfigFormat, FileEntry, InstallOptions, Session, Workspace, registry, ui};
 
 use crate::{known, source};
 
@@ -253,6 +254,9 @@ pub(super) async fn install_all(
             preview,
         )
         .await?;
+    }
+    if preview.dry_run {
+        super::report::print_nothing_written();
     }
     Ok(())
 }
@@ -764,17 +768,7 @@ async fn report_plan(
     if version.is_some() {
         entry.version.clone_from(&version);
     }
-    let mut wrapper = serde_json::Map::new();
-    wrapper.insert(
-        name.to_owned(),
-        entry
-            .config_value()
-            .map_err(|source| VendorError::SerializeConfig {
-                path: name.to_owned(),
-                message: source.to_string(),
-            })?,
-    );
-    let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(wrapper))?;
+    let rendered = render_entry(&session.workspace, name, &entry)?;
 
     let config = session.workspace.file.display_path();
     match &version {
@@ -783,8 +777,26 @@ async fn report_plan(
     }
     vendorfiles_core::progress::print_out(&rendered);
     super::report::print_details(&plan);
-    super::report::print_nothing_written();
     Ok(())
+}
+
+/// `entry` under `name`, written the way the config's own format would hold it.
+fn render_entry(workspace: &Workspace, name: &str, entry: &RawDependency) -> Result<String> {
+    let settings = &workspace.file.settings;
+    if settings.format == ConfigFormat::Json {
+        let value = entry
+            .config_value()
+            .map_err(|source| VendorError::SerializeConfig {
+                path: name.to_owned(),
+                message: source.to_string(),
+            })?;
+        return Ok(serde_json::to_string_pretty(
+            &serde_json::json!({ name: value }),
+        )?);
+    }
+    let mut document = ConfigDocument::parse(settings.format, "", &settings.path)?;
+    document.upsert_dependency(name, entry)?;
+    Ok(document.render())
 }
 
 #[cfg(test)]
