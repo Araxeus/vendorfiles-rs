@@ -91,6 +91,10 @@ pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) ->
 /// The fonts come from this machine's ownership record, or from the fonts among `files` for an
 /// install from before vendor kept one. Windows keeps a loaded font's file open, so it is
 /// unloaded first. Nothing here fails, since a font that was never registered has nothing to undo.
+#[cfg_attr(
+    not(windows),
+    expect(clippy::missing_const_for_fn, reason = "only Windows unloads fonts")
+)]
 pub fn unregister(owner: &str, config: &Path, files: &[PathBuf]) {
     #[cfg(windows)]
     {
