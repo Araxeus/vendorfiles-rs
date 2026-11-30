@@ -1,80 +1,30 @@
 //! `cargo xtask release` - the Rust counterpart of the reference project's `scripts/release.ts`.
+//!
+//! The tag push hands over to `.github/workflows/release.yml`, which builds the binaries into a
+//! draft GitHub release and publishes the crates to crates.io.
 
 use std::path::Path;
 use std::process::Command;
-use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use dialoguer::{Confirm, Select, theme::ColorfulTheme};
 use semver::Version;
 
-use crate::{gh, sh};
+use crate::sh;
 
-/// What to do once the version is committed and tagged.
-///
-/// Passing any flag makes those three steps non-interactive - the flags given are the steps
-/// taken, and everything else is skipped - so a scripted release never stops on a prompt. With
-/// no flag at all the steps are asked about instead. Choosing the version is a prompt either
-/// way: there is no flag for it, because there is nothing to script it from.
+/// The branch releases are cut from.
+const BRANCH: &str = "main";
+
 #[derive(Args)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct Options {
     /// Push the release commit and its tag to `origin main` without asking.
     #[arg(long)]
     push: bool,
-    /// Run `cargo publish --workspace` without asking. Implies `--push`.
-    #[arg(long)]
-    publish: bool,
-    /// Open a draft GitHub release for the new tag without asking. Implies `--push`: the tag has
-    /// to be on the remote first, or GitHub would create it at the default branch's head
-    /// instead of at the release commit.
-    #[arg(long)]
-    draft_release: bool,
     /// Release even though the working directory is not clean. Only the version bump files
     /// (`Cargo.toml`, `Cargo.lock`, `README.md`) are committed; other changes are left alone.
     #[arg(long)]
     force: bool,
-}
-
-/// The three steps, resolved from the flags or from the answers.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Plan {
-    push: bool,
-    publish: bool,
-    draft_release: bool,
-}
-
-impl Options {
-    /// The plan the flags describe, or `None` when none were passed and the flow should ask.
-    const fn plan(&self) -> Option<Plan> {
-        if !self.push && !self.publish && !self.draft_release {
-            return None;
-        }
-        Some(Plan {
-            // Both of the later steps want the commit on the remote, so asking for one is asking
-            // for the push as well - the same nesting the prompts have.
-            push: true,
-            publish: self.publish,
-            draft_release: self.draft_release,
-        })
-    }
-}
-
-/// Asks about the three steps, skipping the last two when nothing is being pushed.
-fn ask() -> Result<Plan> {
-    if !confirm("push the release commit and tag to origin main?")? {
-        return Ok(Plan {
-            push: false,
-            publish: false,
-            draft_release: false,
-        });
-    }
-    Ok(Plan {
-        push: true,
-        publish: confirm("publish the crates to crates.io?")?,
-        draft_release: confirm("create a draft GitHub release?")?,
-    })
 }
 
 /// A yes/no prompt, where dismissing it cancels the release.
@@ -89,8 +39,8 @@ fn confirm(prompt: &str) -> Result<bool> {
         .context("Release cancelled.")
 }
 
-/// Runs the release flow: clean check, prompts, manifest and README update, format, commit, tag,
-/// and then whichever of push, publish and draft release was asked for.
+/// Runs the release flow: branch and clean checks, prompts, manifest and README update, format,
+/// the CI gate, a dry-run publish, commit, tag, and the push when asked for.
 pub fn run(options: &Options) -> Result<()> {
     let root = sh::workspace_root()?;
 
@@ -98,6 +48,17 @@ pub fn run(options: &Options) -> Result<()> {
     if !options.force && !status.trim().is_empty() {
         bail!("Git working directory is not clean. Please commit changes before bumping version.");
     }
+
+    let branch = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    sh::run(
+        &root,
+        "Fetching origin",
+        "git",
+        &["fetch", "origin", BRANCH],
+    )?;
+    let head = git(&root, &["rev-parse", "HEAD"])?;
+    let upstream = git(&root, &["rev-parse", &format!("origin/{BRANCH}")])?;
+    check_branch(branch.trim(), head.trim(), upstream.trim())?;
 
     let manifest_path = root.join("Cargo.toml");
     let manifest = std::fs::read_to_string(&manifest_path)
@@ -126,12 +87,7 @@ pub fn run(options: &Options) -> Result<()> {
     };
     let new_version = candidates[choice].1.clone();
 
-    let plan = match options.plan() {
-        Some(plan) => plan,
-        None => ask()?,
-    };
-    // Started here rather than at the release step, so the check overlaps the commit and tag.
-    let gh_probe = plan.draft_release.then(gh::probe);
+    let push = options.push || confirm("push the release commit and tag to origin main?")?;
 
     set_version(&mut document, &new_version)?;
     std::fs::write(&manifest_path, document.to_string())
@@ -156,6 +112,21 @@ pub fn run(options: &Options) -> Result<()> {
     )?;
     sh::run(&root, "Formatting sources", "cargo", &["fmt", "--all"])?;
 
+    // Nothing is committed until the release passes the CI gate and packages for crates.io.
+    crate::ci::run()?;
+    sh::run(
+        &root,
+        "Packaging crates (dry run)",
+        "cargo",
+        &[
+            "publish",
+            "--workspace",
+            "--locked",
+            "--dry-run",
+            "--allow-dirty",
+        ],
+    )?;
+
     let tag = format!("v{new_version}");
     // A forced release may have unrelated changes around, which must stay out of the commit.
     let paths: &[&str] = if options.force {
@@ -173,71 +144,40 @@ pub fn run(options: &Options) -> Result<()> {
     sh::run(&root, &format!("Tagging {tag}"), "git", &["tag", &tag])?;
     println!("Committed and tagged version {tag} successfully.");
 
-    finish(&root, plan, &tag, gh_probe)
-}
-
-/// Takes whichever of the three steps the plan asked for, and prints the command for each step it
-/// leaves alone - including a release the probe says `gh` cannot make from here.
-fn finish(
-    root: &Path,
-    plan: Plan,
-    tag: &str,
-    gh_probe: Option<JoinHandle<gh::Status>>,
-) -> Result<()> {
-    // Each skipped step prints its own command as it is passed over, rather than all of them at
-    // the end: a step after it can fail, and the hint is what the user needs either way.
-    if plan.push {
-        sh::run(root, "Pushing commit", "git", &["push", "origin", "main"])?;
-        sh::run(
-            root,
-            "Pushing tag",
-            "git",
-            &["push", "--tags", "origin", "main"],
-        )?;
+    let push_args = push_args(&tag);
+    if push {
+        let args: Vec<&str> = push_args.iter().map(String::as_str).collect();
+        sh::run(&root, &format!("Pushing {BRANCH} and {tag}"), "git", &args)?;
+        println!("The release workflow builds {tag} and publishes the crates once approved.");
     } else {
-        println!("run 'git push origin main && git push --tags origin main' to push changes.");
-    }
-
-    if let Some(probe) = gh_probe {
-        // A panicked probe is indistinguishable from an unusable `gh`, and has the same fallback.
-        match probe.join().unwrap_or(gh::Status::Missing).blocker() {
-            None => sh::run(
-                root,
-                &format!("Creating draft release {tag}"),
-                "gh",
-                &[
-                    "release",
-                    "create",
-                    tag,
-                    "--draft",
-                    "--title",
-                    tag,
-                    "--generate-notes",
-                ],
-            )?,
-            Some(blocker) => println!("{blocker} - {}", draft_release_hint(tag)),
-        }
-    }
-
-    if plan.publish {
-        sh::run(
-            root,
-            "Publishing crates",
-            "cargo",
-            &["publish", "--workspace"],
-        )?;
-    } else {
-        println!("run 'cargo publish --workspace' to publish crates.");
+        println!("run 'git {}' to push the release.", push_args.join(" "));
     }
     Ok(())
 }
 
-/// The `gh` invocation to run by hand, for when this cannot run it.
-fn draft_release_hint(tag: &str) -> String {
-    format!(
-        "run 'gh release create {tag} --draft --title \"{tag}\" --generate-notes' \
-         to create a draft release."
-    )
+/// Fails unless the release is cut from `main` at exactly the commit `origin/main` points to.
+///
+/// A release from another branch would tag a commit that is not on main, and a local main that
+/// has drifted from origin would push a different history than the one CI checked.
+fn check_branch(branch: &str, head: &str, upstream: &str) -> Result<()> {
+    if branch != BRANCH {
+        bail!("releases are cut from {BRANCH}, but {branch} is checked out");
+    }
+    if head != upstream {
+        bail!("{BRANCH} is not in sync with origin/{BRANCH}; pull or push first");
+    }
+    Ok(())
+}
+
+/// Pushes the branch and only the new tag, together or not at all.
+fn push_args(tag: &str) -> Vec<String> {
+    vec![
+        "push".to_owned(),
+        "--atomic".to_owned(),
+        "origin".to_owned(),
+        BRANCH.to_owned(),
+        format!("refs/tags/{tag}"),
+    ]
 }
 
 #[derive(Clone, Copy)]
@@ -386,8 +326,7 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Level, Options, Plan, bump, current_version, draft_release_hint, set_readme_version,
-        set_version,
+        Level, bump, check_branch, current_version, push_args, set_readme_version, set_version,
     };
     use semver::Version;
 
@@ -516,58 +455,19 @@ anyhow = \"1.0\"
     }
 
     #[test]
-    fn no_flag_leaves_the_steps_to_the_prompts() {
-        let options = Options {
-            push: false,
-            publish: false,
-            draft_release: false,
-            force: false,
-        };
-        assert_eq!(options.plan(), None);
+    fn only_main_in_sync_with_origin_is_released() {
+        assert!(check_branch("main", "abc", "abc").is_ok());
+        let error = format!("{:#}", check_branch("feature", "abc", "abc").unwrap_err());
+        assert!(error.contains("feature is checked out"), "{error}");
+        let error = format!("{:#}", check_branch("main", "abc", "def").unwrap_err());
+        assert!(error.contains("not in sync"), "{error}");
     }
 
     #[test]
-    fn a_later_step_brings_the_push_with_it() {
-        let options = Options {
-            push: false,
-            publish: false,
-            draft_release: true,
-            force: false,
-        };
+    fn the_push_names_the_branch_and_only_the_new_tag() {
         assert_eq!(
-            options.plan(),
-            Some(Plan {
-                push: true,
-                publish: false,
-                draft_release: true,
-            })
-        );
-    }
-
-    #[test]
-    fn a_lone_push_flag_skips_the_other_two_steps() {
-        let options = Options {
-            push: true,
-            publish: false,
-            draft_release: false,
-            force: false,
-        };
-        assert_eq!(
-            options.plan(),
-            Some(Plan {
-                push: true,
-                publish: false,
-                draft_release: false,
-            })
-        );
-    }
-
-    #[test]
-    fn the_fallback_hint_quotes_the_release_title() {
-        assert_eq!(
-            draft_release_hint("v2.0.5"),
-            "run 'gh release create v2.0.5 --draft --title \"v2.0.5\" --generate-notes' \
-             to create a draft release."
+            push_args("v2.5.0"),
+            ["push", "--atomic", "origin", "main", "refs/tags/v2.5.0"]
         );
     }
 }

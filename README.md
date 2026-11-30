@@ -2719,10 +2719,11 @@ parity contract.
 | `cargo xtask site`    | Writes the docs site's pages from this README |
 | `cargo xtask release` | Makes a release |
 
-`cargo xtask release` checks that the working tree is clean and asks for the new version. It then
-updates the manifests and the README, formats, commits and tags. It asks up front whether to push,
-run `cargo publish --workspace` and draft a GitHub release. `--push`, `--publish` and
-`--draft-release` answer those questions ahead of time, so a release never stops on a prompt.
+`cargo xtask release` checks that `main` is clean and in sync with `origin`, and asks for the new
+version. It then updates the manifests and the README, formats, runs `cargo xtask ci` and a
+dry-run `cargo publish`, commits and tags. It asks whether to push the commit and the tag, and
+`--push` answers yes ahead of time. The tag starts the release workflow, which builds the binaries
+into a draft GitHub release and, once approved, publishes the crates to crates.io.
 
 ### Docs site
 
