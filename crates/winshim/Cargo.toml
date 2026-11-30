@@ -1,6 +1,6 @@
 [package]
 name = "winshim"
-version = "0.1.0"
+version = "0.1.1"
 description = "A 40 KB Windows launcher that exposes a program, or a .cmd, .bat or .ps1 script, as an .exe command"
 keywords = ["windows", "shim", "launcher", "path", "exe"]
 categories = ["command-line-utilities", "os::windows-apis"]
