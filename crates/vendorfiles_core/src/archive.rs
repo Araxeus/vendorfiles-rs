@@ -894,16 +894,15 @@ fn count_output(written: &mut u64, more: u64, limit: u64) -> std::io::Result<()>
 fn set_mode(out: &Path, mode: Option<u32>) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
-    let mode = match mode {
-        Some(mode) => mode & 0o777,
-        None => {
-            let mut head = [0u8; 4];
-            let read = read_up_to(&mut File::open(out)?, &mut head)?;
-            if !crate::fsx::looks_executable(&head[..read]) {
-                return Ok(());
-            }
-            std::fs::metadata(out)?.permissions().mode() & 0o777 | 0o111
+    let mode = if let Some(mode) = mode {
+        mode & 0o777
+    } else {
+        let mut head = [0u8; 4];
+        let read = read_up_to(&mut File::open(out)?, &mut head)?;
+        if !crate::fsx::looks_executable(&head[..read]) {
+            return Ok(());
         }
+        std::fs::metadata(out)?.permissions().mode() & 0o777 | 0o111
     };
     std::fs::set_permissions(out, std::fs::Permissions::from_mode(mode))
 }
