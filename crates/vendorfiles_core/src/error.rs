@@ -552,12 +552,18 @@ pub enum VendorError {
     #[error("Release asset \"{asset}\" failed to download from {url}")]
     ReleaseAssetDownloadFailed { asset: String, url: String },
 
-    #[error("No releases found matching {regex} in {owner}/{repo}")]
+    /// `searched` is how many of the newest releases were read when the lookup stopped short of
+    /// the oldest, and `0` when it read them all.
+    #[error("No releases found matching {regex} in {owner}/{repo}{}", newest(*.searched))]
     NoMatchingRelease {
         regex: String,
         owner: String,
         repo: String,
+        searched: usize,
     },
+
+    #[error("releaseRegex '{regex}' is not a valid regex: {reason}")]
+    InvalidReleaseRegex { regex: String, reason: String },
 
     // ---- archives ------------------------------------------------------------------
     /// An archive that could not be unpacked, and why.
@@ -848,6 +854,14 @@ pub fn is_rate_limited(status: u16, message: &str) -> bool {
 
 /// Convenience alias used throughout the library.
 pub type Result<T, E = VendorError> = std::result::Result<T, E>;
+
+/// The note under a lookup that stopped before the oldest release.
+fn newest(searched: usize) -> String {
+    if searched == 0 {
+        return String::new();
+    }
+    format!("\nno match in the newest {searched} releases; older ones were not searched")
+}
 
 #[cfg(test)]
 mod tests {

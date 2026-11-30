@@ -167,13 +167,20 @@ formats share one validation path and one set of error messages.
 
 ```rust
 pub struct GitHubClient {
-    api: octocrab::Octocrab,   // REST: releases, commits, search
-    http: reqwest::Client,     // streaming: raw contents + release assets
+    rest: octocrab::Octocrab,  // REST: releases, commits, search
+    api: reqwest::Client,      // JSON the typed calls do not cover; counted against the quota
+    download: reqwest::Client, // every byte download: no credentials, no gzip decoding
     token: Option<Token>,      // redacted in Debug
     releases: Mutex<IndexMap<ReleaseKey, Arc<OnceCell<Arc<Release>>>>>,
     warned: Once,              // the rate-limit warning fires at most once
 }
 ```
+
+Both reqwest clients have connect and read timeouts and refuse a redirect from `https` to
+`http`. `send` adds the token only for GitHub's own roots, and charges every request to the API
+root against the quota. An anonymous run downloads release assets from `browser_download_url`,
+which is not metered, and every asset download is checked against the `sha256` digest GitHub
+publishes for it, when there is one.
 
 `reqwest` is built with `rustls-no-provider` and `github::http` installs `ring` as the process
 provider. Its `rustls` feature would hard-wire aws-lc-rs, compiling a second crypto backend

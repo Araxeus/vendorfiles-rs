@@ -1118,9 +1118,15 @@ async fn download_release_file(
             unreachable!("extraction_pairs returns None only for Rename");
         };
         // The asset itself is the file, so all of it is wanted.
-        let response = fetch_asset(github, dependency, repo, &asset, version).await?;
+        let (response, digest) = fetch_asset(github, dependency, repo, &asset, version).await?;
         let save_path = anchor(folder, replace_version(output, version).as_str());
         save(response, &save_path, progress).await?;
+        if let Some(digest) = &digest
+            && let Err(error) = url_source::verify(&save_path, digest, &asset).await
+        {
+            let _ = tokio::fs::remove_file(&save_path).await;
+            return Err(error);
+        }
         return Ok(vec![save_path]);
     };
 
@@ -1431,17 +1437,23 @@ pub(crate) fn archive_name(url: &str) -> String {
     name
 }
 
-/// Starts a streaming download of one of a dependency's release assets.
+/// Starts a streaming download of one of a dependency's release assets, with the digest GitHub
+/// publishes for it.
 async fn fetch_asset(
     github: &GitHubClient,
     dependency: &Dependency,
     repo: &Repository,
     asset: &str,
     version: &str,
-) -> Result<reqwest::Response> {
-    github
-        .download_release_asset(repo, asset, version, dependency.release_regex.as_deref())
-        .await
+) -> Result<(reqwest::Response, Option<url_source::Checksum>)> {
+    let regex = dependency.release_regex.as_deref();
+    let digest = github
+        .release_asset_digest(repo, asset, version, regex)
+        .await?;
+    let response = github
+        .download_release_asset(repo, asset, version, regex)
+        .await?;
+    Ok((response, digest))
 }
 
 /// Pulls the wanted members straight out of the asset over HTTP range requests.
@@ -1527,8 +1539,8 @@ async fn download_and_extract(
     // Said again because the range route may have set its own status before handing the work
     // back: what happens next is a download, and the line has to say so.
     progress.status(format!("downloading {asset}"));
-    let response = fetch_asset(github, dependency, repo, asset, version).await?;
-    save_and_extract(response, asset, wanted, temp, None, progress).await
+    let (response, digest) = fetch_asset(github, dependency, repo, asset, version).await?;
+    save_and_extract(response, asset, wanted, temp, digest.as_ref(), progress).await
 }
 
 /// Saves an archive into `temp` under `archive_name` and extracts the wanted members into

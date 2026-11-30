@@ -278,6 +278,7 @@ mod tests {
             regex: "^v".to_owned(),
             owner: "o".to_owned(),
             repo: "r".to_owned(),
+            searched: 0,
         }));
 
         // Failures, every one of which used to come back as "could not find a version" and
