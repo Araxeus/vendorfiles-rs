@@ -145,7 +145,7 @@ pub fn refresh(folder: &Path) {
 fn listed_name(owner: &str, font: &Path) -> String {
     use sha2::{Digest, Sha256};
 
-    let path = Sha256::digest(path_key(font));
+    let path = crate::hex(&Sha256::digest(path_key(font)));
     let stem = font
         .file_stem()
         .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
@@ -154,7 +154,7 @@ fn listed_name(owner: &str, font: &Path) -> String {
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| ext.eq_ignore_ascii_case("otf") || ext.eq_ignore_ascii_case("otc"));
     format!(
-        "{owner}: {stem} [{path:x}] ({})",
+        "{owner}: {stem} [{path}] ({})",
         if opentype { "OpenType" } else { "TrueType" }
     )
 }

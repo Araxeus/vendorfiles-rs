@@ -428,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn a_shorter_name_inside_the_dependencys_never_matches() {
+    fn a_shorter_name_inside_the_dependency_name_never_matches() {
         use super::existing;
         let git = entry(r"HKLM\x\Git_is1", "Git", "2.47");
         let entries = map(&[
