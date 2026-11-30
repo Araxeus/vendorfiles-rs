@@ -217,24 +217,44 @@ impl<'de> Deserialize<'de> for Placed {
     }
 }
 
+/// What one file spec writes into the dependency folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileOutput {
+    /// The downloaded file itself, saved at this path.
+    File(String),
+    /// Archive members, as member→output pairs.
+    Members(Vec<(String, String)>),
+}
+
 impl FileTarget {
-    /// The archive members this target selects, as input→output pairs.
-    ///
-    /// Returns `None` for [`FileTarget::Rename`], which is not an extraction.
+    /// What this target writes.
     #[must_use]
-    pub fn extraction_pairs(&self) -> Option<Vec<(String, String)>> {
+    pub fn output(&self) -> FileOutput {
         match self {
-            Self::Rename(_) => None,
-            Self::ExtractList(list) => Some(list.iter().map(|e| (e.clone(), e.clone())).collect()),
-            Self::ExtractMap(map) => {
-                Some(map.iter().map(|(i, o)| (i.clone(), o.clone())).collect())
+            Self::Rename(output) => FileOutput::File(output.clone()),
+            Self::ExtractList(list) => {
+                FileOutput::Members(list.iter().map(|e| (e.clone(), e.clone())).collect())
             }
-            Self::Selected(declared) => Some(
+            Self::ExtractMap(map) => {
+                FileOutput::Members(map.iter().map(|(i, o)| (i.clone(), o.clone())).collect())
+            }
+            Self::Selected(declared) => FileOutput::Members(
                 declared
                     .values()
                     .flat_map(|matched| matched.iter().map(|(i, o)| (i.clone(), o.clone())))
                     .collect(),
             ),
+        }
+    }
+
+    /// The archive members this target selects, as input→output pairs.
+    ///
+    /// Returns `None` for [`FileTarget::Rename`], which is not an extraction.
+    #[must_use]
+    pub fn extraction_pairs(&self) -> Option<Vec<(String, String)>> {
+        match self.output() {
+            FileOutput::File(_) => None,
+            FileOutput::Members(pairs) => Some(pairs),
         }
     }
 }
@@ -307,6 +327,32 @@ fn asset_pattern_problem(entry: &FileEntry) -> Option<(&str, String)> {
 pub struct FileSpec {
     pub input: String,
     pub output: FileTarget,
+}
+
+/// Where one file spec downloads from.
+#[derive(Debug, Clone, Copy)]
+pub enum Fetch<'a> {
+    /// A file in the repository tree.
+    RepoFile(&'a Repository),
+    /// A folder or pattern in the repository tree.
+    RepoSelection(&'a Repository),
+    /// An asset of the release.
+    ReleaseAsset(&'a Repository),
+    /// A file at a `url`.
+    Url(&'a UrlSource),
+}
+
+impl<'a> Fetch<'a> {
+    /// Classifies `input` for a dependency downloading from `source`.
+    #[must_use]
+    pub fn of(source: &'a Source, input: &str) -> Self {
+        match source {
+            Source::Url(url) => Self::Url(url),
+            Source::GitHub(repo) if is_selection(input) => Self::RepoSelection(repo),
+            Source::GitHub(repo) if is_release_path(input) => Self::ReleaseAsset(repo),
+            Source::GitHub(repo) => Self::RepoFile(repo),
+        }
+    }
 }
 
 /// Flattens a `files` array into ordered input→output pairs. Archive member maps for
@@ -1538,6 +1584,15 @@ impl Dependency {
     #[must_use]
     pub fn link(&self) -> Cow<'_, str> {
         browsable_url(&self.repository)
+    }
+
+    /// The dependency's file specs, each with where it downloads from.
+    #[must_use]
+    pub fn specs(&self) -> Vec<(Fetch<'_>, FileSpec)> {
+        flatten_files(&self.files)
+            .into_iter()
+            .map(|spec| (Fetch::of(&self.source, &spec.input), spec))
+            .collect()
     }
 
     /// Whether this dependency downloads from a `url` rather than GitHub.

@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::Result;
 use crate::lockfile::{LockFiles, VendorLock, previous_from, read_entry, saved_folder};
-use crate::model::{Dependency, FileSpec, FileTarget, Source, flatten_files};
+use crate::model::{Dependency, Fetch, FileOutput, FileSpec, FileTarget, flatten_files};
 use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::{is_member_selection, is_selection};
-use crate::template::{is_release_path, replace_version, strip_release_prefix};
+use crate::template::{replace_version, strip_release_prefix};
 use crate::url_source;
 
 /// One file an install would download.
@@ -132,9 +132,9 @@ impl Session {
         // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
         if !up_to_date {
-            for spec in flatten_files(&dependency.files) {
+            for (fetch, spec) in dependency.specs() {
                 downloads.push(
-                    self.planned_download(&dependency, &spec, &version, offline)
+                    self.planned_download(&dependency, fetch, &spec, &version, offline)
                         .await?,
                 );
             }
@@ -262,20 +262,22 @@ impl Session {
     async fn planned_download(
         &self,
         dependency: &Dependency,
+        fetch: Fetch<'_>,
         spec: &FileSpec,
         version: &str,
         offline: bool,
     ) -> Result<PlannedDownload> {
-        let selected = !dependency.is_url() && is_selection(&spec.input);
+        let selected = matches!(fetch, Fetch::RepoSelection(_));
         let (outputs, members_selected) = if selected {
             (Vec::new(), false)
         } else {
             outputs(spec, version)
         };
-        let (source, size) = match &dependency.source {
-            _ if selected => (spec.input.clone(), None),
+        let (source, size) = match fetch {
+            // Fetched by its path as written, at the version's ref.
+            Fetch::RepoSelection(_) | Fetch::RepoFile(_) => (spec.input.clone(), None),
             // Without a version there is nothing to put in the name, so it stays as written.
-            Source::GitHub(_) if offline && is_release_path(&spec.input) => {
+            Fetch::ReleaseAsset(_) if offline => {
                 let asset = if version.is_empty() {
                     spec.input.clone()
                 } else {
@@ -283,7 +285,7 @@ impl Session {
                 };
                 (strip_release_prefix(&asset), None)
             }
-            Source::GitHub(repo) if is_release_path(&spec.input) => {
+            Fetch::ReleaseAsset(repo) => {
                 let asset = strip_release_prefix(&replace_version(&spec.input, version));
                 let (name, size) = self
                     .github
@@ -291,9 +293,7 @@ impl Session {
                     .await?;
                 (name, Some(size))
             }
-            // Fetched by its path as written, at the version's ref.
-            Source::GitHub(_) => (spec.input.clone(), None),
-            Source::Url(source) => {
+            Fetch::Url(source) => {
                 let url = source.download_url(&spec.input, version);
                 let size = if offline {
                     None
@@ -342,10 +342,10 @@ fn removed(
 /// What one file spec puts in the dependency folder, relative to it, as the lockfile records it,
 /// and whether it also extracts a folder or pattern of members, whose outputs are left out.
 fn outputs(spec: &FileSpec, version: &str) -> (Vec<String>, bool) {
-    if let FileTarget::Rename(output) = &spec.output {
-        return (vec![replace_version(output, version)], false);
-    }
-    let pairs = spec.output.extraction_pairs().unwrap_or_default();
+    let pairs = match spec.output.output() {
+        FileOutput::File(output) => return (vec![replace_version(&output, version)], false),
+        FileOutput::Members(pairs) => pairs,
+    };
     let (selected, named): (Vec<_>, Vec<_>) = pairs
         .into_iter()
         .partition(|(member, _)| is_member_selection(member));

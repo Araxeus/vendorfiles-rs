@@ -25,15 +25,14 @@ use crate::lockfile::{
     write_lockfile,
 };
 use crate::model::{
-    Dependency, FileSpec, FileTarget, RawDependency, Repository, Source, files_config_value,
+    Dependency, Fetch, FileOutput, FileSpec, RawDependency, Repository, Source, files_config_value,
     flatten_files,
 };
 use crate::ops::expand::{Fetched, Planned, download_selected};
 use crate::ops::{Change, OpResult, Output, Session};
 use crate::progress;
 use crate::remote_zip;
-use crate::selection::is_selection;
-use crate::template::{is_release_path, replace_version, strip_release_prefix};
+use crate::template::{replace_version, strip_release_prefix};
 use crate::trust::{Need, TrustRequest};
 use crate::ui;
 use crate::url_source::{self, UrlSource};
@@ -1143,11 +1142,16 @@ async fn download_each(
     plan: Option<&Planned>,
     progress: &progress::Dependency,
 ) -> Result<()> {
-    let (release_files, repo_files): (Vec<FileSpec>, Vec<FileSpec>) =
-        flatten_files(&dependency.files)
-            .into_iter()
-            .filter(|spec| !is_selection(&spec.input))
-            .partition(|spec| is_release_path(&spec.input));
+    let mut repo_files = Vec::new();
+    let mut release_files = Vec::new();
+    for (fetch, spec) in dependency.specs() {
+        match fetch {
+            Fetch::RepoFile(_) => repo_files.push(spec),
+            Fetch::ReleaseAsset(_) => release_files.push(spec),
+            // Selections come from `plan`, below.
+            Fetch::RepoSelection(_) | Fetch::Url(_) => {}
+        }
+    }
 
     if !repo_files.is_empty() {
         progress.status(format!("downloading {} file(s)", repo_files.len()));
@@ -1215,7 +1219,7 @@ async fn download_repo_file(
     spec: &FileSpec,
     progress: &progress::Dependency,
 ) -> Result<PathBuf> {
-    let FileTarget::Rename(output) = &spec.output else {
+    let FileOutput::File(output) = spec.output.output() else {
         let rendered = serde_json::to_string(&(&spec.input, &spec.output))
             .unwrap_or_else(|_| spec.input.clone());
         return Err(VendorError::NonStringOutputWithoutRelease(rendered));
@@ -1251,21 +1255,21 @@ async fn download_release_file(
         .release_asset_name(repo, &asset, version, dependency.release_regex.as_deref())
         .await?;
 
-    let Some(pairs) = spec.output.extraction_pairs() else {
-        let FileTarget::Rename(output) = &spec.output else {
-            unreachable!("extraction_pairs returns None only for Rename");
-        };
-        // The asset itself is the file, so all of it is wanted.
-        let (response, digest) = fetch_asset(github, dependency, repo, &asset, version).await?;
-        let save_path = anchor(folder, replace_version(output, version).as_str());
-        save(response, &save_path, progress).await?;
-        if let Some(digest) = &digest
-            && let Err(error) = url_source::verify(&save_path, digest, &asset).await
-        {
-            let _ = tokio::fs::remove_file(&save_path).await;
-            return Err(error);
+    let pairs = match spec.output.output() {
+        FileOutput::Members(pairs) => pairs,
+        FileOutput::File(output) => {
+            // The asset itself is the file, so all of it is wanted.
+            let (response, digest) = fetch_asset(github, dependency, repo, &asset, version).await?;
+            let save_path = anchor(folder, replace_version(&output, version).as_str());
+            save(response, &save_path, progress).await?;
+            if let Some(digest) = &digest
+                && let Err(error) = url_source::verify(&save_path, digest, &asset).await
+            {
+                let _ = tokio::fs::remove_file(&save_path).await;
+                return Err(error);
+            }
+            return Ok(vec![save_path]);
         }
-        return Ok(vec![save_path]);
     };
 
     // Only the declared members come out. An asset that ships every platform's binary, or a
@@ -1533,19 +1537,19 @@ async fn download_url_file(
                 source: Box::new(cause),
             })?;
 
-    let Some(pairs) = spec.output.extraction_pairs() else {
-        let FileTarget::Rename(output) = &spec.output else {
-            unreachable!("extraction_pairs returns None only for Rename");
-        };
-        let save_path = anchor(folder, replace_version(output, version).as_str());
-        save(response, &save_path, progress).await?;
-        if let Some(checksum) = &checksum
-            && let Err(error) = url_source::verify(&save_path, checksum, &spec.input).await
-        {
-            let _ = tokio::fs::remove_file(&save_path).await;
-            return Err(error);
+    let pairs = match spec.output.output() {
+        FileOutput::Members(pairs) => pairs,
+        FileOutput::File(output) => {
+            let save_path = anchor(folder, replace_version(&output, version).as_str());
+            save(response, &save_path, progress).await?;
+            if let Some(checksum) = &checksum
+                && let Err(error) = url_source::verify(&save_path, checksum, &spec.input).await
+            {
+                let _ = tokio::fs::remove_file(&save_path).await;
+                return Err(error);
+            }
+            return Ok(vec![save_path]);
         }
-        return Ok(vec![save_path]);
     };
 
     let wanted: Vec<String> = pairs
