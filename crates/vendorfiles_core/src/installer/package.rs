@@ -164,12 +164,11 @@ fn format_of(path: &Path) -> Result<Format> {
     }
 }
 
-/// Runs `program` with `args` as root, with the terminal attached so `sudo` can ask.
+/// Runs `program` with `args` as root, with the terminal attached so `sudo` can ask. The live
+/// display pauses meanwhile, so its redraws never cover the prompt or the manager's output.
 fn run_as_root(program: &str, args: &[String]) -> Result<()> {
     let (program, args) = as_root(is_root(), program, args);
-    let status = Command::new(&program)
-        .args(&args)
-        .status()
+    let status = crate::progress::suspended(|| Command::new(&program).args(&args).status())
         .map_err(|error| VendorError::PackageManagerFailed {
             command: format!("{program} {}", args.join(" ")),
             reason: error.to_string(),
