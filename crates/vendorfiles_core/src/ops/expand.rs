@@ -838,7 +838,7 @@ mod tests {
             .await;
         session.expand(&mut prepared).await;
         clear_previous(&mut prepared).await.unwrap();
-        std::fs::write(folder.join("myfonts/a.ttf"), "fo").unwrap();
+        std::fs::write(folder.join("myfonts/a.ttf"), "half").unwrap();
 
         sync(dir.path(), &config, &base).await.unwrap();
         assert_eq!(read(&folder.join("myfonts/a.ttf")), "a");
