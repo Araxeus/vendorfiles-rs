@@ -84,7 +84,7 @@ fn fixture(name: &str) -> String {
 }
 
 /// Width of the root help's first column, wide enough for `update`'s alias list.
-const ROOT_HELP_COLUMN: usize = 49;
+const ROOT_HELP_COLUMN: usize = 55;
 
 /// Re-aligns every two-column help line so its description starts at `column`.
 ///
@@ -173,7 +173,13 @@ fn expected_help(name: &str) -> String {
                 "    vendor update React Express
     vendor update --dry-run
     vendor update --no-install
+    vendor update --json
+    vendor update --pr
 ",
+            )
+            .replace(
+                "release)\n\nOptions:\n",
+                "release)\n\nArguments:\n  names                Dependencies to update (default: all)\n\nOptions:\n",
             )
             .replace(
                 "Usage: vendor update|upgrade ",
@@ -265,7 +271,7 @@ fn expected_root_help(reference: &str) -> String {
                 "{}\n  -v, --version",
                 format_args!(
                     "{:<46}{}",
-                    "  -p, --plain", "Print plain lines instead of a live display"
+                    "  -p, --plain", "Print plain lines, with no live display or prompts"
                 )
             ),
         )
@@ -284,8 +290,9 @@ fn expected_root_help(reference: &str) -> String {
         .replace("  install|add ", "  install|add|i|a ")
         .replace(
             "  uninstall|remove [names...]",
-            "  uninstall|remove|delete|del|rm <names...>",
+            "  uninstall|remove|delete|del|rm [options] <names...>",
         )
+        .replace("  outdated|o ", "  outdated|o [options] ")
         .replace(
             "Login to GitHub\n",
             "Login to GitHub, or check it with auth status\n",
@@ -322,11 +329,11 @@ or name of repo to search for, and may pin a version as source@version.",
         .replace(
             "  -h, --help              display help for command",
             &format!(
-                "{:<24}{}
-{:<24}{}
-{:<24}{}
-{:<24}{}
-{:<24}{}
+                "{:<26}{}
+{:<26}{}
+{:<26}{}
+{:<26}{}
+{:<26}{}
   -h, --help              display help for command",
                 "  --refresh",
                 "Re-check the program registry",
