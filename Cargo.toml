@@ -85,7 +85,7 @@ sevenz-rust2 = { version = "0.27.0", default-features = false, features = [
 # Installers on Windows: the Apps & Features (uninstall) keys are read through the safe registry
 # API, and `windows-sys` provides `ShellExecuteExW`, which raises the UAC prompt for an installer
 # that needs admin and hands back a process handle to wait on. Both are already in the tree.
-windows-registry = "0.6.1"
+windows-registry = "0.100.0"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
@@ -141,8 +141,8 @@ serde_json = { version = "1.0.154", features = ["preserve_order"] }
 serde_yaml_ng = "0.10"
 # Checksums a `latest` page publishes for its download. Pure Rust, and `sha2` is in the tree
 # already.
-sha2 = "0.10.9"
-sha3 = "0.10.8"
+sha2 = "0.11.1"
+sha3 = "0.12.0"
 tar = "0.4.46"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
