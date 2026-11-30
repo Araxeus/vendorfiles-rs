@@ -136,7 +136,7 @@ pub fn extract(archive: &Path, dest: &Path) -> Result<()> {
     match kind {
         Some(ArchiveKind::Zip) | None => unzip(file, dest),
         Some(ArchiveKind::Crx) => unzip_crx(archive, dest),
-        Some(ArchiveKind::Tar) => untar(file, dest),
+        Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, None),
         Some(ArchiveKind::Compressed(compression)) => uncompress(archive, compression, file, dest),
         Some(ArchiveKind::SevenZip) => un7z(file, dest, None),
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, None),
@@ -187,13 +187,13 @@ pub fn extract_members(archive: &Path, dest: &Path, wanted: &[String]) -> Result
                 .ok_or_else(|| VendorError::Http("unsupported CRX header".to_owned()))?;
             unzip_selected(std::io::Cursor::new(&bytes[start..]), dest, &mut selection)?;
         }
-        Some(ArchiveKind::Tar) => untar_selected(BufReader::new(file), dest, &mut selection)?,
+        Some(ArchiveKind::Tar) => untar(BufReader::new(file), dest, Some(&mut selection))?,
         Some(ArchiveKind::Compressed(compression)) => {
             uncompress_selected(archive, compression, file, dest, &mut selection)?;
         }
         Some(ArchiveKind::SevenZip) => un7z(file, dest, Some(&mut selection))?,
         Some(ArchiveKind::Rar) => rar::extract(archive, dest, Some(&mut selection))?,
-        Some(ArchiveKind::Deb) => untar_selected(deb::data_tar(archive)?, dest, &mut selection)?,
+        Some(ArchiveKind::Deb) => untar(deb::data_tar(archive)?, dest, Some(&mut selection))?,
         Some(ArchiveKind::Rpm) => rpm::extract(archive, dest, Some(&mut selection))?,
     }
 
@@ -312,9 +312,12 @@ fn unzip_selected(reader: impl Read + Seek, dest: &Path, selection: &mut Selecti
     Ok(())
 }
 
-/// Writes out the selected members of a tar stream, stopping at the last one.
+/// Writes out a tar's members: all of them, or only the regular files `selection` still wants.
 ///
-/// The early stop is what makes this worth doing for a `.tar.gz`: the entries after the last
+/// A full pass writes regular files, folders and hard links. A symlink comes out only when its
+/// target stays inside `dest`, and never on Windows, which refuses one without privileges.
+///
+/// A selective pass stops at the last wanted member. The early stop is what makes this worth doing for a `.tar.gz`: the entries after the last
 /// wanted one are never pulled through the decompressor.
 ///
 /// It does mean the stream's own trailer - a gzip CRC, an xz check - goes unverified, which is
@@ -324,27 +327,81 @@ fn unzip_selected(reader: impl Read + Seek, dest: &Path, selection: &mut Selecti
 /// pays nothing to read on. Here the bytes wanted are already out and checked - tar carries a
 /// checksum in every header - and reading to the end would give up the entire saving to
 /// validate blocks nothing is taken from.
-fn untar_selected(reader: impl Read, dest: &Path, selection: &mut Selection) -> Result<()> {
+fn untar(reader: impl Read, dest: &Path, mut selection: Option<&mut Selection>) -> Result<()> {
+    // A full pass writes under the canonical folder, as tar's own `unpack` does. On Windows its
+    // `\\?\` prefix lifts the 260-character path limit.
+    let canonical;
+    let dest = if selection.is_none() {
+        canonical = dest.canonicalize().unwrap_or_else(|_| dest.to_path_buf());
+        canonical.as_path()
+    } else {
+        dest
+    };
     let mut tarball = tar::Archive::new(reader);
     for entry in tarball.entries()? {
         let mut entry = entry?;
-        if !entry.header().entry_type().is_file() {
-            continue;
-        }
+        let kind = entry.header().entry_type();
         let name = entry.path()?.to_string_lossy().into_owned();
-        let Some(out) = selection.target(dest, &name) else {
+        // `unpack_in` refuses to write outside `dest`, through a link included, and masks the
+        // entry's mode to its permission bits.
+        let Some(wanted) = selection.as_deref_mut() else {
+            if kind.is_dir() {
+                if let Some(relative) = enclosed(package_path(&name)) {
+                    std::fs::create_dir_all(dest.join(relative))?;
+                }
+            } else if kind.is_file()
+                || kind.is_hard_link()
+                || (kind.is_symlink() && link_stays_inside(&name, entry.link_name()?.as_deref()))
+            {
+                entry.unpack_in(dest)?;
+            }
             continue;
         };
-        // `unpack_in` refuses to write outside `dest` and carries the entry's mode across; a
-        // refusal leaves the member unclaimed, so the full extraction gets its turn.
-        if entry.unpack_in(dest)? {
-            selection.claim(&out);
+        if !kind.is_file() {
+            continue;
         }
-        if selection.satisfied() {
+        let Some(out) = wanted.target(dest, &name) else {
+            continue;
+        };
+        // A refusal leaves the member unclaimed, so the full extraction gets its turn.
+        if entry.unpack_in(dest)? {
+            wanted.claim(&out);
+        }
+        if wanted.satisfied() {
             break;
         }
     }
     Ok(())
+}
+
+/// Whether a symlink named `name` that points at `target` resolves inside the folder it is
+/// extracted to. Always false on Windows, which refuses a symlink without privileges.
+///
+/// Lexical, so a chain of links can still lead out. Installation resolves every member before
+/// moving it and refuses one that does.
+fn link_stays_inside(name: &str, target: Option<&Path>) -> bool {
+    if cfg!(windows) {
+        return false;
+    }
+    let Some(target) = target.and_then(Path::to_str) else {
+        return false;
+    };
+    if target.starts_with('/') {
+        return false;
+    }
+    let folder = name.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let mut depth = 0usize;
+    for part in folder.split('/').chain(target.split('/')) {
+        match part {
+            "" | "." => {}
+            ".." => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return false,
+            },
+            _ => depth += 1,
+        }
+    }
+    true
 }
 
 /// [`uncompress`], writing out only the selected members.
@@ -359,7 +416,11 @@ fn uncompress_selected(
     let head = read_head(&mut decoder)?;
 
     if is_tar(&head) {
-        return untar_selected(std::io::Cursor::new(head).chain(decoder), dest, selection);
+        return untar(
+            std::io::Cursor::new(head).chain(decoder),
+            dest,
+            Some(selection),
+        );
     }
 
     // A lone compressed file: one member, under the archive's own name. If that is not what was
@@ -462,19 +523,13 @@ fn unzip(file: File, dest: &Path) -> Result<()> {
         .map_err(|e| VendorError::Http(e.to_string()))
 }
 
-fn untar(file: File, dest: &Path) -> Result<()> {
-    tar::Archive::new(BufReader::new(file)).unpack(dest)?;
-    Ok(())
-}
-
 /// A compressed stream is a tarball when it decompresses to a tar; otherwise it is a lone file.
 fn uncompress(archive: &Path, compression: Compression, file: File, dest: &Path) -> Result<()> {
     let mut decoder = compression.decoder(file)?;
     let head = read_head(&mut decoder)?;
 
     if is_tar(&head) {
-        tar::Archive::new(std::io::Cursor::new(head).chain(decoder)).unpack(dest)?;
-        return Ok(());
+        return untar(std::io::Cursor::new(head).chain(decoder), dest, None);
     }
 
     let mut out = File::create(dest.join(lone_file_name(archive, compression.suffix())))?;
@@ -1069,6 +1124,47 @@ mod tests {
         let out = dir.path().join("out");
         extract(&archive_path, &out).unwrap();
         assert_eq!(std::fs::read_to_string(out.join("fzf")).unwrap(), "hi");
+    }
+
+    #[test]
+    fn a_full_tar_extraction_keeps_only_links_that_stay_inside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.tar");
+        {
+            let mut builder = tar::Builder::new(std::fs::File::create(&path).unwrap());
+            let mut header = tar::Header::new_gnu();
+            header.set_size(2);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "pkg/bin/tool", &b"hi"[..])
+                .unwrap();
+            for (name, target) in [
+                ("pkg/tool", "bin/tool"),
+                ("pkg/passwd", "/etc/passwd"),
+                ("pkg/climb", "../../secret"),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_cksum();
+                builder.append_link(&mut header, name, target).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+
+        // Windows refuses a symlink without privileges, which used to fail the whole extraction.
+        let out = dir.path().join("out");
+        extract(&path, &out).unwrap();
+        assert_eq!(std::fs::read(out.join("pkg/bin/tool")).unwrap(), b"hi");
+        assert!(std::fs::symlink_metadata(out.join("pkg/passwd")).is_err());
+        assert!(std::fs::symlink_metadata(out.join("pkg/climb")).is_err());
+        let inside = std::fs::symlink_metadata(out.join("pkg/tool"));
+        if cfg!(windows) {
+            assert!(inside.is_err());
+        } else {
+            assert!(inside.unwrap().file_type().is_symlink());
+        }
     }
 
     #[test]

@@ -1185,10 +1185,25 @@ pub(super) async fn place_members(
             )
         })
         .collect();
+    // Every member must resolve inside the extraction, checked before anything moves. A link,
+    // or a folder on the way that is one, could otherwise copy a host file into the vendor folder.
+    let root = tokio::fs::canonicalize(extracted).await.ok();
     let mut moves = Vec::with_capacity(pairs.len());
     for (from, to) in pairs {
         let source = join_normalized(extracted, &[replace_version(from, version).as_str()]);
         let destination = anchor(folder, replace_version(to, version).as_str());
+        if let (Some(root), Ok(real)) = (&root, tokio::fs::canonicalize(&source).await)
+            && !real.starts_with(root)
+        {
+            return Err(VendorError::MoveFailed {
+                from: source.display().to_string(),
+                to: destination.display().to_string(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "it resolves outside the extracted archive",
+                ),
+            });
+        }
         let is_link = tokio::fs::symlink_metadata(&source)
             .await
             .is_ok_and(|meta| meta.file_type().is_symlink());
@@ -2534,5 +2549,36 @@ mod tests {
             "{error}"
         );
         assert!(!dir.path().join("vendor/tool/tool.bin").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_member_that_resolves_outside_the_extraction_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, "host file").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("tool"), "host tool").unwrap();
+
+        let extracted = dir.path().join("extracted");
+        std::fs::create_dir(&extracted).unwrap();
+        std::os::unix::fs::symlink(&secret, extracted.join("LICENSE")).unwrap();
+        // A folder on the way that is a link leads out as well.
+        std::os::unix::fs::symlink(&outside, extracted.join("bin")).unwrap();
+
+        let folder = dir.path().join("vendor");
+        for member in ["LICENSE", "bin/tool"] {
+            let pairs = [(member.to_owned(), member.to_owned())];
+            let error = super::place_members(&extracted, &pairs, "1", &folder)
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("outside the extracted archive"),
+                "{error}"
+            );
+            assert!(!folder.join(member).exists(), "{member}");
+        }
+        assert!(outside.join("tool").exists());
     }
 }
