@@ -2,8 +2,9 @@
 //!
 //! The launch follows uv's trampoline and distlib's launcher.
 
-use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::ffi::OsString;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, TRUE,
@@ -15,6 +16,7 @@ use windows_sys::Win32::System::JobObjects::{
     JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectExtendedLimitInformation, SetInformationJobObject,
 };
+use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessW, GetExitCodeProcess, GetStartupInfoW, INFINITE,
     PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForInputIdle,
@@ -46,7 +48,7 @@ fn launch(gui: bool) -> Result<u32, String> {
     }
     let target = exe.parent().unwrap_or_else(|| Path::new(".")).join(target);
 
-    let mut line = command_line(&target, arguments());
+    let mut line = command_line(&target, &system_folder()?, arguments());
     let child =
         spawn(&mut line).map_err(|error| format!("can't start {} ({error})", target.display()))?;
     // SAFETY: `child` is a process handle `spawn` opened, and stays open until the end.
@@ -71,7 +73,9 @@ fn launch(gui: bool) -> Result<u32, String> {
 }
 
 /// The child's command line: the target, quoted, then the shim's own arguments as given.
-fn command_line(target: &Path, arguments: &[u16]) -> Vec<u16> {
+///
+/// The interpreters start from `system`, so no planted `cmd.exe` or `powershell.exe` runs instead.
+fn command_line(target: &Path, system: &Path, raw: &[u16]) -> Vec<u16> {
     let extension = target.extension().map(std::ffi::OsStr::to_ascii_lowercase);
     let quoted = |path: &Path| {
         let mut out = vec![u16::from(b'"')];
@@ -85,27 +89,38 @@ fn command_line(target: &Path, arguments: &[u16]) -> Vec<u16> {
     match extension.as_ref().and_then(|extension| extension.to_str()) {
         Some("cmd" | "bat") => {
             // `/s` strips the outer quotes, leaving `"target" arguments` for cmd to run.
-            let shell = std::env::var_os("ComSpec").unwrap_or_else(|| "cmd.exe".into());
-            line.extend(quoted(Path::new(&shell)));
+            line.extend(quoted(&system.join("cmd.exe")));
             line.extend(wide(" /d /s /c \""));
             line.extend(quoted(target));
-            line.extend_from_slice(arguments);
+            line.extend_from_slice(raw);
             line.push(u16::from(b'"'));
         }
         Some("ps1") => {
-            line.extend(wide(
-                "powershell.exe -NoProfile -ExecutionPolicy Bypass -File ",
+            line.extend(quoted(
+                &system.join(r"WindowsPowerShell\v1.0\powershell.exe"),
             ));
+            line.extend(wide(" -NoProfile -ExecutionPolicy Bypass -File "));
             line.extend(quoted(target));
-            line.extend_from_slice(arguments);
+            line.extend_from_slice(raw);
         }
         _ => {
             line.extend(quoted(target));
-            line.extend_from_slice(arguments);
+            line.extend_from_slice(raw);
         }
     }
     line.push(0);
     line
+}
+
+/// The Windows system folder, `System32`.
+fn system_folder() -> Result<PathBuf, String> {
+    let mut buffer = [0; 260];
+    // SAFETY: The buffer's length is passed with it.
+    let len = unsafe { GetSystemDirectoryW(buffer.as_mut_ptr(), 260) } as usize;
+    match buffer.get(..len) {
+        Some(folder) if len > 0 => Ok(OsString::from_wide(folder).into()),
+        _ => Err("can't find the system folder".into()),
+    }
 }
 
 /// The shim's command line after its own program name, leading space included.
@@ -260,20 +275,18 @@ mod tests {
     }
 
     #[test]
-    fn scripts_run_through_their_interpreter() {
-        let arguments = wide(r#" install "a b""#);
+    fn scripts_run_through_their_interpreter_from_the_system_folder() {
+        let system = Path::new(r"C:\Windows\System32");
+        let raw = wide(r#" install "a b""#);
+        let line = |target: &str| text(&command_line(Path::new(target), system, &raw));
+        assert_eq!(line(r"C:\n\node.exe"), r#""C:\n\node.exe" install "a b""#);
         assert_eq!(
-            text(&command_line(Path::new(r"C:\n\node.exe"), &arguments)),
-            r#""C:\n\node.exe" install "a b""#
-        );
-        let cmd = text(&command_line(Path::new(r"C:\n\npm.CMD"), &arguments));
-        assert!(
-            cmd.ends_with(r#"" /d /s /c ""C:\n\npm.CMD" install "a b"""#),
-            "{cmd}"
+            line(r"C:\n\npm.CMD"),
+            r#""C:\Windows\System32\cmd.exe" /d /s /c ""C:\n\npm.CMD" install "a b"""#
         );
         assert_eq!(
-            text(&command_line(Path::new(r"C:\s\tool.ps1"), &[])),
-            r#"powershell.exe -NoProfile -ExecutionPolicy Bypass -File "C:\s\tool.ps1""#
+            line(r"C:\s\tool.ps1"),
+            r#""C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "C:\s\tool.ps1" install "a b""#
         );
     }
 }
