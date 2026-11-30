@@ -1,0 +1,41 @@
+name: Deny
+
+# RustSec advisories, licenses, banned crates and sources, per `deny.toml`. The weekly run
+# catches an advisory published against a dependency nobody touched.
+on:
+  push:
+    branches: [main]
+    paths: &deps
+      - Cargo.toml
+      - Cargo.lock
+      - crates/*/Cargo.toml
+      - xtask/Cargo.toml
+      - deny.toml
+      - .github/workflows/deny.yml
+  pull_request:
+    paths: *deps
+  schedule:
+    # Runs at 06:00, only on Monday
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deny-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: EmbarkStudios/cargo-deny-action@81891abc19297b21343b15ef67dc61e4aea74fda # v2.1.4
+        with:
+          command: check
