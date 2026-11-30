@@ -632,6 +632,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_dependency_that_matches_nothing_leaves_the_others_installed() {
+        let mut routes = repository();
+        routes.push(route(
+            "/repos/a/b/git/trees/v2%3Afonts?recursive=1",
+            200,
+            "",
+            FONTS_TREE.as_bytes(),
+        ));
+        let (base, _) = serve_counted(routes);
+        let dir = tempfile::tempdir().unwrap();
+        let dependency = |version: &str, files: serde_json::Value| json!({ "repository": "https://github.com/a/b", "version": version, "files": files });
+        let fonts = json!([{ "fonts/": "myfonts/" }]);
+        let first = json!({ "vendorDependencies": { "a": dependency("v1", fonts.clone()) } });
+        sync(dir.path(), &first.to_string(), &base).await.unwrap();
+
+        let second = json!({ "vendorDependencies": {
+            "a": dependency("v2", fonts),
+            "b": dependency("v1", json!(["skills/*.py"])),
+        }});
+        let error = sync(dir.path(), &second.to_string(), &base)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("matched no files"), "{error}");
+        assert_eq!(read(&dir.path().join("vendor/a/myfonts/a.ttf")), "a");
+    }
+
+    #[tokio::test]
     async fn two_sources_on_one_output_fail_before_any_download() {
         let (base, _) = serve_counted(repository());
         let dir = tempfile::tempdir().unwrap();

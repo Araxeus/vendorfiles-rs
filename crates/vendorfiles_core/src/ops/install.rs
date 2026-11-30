@@ -99,6 +99,50 @@ impl Prepared {
         self.needs_update && matches!(self.options.mode, Mode::Install)
     }
 
+    /// Checks everything that can stop the install before any file is removed or written.
+    ///
+    /// `sync` runs this for every dependency before clearing any, so one entry's mistake never
+    /// leaves another's files deleted.
+    ///
+    /// # Errors
+    ///
+    /// Returns why the install cannot go ahead: a folder or pattern that selects nothing, an
+    /// installer this config may not run, a link that would replace an installed file, or a
+    /// link name someone else's file holds.
+    pub async fn preflight(&mut self) -> Result<()> {
+        if !self.has_work() {
+            return Ok(());
+        }
+        let checked = self.check().await;
+        checked.map_err(|error| blame(&self.progress, error))
+    }
+
+    async fn check(&mut self) -> Result<()> {
+        let dependency = &self.dependency;
+        if let Some(error) = self.blocked.take() {
+            return Err(error);
+        }
+        if let Some(path) = &self.refused_installer {
+            return Err(VendorError::InstallersNotAllowed {
+                name: dependency.name.clone(),
+                path: path.clone(),
+            });
+        }
+        if dependency.installer.is_some() {
+            return Ok(());
+        }
+        // Validation sees only literal outputs. A folder or pattern's are known once expanded.
+        if let Some(plan) = &self.plan {
+            bin_links::check(&dependency.name, &dependency.bin, &flat_files(&plan.files))?;
+        }
+        let owned = self
+            .previous
+            .as_ref()
+            .map(|previous| previous.bin.as_slice())
+            .unwrap_or_default();
+        bin_links::check_free(&dependency.name, &self.folder, &dependency.links(), owned).await
+    }
+
     /// The lock entry of an install that has started writing `files` and not finished.
     fn pending_entry(&self, files: LockFiles) -> VendorLock {
         let dependency = &self.dependency;
@@ -163,7 +207,11 @@ impl Session {
         // The two stages below report their own failures, so there is nothing to add here.
         let mut prepared = prepared;
         self.expand(&mut prepared).await;
-        let outcome = match clear_previous(&mut prepared).await {
+        let cleared = match prepared.preflight().await {
+            Ok(()) => clear_previous(&mut prepared).await,
+            Err(error) => Err(error),
+        };
+        let outcome = match cleared {
             Ok(()) => download(Arc::clone(&self.github), prepared).await,
             Err(error) => Err(error),
         };
@@ -668,13 +716,6 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
     if !prepared.has_work() {
         return Ok(prepared);
     }
-    if let Some(path) = &prepared.refused_installer {
-        let error = VendorError::InstallersNotAllowed {
-            name: prepared.dependency.name.clone(),
-            path: path.clone(),
-        };
-        return Err(blame(&prepared.progress, error));
-    }
     if prepared.dependency.installer.is_some() {
         match tempfile::Builder::new()
             .prefix("vendorfiles-installer-")
@@ -722,27 +763,6 @@ pub async fn download(github: Arc<GitHubClient>, mut prepared: Prepared) -> Resu
 pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
     if !prepared.has_work() {
         return Ok(());
-    }
-    if let Some(error) = prepared.blocked.take() {
-        return Err(blame(&prepared.progress, error));
-    }
-    // Before anything is removed or downloaded, so a refused link leaves the install as it was.
-    if prepared.dependency.installer.is_none() {
-        let owned = prepared
-            .previous
-            .as_ref()
-            .map(|previous| previous.bin.as_slice())
-            .unwrap_or_default();
-        if let Err(error) = bin_links::check_free(
-            &prepared.dependency.name,
-            &prepared.folder,
-            &prepared.dependency.links(),
-            owned,
-        )
-        .await
-        {
-            return Err(blame(&prepared.progress, error));
-        }
     }
     prepared.progress.status("clearing previous install");
     // An installer's download never lands in the dependency folder, so it adds nothing to clear.
@@ -2306,6 +2326,38 @@ mod tests {
         let mut session = super::tests::session(dir.path(), &linked).await;
         session.uninstall("tool", false).await.unwrap();
         assert_eq!(std::fs::read_to_string(folder.join(link)).unwrap(), "mine");
+    }
+
+    #[tokio::test]
+    async fn a_link_on_a_pattern_output_fails_before_anything_is_written() {
+        let exe = if cfg!(windows) { ".exe" } else { "" };
+        let archive = zip_bytes(&[
+            (format!("dist/tool{exe}").as_str(), b"dist"),
+            (format!("x/tool{exe}").as_str(), b"tool"),
+        ]);
+        let base = serve(vec![Route {
+            path: "/a.zip",
+            status: 200,
+            headers: "",
+            body: archive,
+        }]);
+        let dir = tempfile::tempdir().unwrap();
+        let config = tool_config(&json!({
+            "url": base, "version": "1",
+            "files": [{ "{url}/a.zip": {
+                "dist/*": "./",
+                format!("x/tool{exe}"): format!("libexec/x/tool{exe}"),
+            } }],
+            "bin": [format!("libexec/x/tool{exe}")],
+        }));
+        let mut session = session(dir.path(), &config).await;
+
+        let error = sync(&mut session, false, false).await.unwrap_err();
+        assert!(
+            error.to_string().contains("would replace the file"),
+            "{error}"
+        );
+        assert!(!dir.path().join("vendor/tool").exists());
     }
 
     #[tokio::test]

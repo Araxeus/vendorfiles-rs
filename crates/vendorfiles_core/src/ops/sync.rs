@@ -163,6 +163,11 @@ impl Session {
             |item| self.expand(item),
         )
         .await;
+        // Every check passes before anything is cleared, so no dependency's mistake leaves
+        // another half-removed.
+        for item in &mut prepared {
+            item.preflight().await?;
+        }
         for item in &mut prepared {
             clear_previous(item).await?;
         }
