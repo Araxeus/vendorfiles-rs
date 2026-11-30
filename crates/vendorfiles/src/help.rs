@@ -27,21 +27,28 @@ const VERSION_FLAGS: [&str; 2] = ["-v", "--version"];
 pub fn intercept(args: &[String]) -> Intercept {
     let command = locate_command(args);
     let command_index = first_operand(args);
+    let scanned = scanned(args);
+    let is = |flags: &[&str], index: &usize| flags.contains(&args[*index].as_str());
 
     // A help or version flag before the subcommand belongs to the root command.
-    let root_slice = &args[..command_index.unwrap_or(args.len())];
-    if root_slice.iter().any(|a| HELP_FLAGS.contains(&a.as_str())) {
+    let before_command = |index: &&usize| command_index.is_none_or(|c| **index < c);
+    if scanned
+        .iter()
+        .filter(before_command)
+        .any(|index| is(&HELP_FLAGS, index))
+    {
         return Intercept::Print(spec::ROOT_HELP);
     }
-    if root_slice
+    if scanned
         .iter()
-        .any(|a| VERSION_FLAGS.contains(&a.as_str()))
+        .filter(before_command)
+        .any(|index| is(&VERSION_FLAGS, index))
     {
         return Intercept::Version;
     }
 
     // `help [command]` is a command, not a flag.
-    if let Some(index) = args.iter().position(|a| a == "help")
+    if let Some(&index) = scanned.iter().find(|&&index| args[index] == "help")
         && command_index.is_none_or(|c| index <= c)
     {
         return args
@@ -57,10 +64,10 @@ pub fn intercept(args: &[String]) -> Intercept {
         (None, _) => Intercept::UsageError,
         // A token is there but names no command: let the parser report it.
         (Some(_), None) => Intercept::Parse,
-        (Some(index), Some((_, found))) => {
-            if args[index + 1..]
+        (Some(command_index), Some((_, found))) => {
+            if scanned
                 .iter()
-                .any(|a| HELP_FLAGS.contains(&a.as_str()))
+                .any(|index| *index > command_index && is(&HELP_FLAGS, index))
             {
                 Intercept::Print(found.help)
             } else {
@@ -68,6 +75,28 @@ pub fn intercept(args: &[String]) -> Intercept {
             }
         }
     }
+}
+
+/// Indexes of the tokens a help scan reads: every one but `-c`'s value and whatever follows `--`.
+fn scanned(args: &[String]) -> Vec<usize> {
+    let mut indexes = Vec::with_capacity(args.len());
+    let mut index = 0;
+    while index < args.len() {
+        let token = args[index].as_str();
+        if token == "--" {
+            break;
+        }
+        indexes.push(index);
+        index += 1;
+        if matches!(token, "-c" | "--config")
+            && args
+                .get(index)
+                .is_some_and(|next| !spec::is_option_like(next))
+        {
+            index += 1;
+        }
+    }
+    indexes
 }
 
 #[cfg(test)]
@@ -129,5 +158,18 @@ mod tests {
             Intercept::Parse
         );
         assert_eq!(intercept(&args(&["frobnicate"])), Intercept::Parse);
+    }
+
+    #[test]
+    fn a_config_value_or_an_operand_after_a_double_dash_is_not_help() {
+        assert_eq!(intercept(&args(&["-c", "help", "list"])), Intercept::Parse);
+        assert_eq!(
+            intercept(&args(&["list", "--config", "-h"])),
+            Intercept::Print(spec::find("list").unwrap().help)
+        );
+        assert_eq!(
+            intercept(&args(&["uninstall", "--", "-h"])),
+            Intercept::Parse
+        );
     }
 }
