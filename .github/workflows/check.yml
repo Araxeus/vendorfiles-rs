@@ -61,6 +61,34 @@ jobs:
         if: runner.os == 'Windows'
         run: cargo test --package winshim --features launcher
 
+  # `rust-version` is what crates.io users build with, so the workspace has to compile on it, not
+  # only on the pinned toolchain.
+  msrv:
+    name: MSRV
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # `RUSTUP_TOOLCHAIN` outranks rust-toolchain.toml for every later step.
+      - name: Install the MSRV toolchain
+        run: |
+          msrv=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          test -n "$msrv" || { echo "::error::no rust-version in Cargo.toml"; exit 1; }
+          rustup toolchain install "$msrv" --profile minimal
+          echo "RUSTUP_TOOLCHAIN=$msrv" >> "$GITHUB_ENV"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Only main saves, so PRs restore its cache instead of filling the quota.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: msrv
+
+      - name: Cargo check
+        run: cargo check --workspace --all-targets
+
+      - name: Cargo check without rar
+        run: cargo check --package vendorfiles --no-default-features
+
   # The Linux release binary is statically linked against musl so it runs on distributions
   # older than the runner's glibc (see release.yml). Nothing else builds that target, so
   # without this leg a break in it - a C dependency that will not cross-compile, a link error -
