@@ -1,4 +1,7 @@
-use super::{ArchiveKind, Compression, TAR_MAGIC_OFFSET, crx_payload_offset, extract, sniff};
+use super::compress::Compression;
+use super::sniff::TAR_MAGIC_OFFSET;
+use super::zip::crx_payload_offset;
+use super::{ArchiveKind, extract, sniff};
 use std::io::Write;
 
 #[test]
@@ -506,8 +509,9 @@ fn a_selected_zip_member_keeps_its_executable_bit() {
 fn output_past_the_limit_is_refused_across_members() {
     let mut written = 0;
     let mut sink = Vec::new();
-    super::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap();
-    let error = super::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap_err();
+    super::select::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap();
+    let error =
+        super::select::copy_capped(&mut &b"abc"[..], &mut sink, &mut written, 5).unwrap_err();
     assert!(
         error.to_string().contains("unpacks to more than"),
         "{error}"
