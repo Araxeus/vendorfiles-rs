@@ -340,16 +340,18 @@ fn rematched(dependency: &Dependency, previous: &LockFiles) -> Vec<String> {
     };
     previous
         .iter()
-        .filter_map(|(key, target)| match target {
-            FileTarget::Selected(declared) => Some((key, declared)),
-            _ => None,
-        })
-        .flat_map(|(key, declared)| {
-            declared
+        .flat_map(|(key, target)| match target {
+            // An archive's members.
+            FileTarget::Selected(declared) => declared
                 .iter()
                 .filter(|(member, _)| still_declared(key, member))
                 .flat_map(|(_, matched)| matched.values().cloned())
-                .collect::<Vec<_>>()
+                .collect(),
+            // A repository folder or pattern.
+            FileTarget::ExtractMap(placed) if is_selection(key) && still_declared(key, "") => {
+                placed.values().cloned().collect()
+            }
+            _ => Vec::new(),
         })
         .collect()
 }
@@ -413,6 +415,37 @@ mod tests {
         );
         let real = crate::fsx::real_path(dir.path()).unwrap();
         assert_eq!(plan.folder, real.join("vendor").join("tool"));
+    }
+
+    #[tokio::test]
+    async fn a_repository_folder_still_declared_deletes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("vendor/tool");
+        std::fs::create_dir_all(folder.join("myfonts/sub")).unwrap();
+        std::fs::write(folder.join("myfonts/a.ttf"), "a").unwrap();
+        std::fs::write(folder.join("myfonts/sub/b.ttf"), "b").unwrap();
+        let lock = json!({ "tool": {
+            "repository": "https://github.com/a/b",
+            "version": "v1",
+            "files": { "fonts/": {
+                "fonts/a.ttf": "myfonts/a.ttf",
+                "fonts/sub/b.ttf": "myfonts/sub/b.ttf",
+            }},
+        }});
+        std::fs::write(folder.join("vendor-lock.json"), lock.to_string()).unwrap();
+        let session = session(
+            dir.path(),
+            &json!({
+                "repository": "https://github.com/a/b",
+                "version": "v2",
+                "files": [{ "fonts/": "myfonts/" }],
+            }),
+        )
+        .await;
+
+        let planned = plan(&session).await;
+        assert!(!planned.up_to_date);
+        assert_eq!(planned.removed, Vec::<std::path::PathBuf>::new());
     }
 
     #[tokio::test]
