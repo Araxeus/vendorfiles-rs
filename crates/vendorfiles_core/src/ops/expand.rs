@@ -12,12 +12,12 @@ use indexmap::IndexMap;
 
 use crate::archive;
 use crate::error::{Result, VendorError};
-use crate::fsx::{anchor, stream_to_file};
+use crate::fsx::anchor;
 use crate::github::{GitHubClient, TreeEntry};
 use crate::lockfile::{LockFiles, VendorLock, expanded_lock, saved_folder};
 use crate::model::{Dependency, FileTarget, Repository, Source};
 use crate::ops::Session;
-use crate::ops::install::{Prepared, archive_name, cannot_extract, place_members, save};
+use crate::ops::install::{Prepared, archive_name, cannot_extract, extract, place_members, save};
 use crate::progress;
 use crate::selection::{ArchiveSelection, Matched, Member, Selection, Selections};
 use crate::template::{replace_version, strip_release_prefix};
@@ -117,11 +117,14 @@ impl Fetched {
     ) -> Result<Vec<PathBuf>> {
         let extracted = self.temp.path().join("extracted");
         let wanted: Vec<String> = pairs.iter().map(|(member, _)| member.clone()).collect();
-        let (archive, target, name) = (self.path.clone(), extracted.clone(), self.name.clone());
-        progress.status(format!("extracting {name}"));
-        crate::blocking(move || archive::extract_members(&archive, &target, &wanted))
-            .await?
-            .map_err(|source| cannot_extract(&name, source))?;
+        extract(
+            self.path.clone(),
+            &self.name,
+            &wanted,
+            extracted.clone(),
+            progress,
+        )
+        .await?;
         place_members(&extracted, pairs, version, folder).await
     }
 }
@@ -461,9 +464,7 @@ pub(super) async fn download_selected(
                 source: Box::new(error),
             })?;
         let path = anchor(folder, output);
-        let transfer = progress.transfer(response.content_length());
-        stream_to_file(response, &path, Some(&transfer)).await?;
-        drop(transfer);
+        save(response, &path, progress).await?;
         Ok::<_, VendorError>(path)
     }))
     .await

@@ -5,7 +5,9 @@ use std::path::Path;
 use crate::error::{Result, VendorError};
 use crate::fsx::anchor;
 use crate::installer;
-use crate::lockfile::{expanded_lock, flat_files, locked_matches, read_lockfile, saved_folder};
+use crate::lockfile::{
+    VendorLock, expanded_lock, flat_files, locked_matches, read_lockfile, saved_folder,
+};
 use crate::model::{Dependency, Repository, Source};
 use crate::ops::Session;
 use crate::url_source::latest;
@@ -181,20 +183,17 @@ impl Session {
     /// Any inconsistency - missing lockfile, an unfinished install, version drift, a file that
     /// vanished, a changed `files` declaration - means "yes". Every failure path is also "yes",
     /// matching the reference's blanket `catch`.
-    pub(crate) async fn needs_update(
+    ///
+    /// `locked` is the dependency's entry in the lockfile at `lockfile_path`, if it has one.
+    pub(crate) fn needs_update(
         &self,
         dependency: &Dependency,
+        locked: Option<&VendorLock>,
         lockfile_path: &Path,
         folder: &Path,
         new_version: &str,
     ) -> bool {
-        let Ok(lockfile) = read_lockfile(lockfile_path).await else {
-            return true;
-        };
-        let Some(locked) = lockfile
-            .get(&dependency.name)
-            .filter(|locked| !locked.pending)
-        else {
+        let Some(locked) = locked.filter(|locked| !locked.pending) else {
             return true;
         };
         if locked.version != new_version {

@@ -20,8 +20,8 @@ use crate::fsx::{self, anchor, delete_file_and_empty_folders, join_normalized, s
 use crate::github::GitHubClient;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_entry,
-    retire_folder_entry, save_path, saved_folder, write_lockfile,
+    LockFiles, VendorLock, config_files_to_lock_files, flat_files, mark_pending, previous_from,
+    read_entry, retire_folder_entry, save_path, saved_folder, write_lockfile,
 };
 use crate::model::{
     Dependency, FileSpec, FileTarget, RawDependency, Repository, Source, files_config_value,
@@ -197,6 +197,7 @@ impl Session {
             .workspace
             .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
+        let locked = read_entry(&dependency.name, &lockfile_path).await;
         // A config-only bump compares against the config alone, since the lockfile may belong
         // to another machine.
         let needs_update = if options.mode == Mode::ConfigOnly {
@@ -205,11 +206,16 @@ impl Session {
             options.force
                 || (options.mode != Mode::Outdated
                     && self.entry_change(&dependency, &version).any())
-                || self
-                    .needs_update(&dependency, &lockfile_path, &folder, &version)
-                    .await
+                || self.needs_update(
+                    &dependency,
+                    locked.as_ref(),
+                    &lockfile_path,
+                    &folder,
+                    &version,
+                )
         };
-        let previous = previous_entry(
+        let previous = previous_from(
+            locked,
             &dependency.name,
             &folder,
             &lockfile_path,
@@ -717,11 +723,12 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
     }
     prepared.progress.status("clearing previous install");
     // An installer's download never lands in the dependency folder, so it adds nothing to clear.
-    let incoming = match &prepared.plan {
-        _ if prepared.dependency.installer.is_some() => LockFiles::new(),
-        Some(plan) => plan.files.clone(),
-        None => config_files_to_lock_files(&prepared.dependency.files, &prepared.version),
-    };
+    let incoming = lock_files(
+        prepared.dependency.installer.is_some(),
+        prepared.plan.as_ref(),
+        &prepared.dependency,
+        &prepared.version,
+    );
     if let Some(plan) = prepared.plan.as_mut()
         && !prepared.options.force
     {
@@ -1092,9 +1099,7 @@ async fn download_repo_file(
         })?;
 
     let save_path = anchor(folder, output.as_str());
-    let transfer = progress.transfer(response.content_length());
-    stream_to_file(response, &save_path, Some(&transfer)).await?;
-    drop(transfer);
+    save(response, &save_path, progress).await?;
     Ok(save_path)
 }
 
@@ -1588,13 +1593,29 @@ async fn save_and_extract(
         url_source::verify(&archive_path, checksum, archive_name).await?;
     }
 
-    let extract_target = temp.join("extracted");
+    extract(
+        archive_path,
+        archive_name,
+        wanted,
+        temp.join("extracted"),
+        progress,
+    )
+    .await
+}
+
+/// Extracts the `wanted` members of the archive at `path` into `target`.
+pub(super) async fn extract(
+    path: PathBuf,
+    name: &str,
+    wanted: &[String],
+    target: PathBuf,
+    progress: &progress::Dependency,
+) -> Result<()> {
+    progress.status(format!("extracting {name}"));
     let wanted = wanted.to_vec();
-    progress.status(format!("extracting {archive_name}"));
-    let name = archive_name.to_owned();
-    crate::blocking(move || archive::extract_members(&archive_path, &extract_target, &wanted))
+    crate::blocking(move || archive::extract_members(&path, &target, &wanted))
         .await?
-        .map_err(|source| cannot_extract(&name, source))
+        .map_err(|source| cannot_extract(name, source))
 }
 
 /// The reference's wording for an archive that would not open, over the reason it would not.

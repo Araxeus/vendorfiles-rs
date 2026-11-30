@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::lockfile::{LockFiles, previous_entry, saved_folder};
+use crate::lockfile::{LockFiles, VendorLock, previous_from, read_entry, saved_folder};
 use crate::model::{Dependency, FileSpec, FileTarget, Source, flatten_files};
 use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::{is_member_selection, is_selection};
@@ -114,11 +114,16 @@ impl Session {
             .dependency_folder(dependency.folder_key(), &dependency.name);
         let lockfile_path = self.workspace.lockfile_path(&folder);
         let config_change = self.entry_change(&dependency, &version).any();
+        let locked = read_entry(&dependency.name, &lockfile_path).await;
         let up_to_date = !options.force
             && !config_change
-            && !self
-                .needs_update(&dependency, &lockfile_path, &folder, &version)
-                .await;
+            && !self.needs_update(
+                &dependency,
+                locked.as_ref(),
+                &lockfile_path,
+                &folder,
+                &version,
+            );
 
         // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
@@ -145,34 +150,24 @@ impl Session {
         let removed = if up_to_date {
             Vec::new()
         } else {
-            let previous = previous_entry(
+            let previous = previous_from(
+                locked,
                 &dependency.name,
                 &folder,
                 &lockfile_path,
                 self.workspace.config.single_lockfile.is_some(),
             )
             .await;
-            let mut rewritten: HashSet<String> = downloads
-                .iter()
-                .flat_map(|download| download.outputs.iter())
-                .chain(&links)
-                .cloned()
-                .collect();
-            if let Some(previous) = &previous {
-                rewritten.extend(rematched(&dependency, &previous.files));
-            }
-            let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
             previous
                 .map(|previous| {
-                    let old_folder =
-                        saved_folder(lock_dir, &previous).unwrap_or_else(|| folder.clone());
-                    previous
-                        .outputs()
-                        .into_iter()
-                        .filter(|file| !rewritten.contains(file))
-                        .map(|file| crate::fsx::anchor(&old_folder, &file))
-                        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-                        .collect()
+                    removed(
+                        &dependency,
+                        &previous,
+                        &downloads,
+                        &links,
+                        &folder,
+                        &lockfile_path,
+                    )
                 })
                 .unwrap_or_default()
         };
@@ -281,6 +276,33 @@ impl Session {
             selection: selected || members_selected,
         })
     }
+}
+
+/// The files `previous` left that an install writing `downloads` and `links` would delete.
+fn removed(
+    dependency: &Dependency,
+    previous: &VendorLock,
+    downloads: &[PlannedDownload],
+    links: &[String],
+    folder: &Path,
+    lockfile_path: &Path,
+) -> Vec<PathBuf> {
+    let mut rewritten: HashSet<String> = downloads
+        .iter()
+        .flat_map(|download| download.outputs.iter())
+        .chain(links)
+        .cloned()
+        .collect();
+    rewritten.extend(rematched(dependency, &previous.files));
+    let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
+    let old_folder = saved_folder(lock_dir, previous).unwrap_or_else(|| folder.to_path_buf());
+    previous
+        .outputs()
+        .into_iter()
+        .filter(|file| !rewritten.contains(file))
+        .map(|file| crate::fsx::anchor(&old_folder, &file))
+        .filter(|path| std::fs::symlink_metadata(path).is_ok())
+        .collect()
 }
 
 /// What one file spec puts in the dependency folder, relative to it, as the lockfile records it,

@@ -482,20 +482,31 @@ pub async fn previous_entry(
     lockfile_path: &Path,
     single: bool,
 ) -> Option<VendorLock> {
-    let entry = |path: PathBuf| async move {
-        read_lockfile(&path)
-            .await
-            .ok()
-            .and_then(|mut lockfile| lockfile.shift_remove(name))
-    };
-    if let Some(found) = entry(lockfile_path.to_path_buf()).await {
-        return Some(found);
-    }
-    if !single {
-        return None;
+    let found = read_entry(name, lockfile_path).await;
+    previous_from(found, name, folder, lockfile_path, single).await
+}
+
+/// `name`'s entry in the lockfile at `path`, if the file reads and holds one.
+pub async fn read_entry(name: &str, path: &Path) -> Option<VendorLock> {
+    read_lockfile(path)
+        .await
+        .ok()
+        .and_then(|mut lockfile| lockfile.shift_remove(name))
+}
+
+/// [`previous_entry`], given `found`, the entry already read from `lockfile_path`.
+pub async fn previous_from(
+    found: Option<VendorLock>,
+    name: &str,
+    folder: &Path,
+    lockfile_path: &Path,
+    single: bool,
+) -> Option<VendorLock> {
+    if found.is_some() || !single {
+        return found;
     }
     let path = folder_lockfile(folder, lockfile_path).await?;
-    let mut found = entry(path.clone()).await?;
+    let mut found = read_entry(name, &path).await?;
     // A `savePath` is relative to the lockfile that holds it. This one is being read from
     // somewhere other than the current lockfile (a shared lockfile that used to live here), so
     // pin it down now or it would later be resolved against the wrong directory.
