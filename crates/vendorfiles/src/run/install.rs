@@ -459,8 +459,7 @@ async fn install_listed_url(
         entry.alias = new_aliases(&session.workspace, &name, aliases);
     }
     entry.apply_defaults(&session.workspace.defaults);
-    entry.validate(&name)?;
-    let dependency = entry.resolve(&name)?;
+    let dependency = entry.validate_and_resolve(&name)?;
     let mut options = InstallOptions::default();
     options.should_update = version.is_none();
     options.new_version = version;

@@ -231,8 +231,7 @@ impl Session {
     pub(crate) fn plans(&self, options: &SyncOptions) -> Result<Vec<(Dependency, InstallOptions)>> {
         let mut plans = Vec::with_capacity(self.workspace.dependencies.len());
         for (name, raw) in &self.workspace.dependencies {
-            raw.validate(name)?;
-            let dependency = raw.resolve(name)?;
+            let dependency = raw.validate_and_resolve(name)?;
             let install = InstallOptions {
                 should_update: !dependency.locked && options.should_update,
                 force: options.force,

@@ -462,6 +462,23 @@ impl RawDependency {
     ///
     /// Returns [`VendorError::InvalidGitHubUrl`] when `repository` is missing or unparseable.
     pub fn resolve(&self, fallback_name: &str) -> Result<Dependency> {
+        self.resolve_with(fallback_name, |name| self.placement(name))
+    }
+
+    /// Validates an entry and resolves it with the same placement used for validation.
+    ///
+    /// # Errors
+    /// Returns the first validation or source resolution error.
+    pub fn validate_and_resolve(&self, name: &str) -> Result<Dependency> {
+        let placement = self.validated_placement(name)?;
+        self.resolve_with(name, |_| Ok(placement))
+    }
+
+    fn resolve_with(
+        &self,
+        fallback_name: &str,
+        placement: impl FnOnce(&str) -> Result<Placement>,
+    ) -> Result<Dependency> {
         let (source, repository, own_name) = if let Some(url) = &self.url {
             let host = reqwest::Url::parse(url)
                 .ok()
@@ -493,7 +510,7 @@ impl RawDependency {
             fallback_name.to_owned()
         };
 
-        let placement = self.placement(&name)?;
+        let placement = placement(&name)?;
         Ok(Dependency {
             name,
             source,
