@@ -10,8 +10,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 
 /// The workspace root, which is this crate's parent.
+///
+/// `cargo run` and `cargo test` set `CARGO_MANIFEST_DIR` at run time, which names the checkout
+/// being run. The compile-time value is the fallback for running the binary directly, and it can
+/// name another checkout when several share a target folder.
 pub fn workspace_root() -> Result<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")), PathBuf::from);
     manifest_dir
         .parent()
         .map(Path::to_path_buf)
