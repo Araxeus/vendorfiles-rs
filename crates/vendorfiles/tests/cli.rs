@@ -3193,6 +3193,21 @@ fn outdated_json_lists_the_newer_version() {
 }
 
 #[test]
+fn outdated_reports_config_drift_even_when_the_install_is_current() {
+    let (dir, _) = project_behind();
+    let config = dir.path().join("vendor.json");
+    let before = std::fs::read(&config).unwrap();
+    let updated = vendor(dir.path(), &["update"]);
+    assert_eq!(code(&updated), 0, "{}", stderr(&updated));
+    std::fs::write(config, before).unwrap();
+    let out = vendor(dir.path(), &["outdated", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["changes"][0]["from"], "1");
+    assert_eq!(report["changes"][0]["to"], "2");
+}
+
+#[test]
 fn outdated_json_prints_an_empty_list_when_nothing_is_newer() {
     let dir = project_with_lock(&format!("{{{LIVE_ENTRY}}}"), &["one"]);
     let out = vendor(dir.path(), &["outdated", "--json"]);

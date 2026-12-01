@@ -478,7 +478,7 @@ impl GitHubClient {
     /// Whether the repository exists and the token in use can see it.
     ///
     /// `None` when the question could not be answered - a refused token, an exhausted quota, a
-    /// `503`. Only a `404` is an answer, for the reason Â§6.18 exists: reporting "no such
+    /// `503`. Only a `404` is an answer, for the reason §6.18 exists: reporting "no such
     /// repository" because a request failed would be the same mistake in a new place.
     ///
     /// Asked only once a download has already failed, so it costs one request on a path that is

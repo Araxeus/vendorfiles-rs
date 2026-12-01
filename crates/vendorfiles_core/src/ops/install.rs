@@ -238,6 +238,12 @@ impl Session {
         // to another machine.
         let needs_update = if options.mode == Mode::ConfigOnly {
             self.entry_change(&dependency, &version).any()
+        } else if options.mode == Mode::Outdated
+            && !version.is_empty()
+            && dependency.version.as_deref() != Some(&version)
+        {
+            // The config still needs a bump even if the installed files already match.
+            true
         } else {
             options.force
                 || (options.mode != Mode::Outdated
@@ -413,10 +419,10 @@ impl Session {
         needs_update: bool,
         progress: &progress::Dependency,
     ) {
+        if needs_update {
+            self.note_change(dependency, version).await;
+        }
         if self.output == Output::Json {
-            if needs_update {
-                self.note_change(dependency, version).await;
-            }
             progress.finish_quietly();
             return;
         }
