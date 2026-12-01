@@ -478,7 +478,7 @@ impl GitHubClient {
     /// Whether the repository exists and the token in use can see it.
     ///
     /// `None` when the question could not be answered - a refused token, an exhausted quota, a
-    /// `503`. Only a `404` is an answer, for the reason §6.18 exists: reporting "no such
+    /// `503`. Only a `404` is an answer, for the reason Â§6.18 exists: reporting "no such
     /// repository" because a request failed would be the same mistake in a new place.
     ///
     /// Asked only once a download has already failed, so it costs one request on a path that is
@@ -887,7 +887,11 @@ impl GitHubClient {
             .await
             .map_err(|e| VendorError::Http(e.to_string()))?;
         let listing: Listing =
-            serde_json::from_slice(&body).map_err(|e| VendorError::Http(e.to_string()))?;
+            serde_json::from_slice(&body).map_err(|source| VendorError::InvalidTreeResponse {
+                repository: format!("{}/{}", repo.owner, repo.name),
+                object,
+                source,
+            })?;
         if listing.truncated {
             return Err(VendorError::TreeTruncated {
                 folder: if folder.is_empty() {
@@ -1507,5 +1511,19 @@ mod tests {
     fn query_encoding_escapes_everything_unsafe() {
         assert_eq!(encode_query("v1.0.0"), "v1.0.0");
         assert_eq!(encode_query("feature/x"), "feature%2Fx");
+    }
+    #[tokio::test]
+    async fn malformed_tree_json_names_the_repository_and_ref() {
+        let base = serve(vec![route(
+            "/repos/o/r/git/trees/v1?recursive=1",
+            200,
+            "",
+            b"{",
+        )]);
+        let github = GitHubClient::new(None).unwrap().with_roots(&base, &base);
+        let err = github.list_tree(&repo(), "v1", "").await.unwrap_err();
+        assert!(
+            matches!(err, VendorError::InvalidTreeResponse { repository, object, .. } if repository == "o/r" && object == "v1")
+        );
     }
 }
