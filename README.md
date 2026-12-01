@@ -2104,7 +2104,8 @@ With `--offline` it can't look for newer versions, so it shows the configured on
 ### `vendor outdated`
 
 `vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
-version links to its release page and shows how long ago it came out.
+version links to its release page and shows how long ago it came out. Human output also lists
+entries that need syncing locally, even when their configured version is current.
 
 `--json` prints them as JSON instead, for scripts and CI. `changes` lists only dependencies whose
 config version is behind, and is empty when none are:
