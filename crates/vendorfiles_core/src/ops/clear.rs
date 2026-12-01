@@ -48,13 +48,27 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         .as_ref()
         .map(Planned::kept_outputs)
         .unwrap_or_default();
+    let pending = prepared.pending_entry(incoming);
+    let kept_sources = prepared
+        .plan
+        .as_ref()
+        .map(Planned::kept_sources)
+        .unwrap_or_default();
+    mark_pending(
+        &prepared.dependency.name,
+        &prepared.lockfile_path,
+        pending,
+        &kept_sources,
+    )
+    .await
+    .map_err(|error| blame(&prepared.progress, error))?;
     // The old shortcuts go with the old files, and the install writes the new ones.
     if let Some(previous) = prepared.previous.as_ref() {
         crate::shortcuts::remove(
             &prepared.dependency.name,
             &prepared.config_path,
             &previous.shortcuts,
-        );
+        )?;
     }
     // Windows keeps a loaded font's file open, so the old fonts are unloaded before they go.
     // An install from before the ownership record falls back to where the lock says they are.
@@ -71,24 +85,9 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         };
         crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback);
     }
-    let pending = prepared.pending_entry(incoming);
-    let kept_sources = prepared
-        .plan
-        .as_ref()
-        .map(Planned::kept_sources)
-        .unwrap_or_default();
-    let marked = mark_pending(
-        &prepared.dependency.name,
-        &prepared.lockfile_path,
-        pending,
-        &kept_sources,
-    )
-    .await;
-    let cleared = match marked {
-        Ok(()) => remove_previously_installed(prepared, &kept).await,
-        Err(error) => Err(error),
-    };
-    cleared.map_err(|error| blame(&prepared.progress, error))
+    remove_previously_installed(prepared, &kept)
+        .await
+        .map_err(|error| blame(&prepared.progress, error))
 }
 
 /// The files the previous install left that clearing it deletes, relative to the folder it went

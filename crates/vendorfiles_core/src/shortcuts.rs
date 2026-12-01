@@ -272,18 +272,22 @@ fn write_in(
 ///
 /// On Windows the `vendor` folder goes too once it is empty, so the Start menu keeps no empty
 /// entry.
-pub fn remove(owner: &str, config: &Path, names: &[String]) {
+pub fn remove(owner: &str, config: &Path, names: &[String]) -> Result<()> {
+    if names.is_empty() {
+        return Ok(());
+    }
     let Some(menu) = menu_folder() else {
-        return;
+        return Ok(());
     };
-    let record = Owner::new(config, owner).ok();
-    remove_in(&menu, record.as_ref(), &owner_marker(config, owner), names);
+    let record = Some(Owner::new(config, owner)?);
+    remove_in(&menu, record.as_ref(), &owner_marker(config, owner), names)?;
     if cfg!(windows) && !names.is_empty() {
         let _ = std::fs::remove_dir(&menu);
     }
+    Ok(())
 }
 
-fn remove_in(menu: &Path, record: Option<&Owner>, marker: &str, names: &[String]) {
+fn remove_in(menu: &Path, record: Option<&Owner>, marker: &str, names: &[String]) -> Result<()> {
     let recorded = record
         .map(|record| record.load().shortcuts)
         .unwrap_or_default();
@@ -294,23 +298,35 @@ fn remove_in(menu: &Path, record: Option<&Owner>, marker: &str, names: &[String]
         let ours = if cfg!(windows) {
             recorded.contains(name)
         } else {
-            owns_desktop_entry(&path, marker)
+            owns_desktop_entry(&path, marker)?
         };
-        if ours {
-            let _ = std::fs::remove_file(path);
+        if ours
+            && let Err(source) = std::fs::remove_file(&path)
+            && source.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(VendorError::DeleteFailed { path, source });
         }
     }
     if let Some(record) = record {
-        let _ = record.update(|record| record.shortcuts.retain(|name| !names.contains(name)));
+        record.update(|record| record.shortcuts.retain(|name| !names.contains(name)))?;
     }
+    Ok(())
 }
 
-fn owns_desktop_entry(path: &Path, marker: &str) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file())
-        && std::fs::read_to_string(path).is_ok_and(|text| {
-            let mut lines = text.lines();
-            lines.next() == Some("[Desktop Entry]") && lines.next() == Some(marker)
-        })
+fn owns_desktop_entry(path: &Path, marker: &str) -> Result<bool> {
+    let read_error = |source| VendorError::ReadFile {
+        path: path.to_owned(),
+        source,
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(read_error(e)),
+        Ok(meta) if !meta.is_file() => return Ok(false),
+        Ok(_) => {}
+    }
+    let text = std::fs::read_to_string(path).map_err(read_error)?;
+    let mut lines = text.lines();
+    Ok(lines.next() == Some("[Desktop Entry]") && lines.next() == Some(marker))
 }
 
 #[cfg(windows)]
@@ -494,10 +510,10 @@ mod tests {
         let owner = super::owner_marker(&config, "example");
         let other = super::owner_marker(&config, "different");
         std::fs::write(&path, "[Desktop Entry]\nName=Other app\n").unwrap();
-        assert!(!super::owns_desktop_entry(&path, &owner));
+        assert!(!super::owns_desktop_entry(&path, &owner).unwrap());
         std::fs::write(&path, format!("[Desktop Entry]\n{owner}\n")).unwrap();
-        assert!(!super::owns_desktop_entry(&path, &other));
-        assert!(super::owns_desktop_entry(&path, &owner));
+        assert!(!super::owns_desktop_entry(&path, &other).unwrap());
+        assert!(super::owns_desktop_entry(&path, &owner).unwrap());
     }
 
     #[test]
@@ -522,11 +538,24 @@ mod tests {
 
         // A cloned project's lockfile names the same file, with no record of writing it.
         let stranger = crate::ownership::Owner::at(directory.path().join("other.json"));
-        super::remove_in(&menu, Some(&stranger), "X-Vendor-Owner=0", &names);
+        super::remove_in(&menu, Some(&stranger), "X-Vendor-Owner=0", &names).unwrap();
         assert!(menu.join(&names[0]).exists());
 
-        super::remove_in(&menu, Some(&record), &marker, &names);
+        super::remove_in(&menu, Some(&record), &marker, &names).unwrap();
         assert!(!menu.join(&names[0]).exists());
         assert_eq!(record.load().shortcuts, Vec::<String>::new());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn a_shortcut_that_cannot_be_deleted_keeps_its_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = vec!["App.lnk".to_owned()];
+        let record = crate::ownership::Owner::at(dir.path().join("record.json"));
+        record
+            .update(|state| state.shortcuts.clone_from(&names))
+            .unwrap();
+        std::fs::create_dir(dir.path().join(&names[0])).unwrap();
+        assert!(super::remove_in(dir.path(), Some(&record), "", &names).is_err());
+        assert_eq!(record.load().shortcuts, names);
     }
 }

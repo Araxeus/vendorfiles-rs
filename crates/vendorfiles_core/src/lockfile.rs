@@ -422,7 +422,7 @@ pub async fn write_lockfile(name: &str, lock: VendorLock, path: &Path) -> Result
 ///
 /// A lockfile that cannot be parsed is an error, so the write never replaces the entries it
 /// could not read.
-async fn read_existing(path: &Path) -> Result<Lockfile> {
+pub async fn read_existing(path: &Path) -> Result<Lockfile> {
     match read_lockfile(path).await {
         Err(VendorError::ReadFile { source, .. })
             if source.kind() == std::io::ErrorKind::NotFound =>
