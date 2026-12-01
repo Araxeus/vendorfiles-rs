@@ -364,6 +364,21 @@ pub struct Dependency {
 }
 
 impl Dependency {
+    /// A handle that belongs to no run and shows nothing, for work that is only planned.
+    #[must_use]
+    pub fn detached(name: &str) -> Self {
+        Self {
+            id: DepId::MAX,
+            name: name.to_owned(),
+            repository: None,
+            animated: false,
+            state: Arc::default(),
+            pending: Mutex::new(Vec::new()),
+            results: Arc::default(),
+            staged: AtomicBool::new(false),
+        }
+    }
+
     /// Links this dependency's name to its repository in outcome lines.
     #[must_use]
     pub fn linked_to(mut self, repository: &str) -> Self {

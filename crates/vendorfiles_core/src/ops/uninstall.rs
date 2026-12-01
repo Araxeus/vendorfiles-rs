@@ -4,8 +4,8 @@ use crate::error::{Result, VendorError};
 use crate::fsx::delete_file_and_empty_folders;
 use crate::installer::{self, Installed};
 use crate::lockfile::{
-    Lockfile, delete_root, literal_outputs, previous_from, read_lockfile, retire_folder_entry,
-    saved_folder, to_json, write_string,
+    LOCKFILE_NAME, Lockfile, VendorLock, delete_root, literal_outputs, read_existing, saved_folder,
+    to_json, write_string,
 };
 use crate::model::RawDependency;
 use crate::ops::Session;
@@ -31,7 +31,13 @@ impl Session {
     /// [`VendorError::DeleteFailed`] for a file that could not be removed, or a write error if
     /// the lockfile or config cannot be updated.
     pub async fn uninstall(&mut self, name: &str, keep: bool) -> Result<()> {
-        let _held = self.workspace.lock().await?;
+        let _held = self.lock_mutation().await?;
+        let folders = self
+            .workspace
+            .dependencies
+            .get(name)
+            .map(|raw| self.workspace.dependency_folder(raw.folder_key(), name));
+        let _files = self.workspace.lock_folders(folders).await?;
         let outcome = self.remove(name, keep).await;
 
         // Closed before the error leaves, so earlier outcome rows print above it.
@@ -48,24 +54,15 @@ impl Session {
         } else {
             "removing files"
         });
-        let dependency = self
-            .workspace
-            .dependencies
-            .get(name)
-            .cloned()
-            .ok_or_else(|| VendorError::DependencyNotFound {
-                name: name.to_owned(),
-                path: self.workspace.file.display_path(),
-            })?;
-
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-
-        let single = self.workspace.config.single_lockfile.is_some();
-        let lockfile = read_lockfile(&lockfile_path).await.ok();
-        let owned = Owned::find(name, &dependency, &folder, &lockfile_path, single, self).await;
+        let Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            legacy,
+            owned,
+            shortcuts,
+            fonts,
+        } = self.teardown(name).await?;
         if let Some(installed) = owned.installed.clone() {
             if !keep {
                 progress.status("running uninstaller");
@@ -79,14 +76,7 @@ impl Session {
             }
         }
         if !keep {
-            if let Some(locked) = lockfile.as_ref().and_then(|lockfile| lockfile.get(name)) {
-                crate::shortcuts::remove(
-                    name,
-                    &self.workspace.file.settings.path,
-                    &locked.shortcuts,
-                );
-            }
-            let fonts = dependency.installs_fonts();
+            crate::shortcuts::remove(name, &self.workspace.file.settings.path, &shortcuts)?;
             let fallback = if fonts { owned.paths() } else { Vec::new() };
             crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback);
             owned
@@ -98,10 +88,10 @@ impl Session {
             }
         }
 
-        if single {
-            retire_folder_entry(name, &folder, &lockfile_path).await;
+        if let Some((path, entries)) = legacy {
+            drop_lock_entry(name, entries, &path, &folder).await?;
         }
-        if let Some(lockfile) = lockfile.filter(|l| l.contains_key(name)) {
+        if lockfile.contains_key(name) {
             drop_lock_entry(name, lockfile, &lockfile_path, &folder).await?;
         }
 
@@ -120,6 +110,7 @@ impl Session {
 
 /// What uninstalling a dependency would do.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct UninstallPlan {
     pub name: String,
     /// The version the config holds, if any.
@@ -154,21 +145,18 @@ impl Session {
     ///
     /// Returns [`VendorError::DependencyNotFound`] when the config has no such entry.
     pub async fn plan_uninstall(&self, name: &str, keep: bool) -> Result<UninstallPlan> {
-        let dependency = self.workspace.dependencies.get(name).ok_or_else(|| {
-            VendorError::DependencyNotFound {
-                name: name.to_owned(),
-                path: self.workspace.file.display_path(),
-            }
-        })?;
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-        let single = self.workspace.config.single_lockfile.is_some();
-        let owned = Owned::find(name, dependency, &folder, &lockfile_path, single, self).await;
+        let Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            owned,
+            shortcuts,
+            fonts,
+            legacy,
+        } = self.teardown(name).await?;
         let mut plan = UninstallPlan {
             name: name.to_owned(),
-            version: dependency.version.clone(),
+            version: self.workspace.dependencies[name].version.clone(),
             folder,
             keep,
             deletes: Vec::new(),
@@ -180,12 +168,11 @@ impl Session {
             lockfile: None,
             fonts: false,
         };
-        let locked = read_lockfile(&lockfile_path)
-            .await
-            .ok()
-            .and_then(|mut lockfile| lockfile.shift_remove(name));
-        if locked.is_some() {
+        if lockfile.contains_key(name) {
             plan.lockfile = Some(lockfile_path);
+        }
+        if plan.lockfile.is_none() {
+            plan.lockfile = legacy.map(|(path, _)| path);
         }
         if keep {
             return Ok(plan);
@@ -202,15 +189,12 @@ impl Session {
                 plan.unowned_package = Some(shown);
             }
         }
-        if let Some(locked) = locked {
-            plan.shortcuts = locked
-                .shortcuts
-                .iter()
-                .filter_map(|name| crate::shortcuts::location(name))
-                .filter(|path| path.exists())
-                .collect();
-        }
-        plan.fonts = dependency.installs_fonts();
+        plan.shortcuts = shortcuts
+            .iter()
+            .filter_map(|name| crate::shortcuts::location(name))
+            .filter(|path| path.exists())
+            .collect();
+        plan.fonts = fonts;
         // Only files are deleted. A folder goes once it is empty.
         for path in owned.paths() {
             let file = std::fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_dir());
@@ -219,6 +203,80 @@ impl Session {
             }
         }
         Ok(plan)
+    }
+}
+
+/// What removing a dependency takes off the machine, gathered before anything changes.
+struct Teardown {
+    /// Where the config puts the dependency.
+    folder: PathBuf,
+    lockfile_path: PathBuf,
+    /// The lockfile as it stands, when it reads.
+    lockfile: Lockfile,
+    legacy: Option<(PathBuf, Lockfile)>,
+    owned: Owned,
+    /// The menu shortcuts its lock entry records.
+    shortcuts: Vec<String>,
+    /// Whether its files are registered as fonts.
+    fonts: bool,
+}
+
+impl Session {
+    /// Works out what removing `name` takes off the machine, for [`uninstall`](Self::uninstall)
+    /// to carry out and [`plan_uninstall`](Self::plan_uninstall) to report.
+    async fn teardown(&self, name: &str) -> Result<Teardown> {
+        let dependency = self.workspace.dependencies.get(name).ok_or_else(|| {
+            VendorError::DependencyNotFound {
+                name: name.to_owned(),
+                path: self.workspace.file.display_path(),
+            }
+        })?;
+        let folder = self
+            .workspace
+            .dependency_folder(dependency.folder_key(), name);
+        let lockfile_path = self.workspace.lockfile_path(&folder);
+        let single = self.workspace.config.single_lockfile.is_some();
+        let lockfile = read_existing(&lockfile_path).await?;
+        let legacy_path = folder.join(LOCKFILE_NAME);
+        let legacy = if single && legacy_path != lockfile_path {
+            let entries = read_existing(&legacy_path).await?;
+            entries.contains_key(name).then_some((legacy_path, entries))
+        } else {
+            None
+        };
+        let mut locked = lockfile.get(name).cloned();
+        if locked.is_none()
+            && let Some((_, entries)) = &legacy
+        {
+            locked = entries.get(name).cloned();
+            if let Some(entry) = &mut locked
+                && let Some(saved) = saved_folder(&folder, entry)
+            {
+                entry.save_path = Some(saved.display().to_string());
+            }
+        }
+        let shortcuts = locked
+            .as_ref()
+            .map(|entry| entry.shortcuts.clone())
+            .unwrap_or_default();
+        let owned = Owned::find(
+            name,
+            dependency,
+            &folder,
+            &lockfile_path,
+            &lockfile,
+            locked,
+            self,
+        );
+        Ok(Teardown {
+            folder,
+            lockfile_path,
+            lockfile,
+            legacy,
+            owned,
+            shortcuts,
+            fonts: dependency.installs_fonts(),
+        })
     }
 }
 
@@ -235,12 +293,13 @@ struct Owned {
 }
 
 impl Owned {
-    async fn find(
+    fn find(
         name: &str,
         dependency: &RawDependency,
         folder: &Path,
         lockfile_path: &Path,
-        single: bool,
+        lockfile: &Lockfile,
+        locked: Option<VendorLock>,
         session: &Session,
     ) -> Self {
         // A config that is not the user's own stays inside its folder, and its lockfile inside
@@ -248,10 +307,6 @@ impl Owned {
         let trusted = session.trust;
         let config = &session.workspace.file.settings.path;
         let project = config.parent().unwrap_or_else(|| Path::new("."));
-        let lockfile = read_lockfile(lockfile_path).await.unwrap_or_default();
-        let found = lockfile.get(name).cloned();
-        let locked = previous_from(found, name, folder, lockfile_path, single).await;
-
         // With `singleLockfile` the files may sit where the entry was installed, not where the
         // config points today.
         let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
@@ -365,23 +420,17 @@ async fn drop_lock_entry(
     folder: &Path,
 ) -> Result<()> {
     if lockfile.len() == 1 {
-        // Still best-effort: by here every file this dependency owned is gone, and a stray
-        // lockfile or an empty folder records nothing that is not true.
-        let _ = tokio::fs::remove_file(lockfile_path).await;
-        if is_empty_dir(folder).await {
-            let _ = tokio::fs::remove_dir_all(folder).await;
-        }
+        tokio::fs::remove_file(lockfile_path)
+            .await
+            .map_err(|source| VendorError::DeleteFailed {
+                path: lockfile_path.to_path_buf(),
+                source,
+            })?;
+        let _ = tokio::fs::remove_dir(folder).await;
         return Ok(());
     }
     lockfile.shift_remove(name);
 
     // The reference writes this one without a trailing newline.
     write_string(lockfile_path, &to_json(&lockfile)?).await
-}
-
-async fn is_empty_dir(path: &std::path::Path) -> bool {
-    match tokio::fs::read_dir(path).await {
-        Ok(mut entries) => entries.next_entry().await.ok().flatten().is_none(),
-        Err(_) => false,
-    }
 }

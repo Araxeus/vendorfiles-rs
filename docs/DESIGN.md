@@ -21,13 +21,14 @@ Everything shares a process-global mutable `runOptions` and a memoised `getConfi
 ```
 vendorfiles-rs/
 ├── crates/
-│   ├── vendorfiles_core/     # library: all behaviour, `thiserror` errors, no process exits
+│   ├── vendorfiles_core/     # internal library for workspace and installation operations
 │   │   └── src/
 │   │       ├── lib.rs
 │   │       ├── error.rs      # VendorError - Display == user-facing message
-│   │       ├── ui.rs         # ANSI colors, INFO/SUCCESS/WARNING/ERROR routing, RunOptions
+│   │       ├── ui.rs         # terminal styling and message routing
 │   │       ├── progress/     # the live display, and the plain-line fallback
-│   │       ├── model.rs      # FileEntry / FileTarget / VendorDependency / VendorConfig
+│   │       ├── model.rs      # Dependency, Source, Placement and config types
+│   │       ├── model/       # file specs, latest-version settings, raw entries and validation
 │   │       ├── template.rs   # {version} / {tag} / {url} / {release} / {vendorFolder} substitution, trims
 │   │       ├── config/
 │   │       │   ├── mod.rs      # Workspace: discovery, defaults merge, mutation, write-back
@@ -36,14 +37,14 @@ vendorfiles-rs/
 │   │       │   └── yaml_emit.rs # block-style YAML matching the `yaml` npm package
 │   │       ├── lockfile.rs   # vendor-lock.json read/write, config→lock file mapping
 │   │       ├── fsx.rs        # delete-file-and-empty-parents, stream-to-file
-│   │       ├── archive.rs    # magic-byte sniffing + zip/tar/7z/rar/crx and compressed streams,
-│   │       │                 # selective by member with a full-extraction fallback
-│   │       ├── archive/      # deb.rs, rpm.rs: the files a package installs
+│   │       ├── archive.rs    # format dispatch and extraction entry points
+│   │       ├── archive/      # sniff, compress, select, zip, tar, sevenz, rar, deb and rpm
 │   │       ├── remote_zip.rs # HTTP-range reader: named members out of a remote ZIP
 │   │       ├── installer/    # installer dependencies: type detection, running, tracking
 │   │       │   ├── detect.rs # NSIS / Inno / MSI / MSIX by their bytes
 │   │       │   └── windows/  # silent switches, Apps & Features snapshots, the uninstallers
-│   │       │       └── shell.rs # ShellExecuteExW and process listing, the crate's only `unsafe`
+│   │       │       ├── arp.rs, shell.rs # registry snapshots and Win32 calls
+│   │       │       └── relaunch.rs, msix.rs # process restart and MSIX packages
 │   │       ├── url_source/   # URL dependencies: version lookup (page or git tags), credential-free fetch
 │   │       ├── github/
 │   │       │   ├── mod.rs    # GitHubClient: releases (cached), commits, search, downloads
@@ -52,7 +53,10 @@ vendorfiles-rs/
 │   │       │   └── http.rs   # the reqwest client + its rustls provider
 │   │       └── ops/
 │   │           ├── mod.rs        # Session
-│   │           ├── install.rs    # prepare / download / commit
+│   │           ├── install.rs    # prepare and commit a dependency
+│   │           ├── clear.rs, fetch.rs, place.rs # cleanup, transfers and file placement
+│   │           ├── installer_run.rs, report.rs # installer execution and outdated rows
+│   │           ├── plan.rs       # install previews
 │   │           ├── sync.rs       # the three-pass traversal
 │   │           ├── uninstall.rs
 │   │           └── version.rs    # version resolution, staleness check
@@ -63,6 +67,8 @@ vendorfiles-rs/
 │           ├── run/
 │           │   ├── mod.rs        # command dispatch
 │           │   ├── install.rs    # source resolution, entry merging, dry run
+│           │   ├── login.rs      # device-flow prompts, browser and clipboard
+│           │   ├── report.rs     # dry-run and pull request output
 │           │   ├── search.rs
 │           │   ├── config.rs     # list, config edit
 │           │   └── completions.rs
@@ -118,7 +124,10 @@ with the client:
 ```rust
 pub struct Session {
     pub github: Arc<GitHubClient>,   // shared so download tasks can hold it
-    pub workspace: Workspace,        // owned; only ever reached through &mut self
+    pub workspace: Workspace,        // owns the editable configuration
+    pub output: Output,              // Human, Json or Pr
+    pub changes: Vec<Change>,        // version changes in config order
+    // progress, installer trust and URL lookup state omitted
 }
 ```
 
@@ -129,8 +138,9 @@ signature lifetime-free at a cost that is invisible next to a network round-trip
 
 Borrowed data is used where it is free and unambiguous: `&Dependency`, `&VendorConfig` and
 `&Path` flow down into pure helpers (`dependency_folder`, `config_files_to_lock_files`). The
-only process-global state is `--pr` mode, an `AtomicBool` set once from `main`, mirroring the
-TS module-level singleton.
+CLI selects the output mode on the session and renders JSON or a pull request body from the
+changes accumulated before success or failure. JSON changes include release metadata when
+available. Terminal styling and suppression of ordinary stdout messages are process-wide.
 
 ### 3.3 Config document (write-back)
 
@@ -174,7 +184,8 @@ pub struct GitHubClient {
     download: reqwest::Client, // every byte download: no credentials, no gzip decoding
     token: Option<Token>,      // redacted in Debug
     releases: Mutex<IndexMap<ReleaseKey, Arc<OnceCell<Arc<Release>>>>>,
-    warned: Once,              // the rate-limit warning fires at most once
+    raw_permits: tokio::sync::Semaphore, // bounds raw downloads across the run
+    // quota accounting and endpoint roots omitted
 }
 ```
 
@@ -185,9 +196,7 @@ which is not metered, and every asset download is checked against the `sha256` d
 publishes for it, when there is one.
 
 `reqwest` is built with `rustls-no-provider` and `github::http` installs `ring` as the process
-provider. Its `rustls` feature would hard-wire aws-lc-rs, compiling a second crypto backend
-next to the `ring` one octocrab already uses; `cargo tree` shows neither aws-lc, OpenSSL, nor
-native-tls in the graph.
+provider before constructing either HTTP client.
 
 The cache stores a `OnceCell` *per key* rather than a value, so the concurrent version-resolution
 pass collapses duplicate lookups into one request instead of racing - the anonymous rate limit
@@ -196,8 +205,11 @@ asset lists. The lookup also reproduces the TS quirk: a request for a tag is sat
 already-resolved release of the same repository whose `tag_name` matches.
 
 URL dependencies never touch `api`. They go through `GitHubClient::http()`, the credential-free
-client, so the token is never sent to another host. `Source` picks the pipeline, once in
-`resolve_new_version` and once in `download_all`.
+client. Version resolution dispatches on the dependency’s `Source`. For file transfers,
+`Fetch::of` classifies an input as a repository file, repository selection, release asset,
+or URL. The preview and download paths use that classification. `FileOutput` distinguishes
+a single destination from archive members. `Placement` determines whether the result goes
+to the dependency folder, font installation, or an installer.
 
 ### 3.5 Credential storage
 
@@ -249,14 +261,16 @@ failures get reported and when, not about what any sentence says.) `vendorfiles`
 
 ## 4. Concurrency
 
-The TS tool is sequential across dependencies and concurrent within one. Going wider without
-changing what the user sees required splitting an install into three stages, in `ops::install`:
+`Session::install` and `Session::sync` both call `run_plans`. Sync and its dry run use
+`Session::plans` to select the same dependencies and mode. Both single-install preview and
+execution call `prepare`. The preview and cleanup code use the same removal calculation.
+Uninstall also plans its removals before executing them.
 
-| Stage | Borrow | Concurrency |
+| Stage | Owner | Ordering |
 | --- | --- | --- |
-| `Session::prepare` | `&self` | resolve version + staleness; read-only |
-| `install::download` | none (`Arc<GitHubClient>` + owned `Prepared`) | one task per dependency, ≤8 at a time |
-| `Session::commit` | `&mut self` | strictly ordered: write config, write lockfile, settle the line |
+| Resolve and prepare | `Session` | Resolve versions concurrently, then prepare each dependency in config order. |
+| Expand and download | `ops::expand`, `ops::fetch` | Limit concurrent expansion and downloads to eight dependencies per phase. |
+| Commit | `Session::commit` | Await downloads in config order, write config and lockfiles, and settle each progress row. |
 
 Before a dependency's old files are cleared, its lock entry is marked `pending` and lists the
 files the install may write as well. `commit` writes the finished entry last. A run that stops in
@@ -265,21 +279,9 @@ interrupted one touched and the lockfile never vouches for unfinished files. The
 lockfile are written to a file beside them and renamed into place, so a write that is cut short
 leaves the old contents.
 
-`sync` then:
-
-1. resolves every version with one `join_all` - single-flight per release key, so two
-   dependencies on the same repo still cost one request;
-2. `tokio::spawn`s a download task per dependency (a semaphore caps in-flight work);
-3. awaits those handles **in order**, committing each as it arrives.
-
-Because step 3 awaits in order, output still streams out dependency by dependency in exactly
-the TS tool's sequence while later dependencies are still downloading. The `&mut self` on
-`commit` is what serialises config writes - no lock needed, and the borrow checker enforces it.
-
-`Arc<GitHubClient>` is the only shared ownership in the design; everything else is a borrow
-from `Session`. The log lines a download would have printed are returned from the stage rather
-than printed inside it, which is what makes the ordering property structural rather than
-incidental.
+Each download task owns its prepared dependency and shares the GitHub client and progress
+reporter. The ordered commit takes `&mut Session`, so only one dependency can update the
+workspace at a time. Later downloads can continue while an earlier result is being committed.
 
 Within a dependency, plain files download concurrently and then release assets do - the two
 `Promise.all` batches in `commands.ts`. Their log lines come back in declaration order instead
@@ -347,7 +349,7 @@ Every terminal write goes through `print_out` or `print_err`, which hand the lin
 thread; a raw `println!` lands wherever the cursor happens to be. `driver::wipe` returns the cursor
 to the region's first row after clearing, since `Terminal::clear` leaves it at the bottom.
 
-Animation requires **stdout** to be a terminal and `--pr` to be off. Stdout rather than stderr is
+Animation requires **stdout** to be a terminal and human output to be enabled. Stdout rather than stderr is
 forced: anchoring an inline viewport asks for the cursor position, and crossterm sends that query to
 stdout whatever the backend holds. When it does not animate, a dependency buffers its `INFO:` lines
 and flushes them as it settles, so piped output keeps the bytes and ordering it had before the

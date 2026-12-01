@@ -7,6 +7,7 @@
 #![allow(clippy::multiple_crate_versions)]
 
 mod cli;
+mod error;
 mod help;
 mod known;
 mod run;

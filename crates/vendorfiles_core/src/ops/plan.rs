@@ -11,11 +11,13 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::error::Result;
-use crate::lockfile::{LockFiles, VendorLock, previous_from, read_entry, saved_folder};
-use crate::model::{Dependency, FileSpec, FileTarget, Source, flatten_files};
+use crate::lockfile::LockFiles;
+use crate::model::{Dependency, Fetch, FileOutput, FileSpec, FileTarget, Placement, flatten_files};
+use crate::ops::clear::removals;
+use crate::ops::install::Prepared;
 use crate::ops::{InstallOptions, Session, SyncOptions};
 use crate::selection::{is_member_selection, is_selection};
-use crate::template::{is_release_path, replace_version, strip_release_prefix};
+use crate::template::{replace_version, strip_release_prefix};
 use crate::url_source;
 
 /// One file an install would download.
@@ -45,6 +47,7 @@ pub enum PlannedInstaller {
 
 /// What installing a dependency would do.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct InstallPlan {
     /// The dependency's name in the config.
     pub name: String,
@@ -112,70 +115,50 @@ impl Session {
             version
         };
 
-        let folder = self
-            .workspace
-            .dependency_folder(dependency.folder_key(), &dependency.name);
-        let lockfile_path = self.workspace.lockfile_path(&folder);
-        let config_change = self.entry_change(&dependency, &version).any();
-        let locked = read_entry(&dependency.name, &lockfile_path).await;
-        let up_to_date = !options.force
-            && !config_change
-            && !self.needs_update(
-                &dependency,
-                locked.as_ref(),
-                &lockfile_path,
-                &folder,
-                &version,
-            );
+        let progress = std::sync::Arc::new(crate::progress::Dependency::detached(&dependency.name));
+        let prepared = self
+            .prepare(dependency, options.clone(), version, progress)
+            .await;
+        let up_to_date = !prepared.needs_update;
+        let config_change = self
+            .entry_change(&prepared.dependency, &prepared.version)
+            .any();
 
         // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
-        if !up_to_date {
-            for spec in flatten_files(&dependency.files) {
-                downloads.push(
-                    self.planned_download(&dependency, &spec, &version, offline)
-                        .await?,
+        let installs = options.mode == crate::ops::Mode::Install;
+        if installs && !up_to_date {
+            for (fetch, spec) in prepared.dependency.specs() {
+                let planned = self.planned_download(
+                    &prepared.dependency,
+                    fetch,
+                    &spec,
+                    &prepared.version,
+                    offline,
                 );
+                downloads.push(planned.await?);
             }
         }
 
-        let installer = dependency.installer.is_some();
-        let links: Vec<String> = if installer {
+        let links = if installs {
+            prepared.dependency.link_files()
+        } else {
+            Vec::new()
+        };
+        let removed = if up_to_date || !installs {
             Vec::new()
         } else {
-            dependency
-                .links()
-                .into_iter()
-                .map(|link| link.file)
-                .collect()
+            removed(&prepared, &downloads, &links)
         };
 
-        let removed = if up_to_date {
-            Vec::new()
-        } else {
-            let previous = previous_from(
-                locked,
-                &dependency.name,
-                &folder,
-                &lockfile_path,
-                self.workspace.config.single_lockfile.is_some(),
-            )
-            .await;
-            previous
-                .map(|previous| {
-                    removed(
-                        &dependency,
-                        &previous,
-                        &downloads,
-                        &links,
-                        &folder,
-                        &lockfile_path,
-                    )
-                })
-                .unwrap_or_default()
-        };
-
-        let need = (!up_to_date)
+        let Prepared {
+            dependency,
+            version,
+            folder,
+            lockfile_path,
+            ..
+        } = prepared;
+        let need = (installs && !up_to_date)
             .then(|| self.untrusted(&dependency, &folder, &lockfile_path, &downloads))
             .flatten();
 
@@ -187,17 +170,22 @@ impl Session {
             folder,
             up_to_date,
             config_change,
-            installer: match (installer, &need) {
-                (false, _) => PlannedInstaller::None,
-                (true, None) => PlannedInstaller::Runs,
-                (true, Some(_)) => PlannedInstaller::Refused,
+            installer: match (&dependency.placement, &need) {
+                _ if !installs => PlannedInstaller::None,
+                (Placement::Files { .. } | Placement::Fonts, _) => PlannedInstaller::None,
+                (Placement::Installer(_), None) => PlannedInstaller::Runs,
+                (Placement::Installer(_), Some(_)) => PlannedInstaller::Refused,
             },
             downloads,
             links,
-            shortcuts: crate::shortcuts::names(&dependency.name, &dependency.shortcuts)
-                .iter()
-                .filter_map(|name| crate::shortcuts::location(name))
-                .collect(),
+            shortcuts: if installs {
+                crate::shortcuts::names(&dependency.name, dependency.placement.shortcuts())
+                    .iter()
+                    .filter_map(|name| crate::shortcuts::location(name))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             removed,
             untrusted: need.map(|need| need.outside).unwrap_or_default(),
         })
@@ -237,17 +225,7 @@ impl Session {
     /// Returns the first error in config order: an invalid entry, or what
     /// [`plan_install`](Self::plan_install) failed with.
     pub async fn plan_all(&self, options: &SyncOptions, offline: bool) -> Result<Vec<InstallPlan>> {
-        let mut planned = Vec::with_capacity(self.workspace.dependencies.len());
-        for (name, raw) in &self.workspace.dependencies {
-            raw.validate(name)?;
-            let dependency = raw.resolve(name)?;
-            let install = InstallOptions {
-                should_update: !dependency.locked && options.should_update,
-                force: options.force,
-                ..InstallOptions::default()
-            };
-            planned.push((dependency, install));
-        }
+        let planned = self.plans(options)?;
         futures_util::future::join_all(planned.into_iter().map(
             |(dependency, install)| async move {
                 Box::pin(self.plan_install(dependency, &install, offline)).await
@@ -261,20 +239,22 @@ impl Session {
     async fn planned_download(
         &self,
         dependency: &Dependency,
+        fetch: Fetch<'_>,
         spec: &FileSpec,
         version: &str,
         offline: bool,
     ) -> Result<PlannedDownload> {
-        let selected = !dependency.is_url() && is_selection(&spec.input);
+        let selected = matches!(fetch, Fetch::RepoSelection(_));
         let (outputs, members_selected) = if selected {
             (Vec::new(), false)
         } else {
             outputs(spec, version)
         };
-        let (source, size) = match &dependency.source {
-            _ if selected => (spec.input.clone(), None),
+        let (source, size) = match fetch {
+            // Fetched by its path as written, at the version's ref.
+            Fetch::RepoSelection(_) | Fetch::RepoFile(_) => (spec.input.clone(), None),
             // Without a version there is nothing to put in the name, so it stays as written.
-            Source::GitHub(_) if offline && is_release_path(&spec.input) => {
+            Fetch::ReleaseAsset(_) if offline => {
                 let asset = if version.is_empty() {
                     spec.input.clone()
                 } else {
@@ -282,7 +262,7 @@ impl Session {
                 };
                 (strip_release_prefix(&asset), None)
             }
-            Source::GitHub(repo) if is_release_path(&spec.input) => {
+            Fetch::ReleaseAsset(repo) => {
                 let asset = strip_release_prefix(&replace_version(&spec.input, version));
                 let (name, size) = self
                     .github
@@ -290,9 +270,7 @@ impl Session {
                     .await?;
                 (name, Some(size))
             }
-            // Fetched by its path as written, at the version's ref.
-            Source::GitHub(_) => (spec.input.clone(), None),
-            Source::Url(source) => {
+            Fetch::Url(source) => {
                 let url = source.download_url(&spec.input, version);
                 let size = if offline {
                     None
@@ -311,40 +289,41 @@ impl Session {
     }
 }
 
-/// The files `previous` left that an install writing `downloads` and `links` would delete.
-fn removed(
-    dependency: &Dependency,
-    previous: &VendorLock,
-    downloads: &[PlannedDownload],
-    links: &[String],
-    folder: &Path,
-    lockfile_path: &Path,
-) -> Vec<PathBuf> {
+/// The files the last install left that an install writing `downloads` and `links` would
+/// delete without writing again.
+fn removed(prepared: &Prepared, downloads: &[PlannedDownload], links: &[String]) -> Vec<PathBuf> {
+    let Some(previous) = &prepared.previous else {
+        return Vec::new();
+    };
     let mut rewritten: HashSet<String> = downloads
         .iter()
         .flat_map(|download| download.outputs.iter())
         .chain(links)
         .cloned()
         .collect();
-    rewritten.extend(rematched(dependency, &previous.files));
-    let lock_dir = lockfile_path.parent().unwrap_or_else(|| Path::new("."));
-    let old_folder = saved_folder(lock_dir, previous).unwrap_or_else(|| folder.to_path_buf());
-    previous
-        .outputs()
-        .into_iter()
-        .filter(|file| !rewritten.contains(file))
-        .map(|file| crate::fsx::anchor(&old_folder, &file))
-        .filter(|path| std::fs::symlink_metadata(path).is_ok())
-        .collect()
+    rewritten.extend(rematched(&prepared.dependency, &previous.files));
+    let rewritten: HashSet<_> = rewritten
+        .iter()
+        .map(|file| crate::fsx::anchor(&prepared.folder, file))
+        .collect();
+    removals(prepared, &HashSet::new())
+        .map(|(old_folder, files)| {
+            files
+                .iter()
+                .map(|file| crate::fsx::anchor(&old_folder, file))
+                .filter(|path| !rewritten.contains(path))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What one file spec puts in the dependency folder, relative to it, as the lockfile records it,
 /// and whether it also extracts a folder or pattern of members, whose outputs are left out.
 fn outputs(spec: &FileSpec, version: &str) -> (Vec<String>, bool) {
-    if let FileTarget::Rename(output) = &spec.output {
-        return (vec![replace_version(output, version)], false);
-    }
-    let pairs = spec.output.extraction_pairs().unwrap_or_default();
+    let pairs = match spec.output.output() {
+        FileOutput::File(output) => return (vec![replace_version(&output, version)], false),
+        FileOutput::Members(pairs) => pairs,
+    };
     let (selected, named): (Vec<_>, Vec<_>) = pairs
         .into_iter()
         .partition(|(member, _)| is_member_selection(member));
@@ -513,5 +492,53 @@ mod tests {
         let planned = plan(&session).await;
         assert!(!planned.up_to_date);
         assert_eq!(planned.removed, [planned.folder.join("b.txt")]);
+    }
+    #[tokio::test]
+    async fn config_only_preview_never_contacts_the_asset() {
+        let (base, hits) = crate::test_server::serve_counted(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(
+            dir.path(),
+            &json!({"url": base, "version":"1", "files":[{"{url}":"f.txt"}]}),
+        )
+        .await;
+        let dependency = session.workspace.dependencies["tool"]
+            .resolve("tool")
+            .unwrap();
+        let options = InstallOptions {
+            mode: crate::ops::Mode::ConfigOnly,
+            new_version: Some("2".into()),
+            ..InstallOptions::default()
+        };
+        let plan = session
+            .plan_install(dependency, &options, false)
+            .await
+            .unwrap();
+        assert!(plan.config_change);
+        assert_eq!(plan.downloads.len(), 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn preview_lists_old_output_when_the_folder_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(
+            dir.path(),
+            &json!({"repository":"https://github.com/a/b","version":"2","files":["f.txt"]}),
+        )
+        .await;
+        session.workspace.config.single_lockfile = Some(".".into());
+        let old = session
+            .workspace
+            .file
+            .settings
+            .path
+            .parent()
+            .unwrap()
+            .join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("f.txt"), "old").unwrap();
+        std::fs::write(dir.path().join("vendor-lock.json"), json!({"tool":{"repository":"https://github.com/a/b","version":"1","files":{"f.txt":"f.txt"},"savePath":"old"}}).to_string()).unwrap();
+        assert_eq!(plan(&session).await.removed, [old.join("f.txt")]);
     }
 }

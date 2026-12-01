@@ -1,9 +1,14 @@
 //! The commands: `sync`, `install`, `uninstall`, and the version logic they share.
 
+mod clear;
 mod expand;
+pub(crate) mod fetch;
 pub mod install;
+mod installer_run;
+mod place;
 pub mod plan;
 mod prune;
+mod report;
 mod sync;
 mod uninstall;
 mod version;
@@ -28,6 +33,7 @@ pub use uninstall::UninstallPlan;
 /// needs shared ownership rather than a borrow.
 #[derive(Debug)]
 pub struct Session {
+    command_lock: Option<std::fs::File>,
     pub github: Arc<GitHubClient>,
     pub workspace: Workspace,
     /// The live display. Animates only when stderr is a terminal, so piped runs still emit
@@ -38,17 +44,35 @@ pub struct Session {
     /// What each `url` dependency's lookup found this run, by name, so the values that came with
     /// a version need no second request.
     pub(crate) found: std::sync::Mutex<std::collections::HashMap<String, crate::url_source::Found>>,
-    /// Version moves this run made or found, in config order. Filled only in `--json` mode.
+    /// What the caller prints once the run ends.
+    pub output: Output,
+    /// Version moves this run made or found, in config order.
     pub changes: Vec<Change>,
 }
 
-/// One dependency whose version moved, or would move, as `--json` prints it.
+/// What a run's caller prints once the run ends, besides the progress rows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Output {
+    /// Rows and messages for a person.
+    #[default]
+    Human,
+    /// The changes as JSON. Each change carries its release link and date.
+    Json,
+    /// The changes as a pull request body.
+    Pr,
+}
+
+/// One dependency whose version moved, or would move.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct Change {
     pub name: String,
     /// The repository or `url` the dependency comes from.
     pub source: String,
+    /// Where a person can look the dependency up.
+    #[serde(skip)]
+    pub link: String,
     /// The version in the config before the run. `None` for a new dependency.
     pub from: Option<String>,
     pub to: String,
@@ -59,6 +83,26 @@ pub struct Change {
 }
 
 impl Session {
+    /// Holds the config across name resolution and all mutations in a CLI command.
+    ///
+    /// # Errors
+    /// Returns the lock or config read error.
+    pub async fn begin_mutation(&mut self) -> Result<()> {
+        if self.command_lock.is_none() {
+            self.command_lock = self.lock_mutation().await?;
+        }
+        Ok(())
+    }
+
+    async fn lock_mutation(&mut self) -> Result<Option<std::fs::File>> {
+        if self.command_lock.is_some() {
+            return Ok(None);
+        }
+        let guard = self.workspace.lock().await?;
+        self.workspace.reload().await?;
+        Ok(Some(guard))
+    }
+
     /// Pairs a workspace with a client, detecting whether to animate progress.
     #[must_use]
     pub fn new(github: GitHubClient, workspace: Workspace) -> Self {
@@ -69,11 +113,13 @@ impl Session {
     #[must_use]
     pub fn with_reporter(github: GitHubClient, workspace: Workspace, progress: Reporter) -> Self {
         Self {
+            command_lock: None,
             github: Arc::new(github),
             trust: workspace.file.settings.personal,
             workspace,
             progress: Arc::new(progress),
             found: std::sync::Mutex::default(),
+            output: Output::Human,
             changes: Vec::new(),
         }
     }

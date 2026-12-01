@@ -4,6 +4,7 @@ mod completions;
 mod config;
 mod init;
 mod install;
+mod login;
 mod report;
 mod search;
 mod trust;
@@ -12,7 +13,7 @@ use anyhow::{Result, bail};
 use vendorfiles_core::error::VendorError;
 use vendorfiles_core::progress::Reporter;
 use vendorfiles_core::{
-    GitHubClient, InstallOptions, InstallPlan, Mode, Session, SyncOptions, Workspace, auth,
+    GitHubClient, InstallOptions, InstallPlan, Mode, Output, Session, SyncOptions, Workspace, auth,
 };
 
 use crate::cli::{Cli, Command, ConfigCommand};
@@ -78,7 +79,7 @@ async fn dispatch_without_workspace(cli: &Cli) -> Option<Result<()>> {
             None if !init::can_ask(false) => Err(anyhow::anyhow!(
                 "vendor login needs a terminal to log in through the browser. Pass a token: vendor login <token>, or set GITHUB_TOKEN"
             )),
-            None => auth::login_with_device_flow().await.map_err(Into::into),
+            None => login::device_flow().await,
         },
         Command::Logout => auth::logout().await.map_err(Into::into),
 
@@ -105,12 +106,17 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         return result;
     }
 
-    // Set before the session builds its display: `--pr` means stdout is a machine-readable
-    // summary, so nothing should animate.
-    vendorfiles_core::ui::set_pr_mode(flags.pr);
-    let json = flags.json;
-    vendorfiles_core::ui::set_json_mode(json);
-    trust::allow_asking(cli.plain, flags.pr || json);
+    let output = if flags.json {
+        Output::Json
+    } else if flags.pr {
+        Output::Pr
+    } else {
+        Output::Human
+    };
+    // Set before the session builds its display: `--pr` and `--json` mean stdout is a
+    // machine-readable summary, so nothing should animate.
+    vendorfiles_core::ui::set_quiet(output != Output::Human);
+    trust::allow_asking(cli.plain, output != Output::Human);
 
     let config_location = cli.config;
     let workspace = match Workspace::load(config_location.as_deref()).await {
@@ -150,15 +156,31 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
         Session::new(github, workspace)
     };
     session.trust |= flags.trust;
+    session.output = output;
 
+    if !flags.dry_run
+        && matches!(
+            cli.command,
+            Command::Install { .. }
+                | Command::Sync { .. }
+                | Command::Update { .. }
+                | Command::Uninstall { .. }
+        )
+    {
+        session.begin_mutation().await?;
+    }
     let outcome = run_command(&mut session, cli.command).await;
     // Printed on failure too: the changes made before it are already in the config.
-    if json {
-        let mut report = serde_json::json!({ "changes": session.changes });
-        if let Err(error) = &outcome {
-            report["error"] = error.to_string().into();
+    match session.output {
+        Output::Json => {
+            let mut report = serde_json::json!({ "changes": session.changes });
+            if let Err(error) = &outcome {
+                report["error"] = error.to_string().into();
+            }
+            println!("{}", serde_json::to_string_pretty(&report)?);
         }
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        Output::Pr => report::print_pull_request_body(&session.changes),
+        Output::Human => {}
     }
 
     let already_said = outcome
@@ -533,10 +555,8 @@ async fn report_named(
     offline: bool,
     no_install: bool,
 ) -> Result<()> {
-    let options = InstallOptions {
-        should_update: true,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = true;
     let mut plans = Vec::with_capacity(dependencies.len());
     for dependency in dependencies {
         plans.push(Box::pin(session.plan_install(dependency, &options, offline)).await?);
@@ -551,11 +571,9 @@ async fn upgrade_one(
     dependency: vendorfiles_core::Dependency,
     mode: Mode,
 ) -> Result<()> {
-    let options = InstallOptions {
-        should_update: true,
-        mode,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = true;
+    options.mode = mode;
     trusting!(session.install(dependency.clone(), options.clone()).await)?;
     Ok(())
 }
@@ -585,7 +603,7 @@ fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Depende
     // A `url` entry is checked up front: its files are URLs, and a bad one would otherwise
     // surface as a failed request.
     if entry.is_url() {
-        entry.validate(name)?;
+        return Ok(entry.validate_and_resolve(name)?);
     }
     Ok(entry.resolve(name)?)
 }

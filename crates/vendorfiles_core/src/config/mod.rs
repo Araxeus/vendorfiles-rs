@@ -112,9 +112,26 @@ impl Workspace {
     pub async fn load(config_location: Option<&str>) -> Result<Self> {
         let (path, text, personal) = discover(config_location).await?;
 
+        Self::from_text(path, &text, personal)
+    }
+
+    pub(crate) async fn reload(&mut self) -> Result<()> {
+        let path = self.file.settings.path.clone();
+        let text =
+            tokio::fs::read_to_string(&path)
+                .await
+                .map_err(|source| VendorError::ReadFile {
+                    path: path.clone(),
+                    source,
+                })?;
+        *self = Self::from_text(path, &text, self.file.settings.personal)?;
+        Ok(())
+    }
+
+    fn from_text(path: PathBuf, text: &str, personal: bool) -> Result<Self> {
         let format = ConfigFormat::from_path(&path);
-        let canonical = format.parse(&text, &path)?;
-        let document = ConfigDocument::parse(format, &text, &path)?;
+        let canonical = format.parse(text, &path)?;
+        let document = ConfigDocument::parse(format, text, &path)?;
         let display_path = path.display().to_string();
 
         let config = read_vendor_config(&canonical, &display_path)?;
@@ -134,7 +151,7 @@ impl Workspace {
                 settings: ConfigFileSettings {
                     format,
                     path,
-                    final_newline: format::final_newline(&text),
+                    final_newline: format::final_newline(text),
                     personal,
                 },
                 document,
@@ -165,30 +182,27 @@ impl Workspace {
     ///
     /// Returns the I/O error of a lock file that cannot be opened or locked.
     pub async fn lock(&self) -> Result<std::fs::File> {
-        use sha2::{Digest, Sha256};
+        lock_path(&lock_identity(&self.file.settings.path), "vendorfiles").await
+    }
 
-        let digest = Sha256::digest(self.file.settings.path.to_string_lossy().as_bytes());
-        let mut id = [0_u8; 8];
-        id.copy_from_slice(&digest[..8]);
-        let id = u64::from_be_bytes(id);
-        let path = std::env::temp_dir().join(format!("vendorfiles-{id:016x}.lock"));
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)?;
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    pub(crate) async fn lock_folders(
+        &self,
+        folders: impl IntoIterator<Item = PathBuf>,
+    ) -> Result<Vec<std::fs::File>> {
+        let mut paths = std::collections::BTreeSet::new();
+        for folder in folders {
+            for path in [
+                self.lockfile_path(&folder),
+                folder.join(crate::lockfile::LOCKFILE_NAME),
+            ] {
+                paths.insert(lock_identity(&path));
+            }
         }
-        crate::ui::warning(format!(
-            "Waiting for another vendor command on {}",
-            self.file.display_path()
-        ));
-        crate::blocking(move || file.lock().map(|()| file))
-            .await?
-            .map_err(Into::into)
+        let mut guards = Vec::new();
+        for path in paths {
+            guards.push(lock_path(&path, "vendorfiles-output").await?);
+        }
+        Ok(guards)
     }
 
     /// The folder a dependency's files are written to.
@@ -218,6 +232,52 @@ impl Workspace {
         );
         dir.join(crate::lockfile::LOCKFILE_NAME)
     }
+}
+
+// Resolve aliases even before the destination directory exists.
+fn lock_identity(path: &Path) -> PathBuf {
+    let resolved = path
+        .ancestors()
+        .find_map(|parent| {
+            let root = real_path(parent).ok()?;
+            let tail = path.strip_prefix(parent).ok()?;
+            Some(if tail.as_os_str().is_empty() {
+                root
+            } else {
+                root.join(tail)
+            })
+        })
+        .unwrap_or_else(|| path.to_owned());
+    #[cfg(windows)]
+    let resolved = PathBuf::from(resolved.to_string_lossy().to_lowercase());
+    resolved
+}
+
+async fn lock_path(resource: &Path, prefix: &str) -> Result<std::fs::File> {
+    use sha2::{Digest, Sha256};
+
+    let digest = Sha256::digest(resource.as_os_str().as_encoded_bytes());
+    let mut id = [0_u8; 8];
+    id.copy_from_slice(&digest[..8]);
+    let id = u64::from_be_bytes(id);
+    let path = std::env::temp_dir().join(format!("{prefix}-{id:016x}.lock"));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)?;
+    match file.try_lock() {
+        Ok(()) => return Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => {}
+        Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+    }
+    crate::ui::warning(format!(
+        "Waiting for another vendor command on {}",
+        resource.display()
+    ));
+    crate::blocking(move || file.lock().map(|()| file))
+        .await?
+        .map_err(Into::into)
 }
 
 /// Runs the config search, returning the file that wins it, the text it holds, and whether it is

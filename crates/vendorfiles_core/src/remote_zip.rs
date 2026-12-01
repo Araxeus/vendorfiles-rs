@@ -250,9 +250,7 @@ impl RangeSource for HttpRangeSource {
             // The receiver going away means the blocking side gave up; nothing to report to.
             let _ = tx.send(get_range(&client, &url, start, end, total).await);
         });
-        let bytes = rx
-            .blocking_recv()
-            .map_err(|_| VendorError::Http("a range request was dropped".to_owned()))??;
+        let bytes = rx.blocking_recv().map_err(|_| VendorError::TaskFailed)??;
 
         if let Some(arrivals) = &self.arrivals {
             let _ = arrivals.send(bytes.len() as u64);

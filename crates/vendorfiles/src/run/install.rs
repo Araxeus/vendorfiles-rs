@@ -9,6 +9,7 @@ use vendorfiles_core::template::{
 };
 use vendorfiles_core::{ConfigFormat, FileEntry, InstallOptions, Session, Workspace, registry, ui};
 
+use crate::error::CliError;
 use crate::{known, source};
 
 /// What a `source` argument turned out to name.
@@ -221,10 +222,10 @@ pub(super) async fn install_all(
     // list, so neither is guessed at.
     if sources.len() > 1 {
         if name.is_some() {
-            bail!(VendorError::SingleSourceOption("-n or --name"));
+            bail!(CliError::SingleSourceOption("-n or --name"));
         }
         if files.is_some() {
-            bail!(VendorError::SingleSourceOption("-f or --files"));
+            bail!(CliError::SingleSourceOption("-f or --files"));
         }
     }
 
@@ -237,7 +238,7 @@ pub(super) async fn install_all(
     // and a repository really could be named that.
     for (index, (candidate, version)) in operands.iter().enumerate().skip(1) {
         if version.is_none() && source::looks_like_bare_version(candidate) {
-            bail!(VendorError::VersionAsSource {
+            bail!(CliError::VersionAsSource {
                 version: (*candidate).to_owned(),
                 suggestion: format!("{}@{candidate}", operands[index - 1].0),
             });
@@ -282,7 +283,7 @@ async fn install(
         return install_listed_url(session, listed, version, name, preview).await;
     };
     if !is_github_url(&repository) {
-        bail!(VendorError::InvalidGitHubUrlQuoted(repository));
+        bail!(CliError::InvalidGitHubUrlQuoted(repository));
     }
 
     let name = name.filter(|n| !n.is_empty());
@@ -296,7 +297,7 @@ async fn install(
         && let Some(held) = entry.repository.as_deref().or(entry.url.as_deref())
         && (entry.is_url() || !same_repository(held, &repository))
     {
-        bail!(VendorError::NameTaken {
+        bail!(CliError::NameTaken {
             name,
             held: held.to_owned(),
             repository,
@@ -326,7 +327,7 @@ async fn install(
         } else {
             format!("Run `vendor update {name}` to update it")
         };
-        bail!(VendorError::AlreadyVendored {
+        bail!(CliError::AlreadyVendored {
             repository,
             name,
             advice,
@@ -338,13 +339,13 @@ async fn install(
     if files.as_ref().is_none_or(Vec::is_empty) {
         // A searched repository is a guess, so say how it was reached before asking for files.
         if let Some(why) = searched {
-            bail!(VendorError::SearchedRepositoryNeedsFiles {
+            bail!(CliError::SearchedRepositoryNeedsFiles {
                 typed: source.to_owned(),
                 why,
                 repository: repository.clone(),
             });
         }
-        bail!(VendorError::MissingFilesOption);
+        bail!(CliError::MissingFilesOption);
     }
 
     // Said only now, once the command is known to have something to install.
@@ -363,11 +364,9 @@ async fn install(
         );
     }
     let dependency = entry.resolve(&name)?;
-    let options = InstallOptions {
-        should_update: version.is_none(),
-        new_version: version,
-        ..InstallOptions::default()
-    };
+    let mut options = InstallOptions::default();
+    options.should_update = version.is_none();
+    options.new_version = version;
 
     if preview.dry_run {
         return Box::pin(report_plan(
@@ -412,7 +411,7 @@ async fn install_listed_url(
             .clone()
             .or_else(|| entry.url.clone().filter(|held| *held != url))
     }) {
-        bail!(VendorError::NameTaken {
+        bail!(CliError::NameTaken {
             name,
             held,
             repository: url,
@@ -460,13 +459,10 @@ async fn install_listed_url(
         entry.alias = new_aliases(&session.workspace, &name, aliases);
     }
     entry.apply_defaults(&session.workspace.defaults);
-    entry.validate(&name)?;
-    let dependency = entry.resolve(&name)?;
-    let options = InstallOptions {
-        should_update: version.is_none(),
-        new_version: version,
-        ..InstallOptions::default()
-    };
+    let dependency = entry.validate_and_resolve(&name)?;
+    let mut options = InstallOptions::default();
+    options.should_update = version.is_none();
+    options.new_version = version;
 
     if preview.dry_run {
         return Box::pin(report_plan(
@@ -502,7 +498,7 @@ fn real_source(workspace: &Workspace, source: &str, files_given: bool) -> String
 /// Refuses `name` when it is another entry's alias, since an entry under it would clash.
 fn refuse_an_alias(workspace: &Workspace, name: &str) -> Result<()> {
     match workspace.dependency_name(name) {
-        Some(owner) if owner != name => bail!(VendorError::NameIsAlias {
+        Some(owner) if owner != name => bail!(CliError::NameIsAlias {
             name: name.to_owned(),
             owner: owner.to_owned(),
         }),

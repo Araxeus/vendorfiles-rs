@@ -2079,9 +2079,8 @@ vendor update React Express
 `vendor update` checks every name before it changes anything, so a typo stops the whole run.
 
 `--pr` prints a Markdown summary of the changes, ready to use as a pull request description in your
-own workflow. It summarises a whole-project update, so it doesn't take names. For a ready-made
-workflow, see the [GitHub Action](#github-action). [Locked](#locking-a-dependency) dependencies are
-skipped.
+own workflow. With names, it summarises only those dependencies. For a ready-made workflow, see
+the [GitHub Action](#github-action). [Locked](#locking-a-dependency) dependencies are skipped.
 
 `--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
 installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
@@ -2105,7 +2104,8 @@ With `--offline` it can't look for newer versions, so it shows the configured on
 ### `vendor outdated`
 
 `vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
-version links to its release page and shows how long ago it came out.
+version links to its release page and shows how long ago it came out. Human output also lists
+entries that need syncing locally, even when their configured version is current.
 
 `--json` prints them as JSON instead, for scripts and CI. `changes` lists only dependencies whose
 config version is behind, and is empty when none are:

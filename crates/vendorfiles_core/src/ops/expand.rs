@@ -15,9 +15,11 @@ use crate::error::{Result, VendorError};
 use crate::fsx::anchor;
 use crate::github::{GitHubClient, TreeEntry};
 use crate::lockfile::{LockFiles, VendorLock, expanded_lock, saved_folder};
-use crate::model::{Dependency, FileTarget, Repository, Source};
+use crate::model::{Dependency, FileTarget, Placement, Repository, Source};
 use crate::ops::Session;
-use crate::ops::install::{Prepared, archive_name, cannot_extract, extract, place_members, save};
+use crate::ops::fetch::{archive_name, cannot_extract, extract, save};
+use crate::ops::install::Prepared;
+use crate::ops::place::place_members;
 use crate::progress;
 use crate::selection::{ArchiveSelection, Matched, Member, Selection, Selections};
 use crate::template::{replace_version, strip_release_prefix};
@@ -140,7 +142,8 @@ impl Session {
     /// A failure is kept on `prepared` and reported by `clear_previous`, so `sync` still meets
     /// errors in config order.
     pub async fn expand(&self, prepared: &mut Prepared) {
-        if !prepared.has_work() || prepared.dependency.installer.is_some() {
+        if !prepared.has_work() || matches!(prepared.dependency.placement, Placement::Installer(_))
+        {
             return;
         }
         let selections = match prepared.dependency.selections(&prepared.version) {
@@ -374,7 +377,12 @@ async fn fetch(
         .tempdir()
         .map_err(VendorError::from)?;
     let folder = temp.path().join("archive");
-    tokio::fs::create_dir_all(&folder).await?;
+    tokio::fs::create_dir_all(&folder)
+        .await
+        .map_err(|source| VendorError::WriteFile {
+            path: folder.clone(),
+            source,
+        })?;
     let path = folder.join(&name);
     progress.status(format!("downloading {name}"));
     save(response, &path, progress)
@@ -495,7 +503,7 @@ mod tests {
     use crate::github::{GitHubClient, Token};
     use crate::lockfile::read_lockfile;
     use crate::model::FileEntry;
-    use crate::ops::install::clear_previous;
+    use crate::ops::clear::clear_previous;
     use crate::ops::{InstallOptions, Session, SyncOptions};
     use crate::progress::Reporter;
     use crate::selection::selections;

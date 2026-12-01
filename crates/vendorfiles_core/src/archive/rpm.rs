@@ -322,7 +322,7 @@ fn write_file(
 }
 
 fn error(reason: &str) -> VendorError {
-    VendorError::Http(format!("cannot read the RPM package: {reason}"))
+    VendorError::Archive(format!("cannot read the RPM package: {reason}"))
 }
 
 #[cfg(test)]

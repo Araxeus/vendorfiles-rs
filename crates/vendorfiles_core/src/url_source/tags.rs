@@ -246,7 +246,7 @@ pub fn latest_tag(tags: &[String], regex: Option<&fancy_regex::Regex>) -> Option
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::{latest_tag, parse_advertisement};
 
     fn pkt(line: &str) -> String {

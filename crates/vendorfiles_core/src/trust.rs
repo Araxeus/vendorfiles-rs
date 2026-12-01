@@ -32,9 +32,9 @@ impl Need {
         writes: impl IntoIterator<Item = PathBuf>,
     ) -> Option<Self> {
         let installer = dependency
-            .installer
-            .is_some()
-            .then(|| dependency.repository.clone());
+            .placement
+            .installer()
+            .map(|_| dependency.repository.clone());
         let mut outside: Vec<PathBuf> = writes
             .into_iter()
             .filter(|path| installer.is_none() && !path.starts_with(project))

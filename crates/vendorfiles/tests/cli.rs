@@ -912,10 +912,6 @@ fn dry_run_flags_refuse_what_they_cannot_do() {
             "can't be combined with --dry-run",
         ),
         (
-            vec!["update", "tool", "--pr"],
-            "--pr summarises a whole-project update, so it can't be combined with names",
-        ),
-        (
             vec!["add", "--list", "--dry-run"],
             "--list only searches the registry",
         ),
@@ -3197,6 +3193,21 @@ fn outdated_json_lists_the_newer_version() {
 }
 
 #[test]
+fn outdated_reports_config_drift_even_when_the_install_is_current() {
+    let (dir, _) = project_behind();
+    let config = dir.path().join("vendor.json");
+    let before = std::fs::read(&config).unwrap();
+    let updated = vendor(dir.path(), &["update"]);
+    assert_eq!(code(&updated), 0, "{}", stderr(&updated));
+    std::fs::write(config, before).unwrap();
+    let out = vendor(dir.path(), &["outdated", "--json"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["changes"][0]["from"], "1");
+    assert_eq!(report["changes"][0]["to"], "2");
+}
+
+#[test]
 fn outdated_json_prints_an_empty_list_when_nothing_is_newer() {
     let dir = project_with_lock(&format!("{{{LIVE_ENTRY}}}"), &["one"]);
     let out = vendor(dir.path(), &["outdated", "--json"]);
@@ -3338,6 +3349,16 @@ fn pr_describes_the_bumps_made_before_a_failure() {
 fn pr_prints_the_body_alone() {
     let (dir, _base) = project_behind();
     let out = vendor(dir.path(), &["update", "--no-install", "--pr"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    let body = stdout(&out);
+    assert!(body.starts_with("* Bump [tool]("), "{body:?}");
+    assert!(body.ends_with("from ❌ 1 to ✅ 2"), "{body:?}");
+}
+
+#[test]
+fn pr_with_names_describes_only_those_dependencies() {
+    let (dir, _base) = project_behind();
+    let out = vendor(dir.path(), &["update", "tool", "--no-install", "--pr"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let body = stdout(&out);
     assert!(body.starts_with("* Bump [tool]("), "{body:?}");
