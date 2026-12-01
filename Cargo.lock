@@ -4126,7 +4126,7 @@ dependencies = [
 
 [[package]]
 name = "vendorfiles"
-version = "2.4.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -4144,7 +4144,7 @@ dependencies = [
 
 [[package]]
 name = "vendorfiles_core"
-version = "2.4.0"
+version = "3.0.0"
 dependencies = [
  "apple-native-keyring-store",
  "brotli",
@@ -4605,7 +4605,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "2.4.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "clap",

@@ -3,7 +3,7 @@ members = ["crates/vendorfiles", "crates/vendorfiles_core", "crates/winshim", "x
 resolver = "3"
 
 [workspace.package]
-version = "2.4.0"
+version = "3.0.0"
 authors = ["Araxeus"]
 edition = "2024"
 rust-version = "1.97.1"
@@ -16,7 +16,7 @@ categories = ["command-line-utilities", "development-tools"]
 
 [workspace.dependencies]
 # Default features off, so `vendorfiles` decides whether `rar` is in.
-vendorfiles_core = { path = "crates/vendorfiles_core", version = "2.4.0", default-features = false }
+vendorfiles_core = { path = "crates/vendorfiles_core", version = "3.0.0", default-features = false }
 winshim = { path = "crates/winshim", version = "0.1.1" }
 
 anyhow = "1.0.105"

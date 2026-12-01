@@ -2589,7 +2589,7 @@ binary:
 {
     "vendorDependencies": {
         "vendorfiles-rs": {
-            "version": "v2.4.0",
+            "version": "v3.0.0",
             "repository": "https://github.com/Araxeus/vendorfiles-rs",
             "files": [
                 {
@@ -2610,7 +2610,7 @@ binary:
 ```yml
 vendorDependencies:
   vendorfiles-rs:
-    version: v2.4.0
+    version: v3.0.0
     repository: https://github.com/Araxeus/vendorfiles-rs
     files:
       - '{release}/vendor_v{version}_windows.zip':
@@ -2625,7 +2625,7 @@ vendorDependencies:
 
 ```toml
 [vendorDependencies.vendorfiles-rs]
-version = 'v2.4.0'
+version = 'v3.0.0'
 repository = 'https://github.com/Araxeus/vendorfiles-rs'
 files = [{ '{release}/vendor_v{version}_windows.zip' = ['vendor.exe'] }]
 vendorFolder = 'C:/tools/bin'
