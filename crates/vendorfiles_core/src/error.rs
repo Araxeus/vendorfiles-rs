@@ -671,6 +671,14 @@ pub enum VendorError {
     #[error("{0}")]
     Http(String),
 
+    #[error("GitHub returned an invalid tree for {repository} at {object}: {source}")]
+    InvalidTreeResponse {
+        repository: String,
+        object: String,
+        #[source]
+        source: serde_json::Error,
+    },
+
     /// An archive whose content could not be read.
     #[error("{0}")]
     Archive(String),
