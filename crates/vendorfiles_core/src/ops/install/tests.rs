@@ -1073,3 +1073,27 @@ async fn different_configs_lock_the_same_output_across_directory_creation() {
     drop(held);
     waiting.await.unwrap();
 }
+
+#[tokio::test]
+async fn uninstall_preserves_files_and_config_with_an_unreadable_lock() {
+    for shared in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = json!({"vendorConfig":{"singleLockfile":shared},"vendorDependencies":{"alpha":{"files":["x.txt"]}}});
+        let mut session = session(dir.path(), &cfg.to_string()).await;
+        let folder = dir.path().join("vendor/alpha");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("x.txt");
+        std::fs::write(&file, "keep").unwrap();
+        std::fs::write(folder.join("vendor-lock.json"), "{").unwrap();
+        assert!(session.plan_uninstall("alpha", false).await.is_err());
+        assert!(session.uninstall("alpha", false).await.is_err());
+        assert!(file.exists());
+        assert!(
+            session_at(dir.path())
+                .await
+                .workspace
+                .dependencies
+                .contains_key("alpha")
+        );
+    }
+}
