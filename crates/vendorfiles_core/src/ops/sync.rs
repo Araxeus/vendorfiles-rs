@@ -78,6 +78,11 @@ impl Session {
     ///
     /// Returns the first error any dependency produces; earlier dependencies keep their effects.
     pub async fn sync(&mut self, options: SyncOptions) -> Result<()> {
+        let _config = if options.mode == Mode::Outdated {
+            None
+        } else {
+            self.lock_mutation().await?
+        };
         self.progress.begin(self.workspace.dependencies.len());
         let plans = self.plan(&options).inspect_err(|_| self.progress.end())?;
         if plans.is_empty() {
@@ -87,14 +92,16 @@ impl Session {
         }
 
         let locked = plans.iter().filter(|plan| plan.dependency.locked).count();
-        let _held = match options.mode {
-            Mode::Outdated => None,
-            _ => Some(
-                self.workspace
-                    .lock()
-                    .await
-                    .inspect_err(|_| self.progress.end())?,
-            ),
+        let _files = if options.mode == Mode::Install {
+            self.workspace
+                .lock_folders(plans.iter().map(|p| {
+                    self.workspace
+                        .dependency_folder(p.dependency.folder_key(), &p.dependency.name)
+                }))
+                .await
+                .inspect_err(|_| self.progress.end())?
+        } else {
+            Vec::new()
         };
 
         // Closed before any error leaves, so the outcome rows print above it.
@@ -275,7 +282,16 @@ impl Session {
     ) -> Result<Option<String>> {
         let _held = match options.mode {
             Mode::Outdated => None,
-            _ => Some(self.workspace.lock().await?),
+            _ => self.lock_mutation().await?,
+        };
+        let _files = if options.mode == Mode::Install {
+            self.workspace
+                .lock_folders([self
+                    .workspace
+                    .dependency_folder(dependency.folder_key(), &dependency.name)])
+                .await?
+        } else {
+            Vec::new()
         };
         self.progress.begin(1);
         let mode = options.mode;
