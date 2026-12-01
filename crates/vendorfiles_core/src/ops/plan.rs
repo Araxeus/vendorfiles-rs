@@ -126,7 +126,8 @@ impl Session {
 
         // An up-to-date dependency fetches nothing, so its downloads cost no lookups.
         let mut downloads = Vec::new();
-        if !up_to_date {
+        let installs = options.mode == crate::ops::Mode::Install;
+        if installs && !up_to_date {
             for (fetch, spec) in prepared.dependency.specs() {
                 let planned = self.planned_download(
                     &prepared.dependency,
@@ -139,8 +140,12 @@ impl Session {
             }
         }
 
-        let links = prepared.dependency.link_files();
-        let removed = if up_to_date {
+        let links = if installs {
+            prepared.dependency.link_files()
+        } else {
+            Vec::new()
+        };
+        let removed = if up_to_date || !installs {
             Vec::new()
         } else {
             removed(&prepared, &downloads, &links)
@@ -153,7 +158,7 @@ impl Session {
             lockfile_path,
             ..
         } = prepared;
-        let need = (!up_to_date)
+        let need = (installs && !up_to_date)
             .then(|| self.untrusted(&dependency, &folder, &lockfile_path, &downloads))
             .flatten();
 
@@ -166,16 +171,21 @@ impl Session {
             up_to_date,
             config_change,
             installer: match (&dependency.placement, &need) {
+                _ if !installs => PlannedInstaller::None,
                 (Placement::Files { .. } | Placement::Fonts, _) => PlannedInstaller::None,
                 (Placement::Installer(_), None) => PlannedInstaller::Runs,
                 (Placement::Installer(_), Some(_)) => PlannedInstaller::Refused,
             },
             downloads,
             links,
-            shortcuts: crate::shortcuts::names(&dependency.name, dependency.placement.shortcuts())
-                .iter()
-                .filter_map(|name| crate::shortcuts::location(name))
-                .collect(),
+            shortcuts: if installs {
+                crate::shortcuts::names(&dependency.name, dependency.placement.shortcuts())
+                    .iter()
+                    .filter_map(|name| crate::shortcuts::location(name))
+                    .collect()
+            } else {
+                Vec::new()
+            },
             removed,
             untrusted: need.map(|need| need.outside).unwrap_or_default(),
         })
@@ -292,11 +302,16 @@ fn removed(prepared: &Prepared, downloads: &[PlannedDownload], links: &[String])
         .cloned()
         .collect();
     rewritten.extend(rematched(&prepared.dependency, &previous.files));
-    removals(prepared, &rewritten)
+    let rewritten: HashSet<_> = rewritten
+        .iter()
+        .map(|file| crate::fsx::anchor(&prepared.folder, file))
+        .collect();
+    removals(prepared, &HashSet::new())
         .map(|(old_folder, files)| {
             files
                 .iter()
                 .map(|file| crate::fsx::anchor(&old_folder, file))
+                .filter(|path| !rewritten.contains(path))
                 .collect()
         })
         .unwrap_or_default()
@@ -477,5 +492,53 @@ mod tests {
         let planned = plan(&session).await;
         assert!(!planned.up_to_date);
         assert_eq!(planned.removed, [planned.folder.join("b.txt")]);
+    }
+    #[tokio::test]
+    async fn config_only_preview_never_contacts_the_asset() {
+        let (base, hits) = crate::test_server::serve_counted(Vec::new());
+        let dir = tempfile::tempdir().unwrap();
+        let session = session(
+            dir.path(),
+            &json!({"url": base, "version":"1", "files":[{"{url}":"f.txt"}]}),
+        )
+        .await;
+        let dependency = session.workspace.dependencies["tool"]
+            .resolve("tool")
+            .unwrap();
+        let options = InstallOptions {
+            mode: crate::ops::Mode::ConfigOnly,
+            new_version: Some("2".into()),
+            ..InstallOptions::default()
+        };
+        let plan = session
+            .plan_install(dependency, &options, false)
+            .await
+            .unwrap();
+        assert!(plan.config_change);
+        assert_eq!(plan.downloads.len(), 0);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn preview_lists_old_output_when_the_folder_moves() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut session = session(
+            dir.path(),
+            &json!({"repository":"https://github.com/a/b","version":"2","files":["f.txt"]}),
+        )
+        .await;
+        session.workspace.config.single_lockfile = Some(".".into());
+        let old = session
+            .workspace
+            .file
+            .settings
+            .path
+            .parent()
+            .unwrap()
+            .join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("f.txt"), "old").unwrap();
+        std::fs::write(dir.path().join("vendor-lock.json"), json!({"tool":{"repository":"https://github.com/a/b","version":"1","files":{"f.txt":"f.txt"},"savePath":"old"}}).to_string()).unwrap();
+        assert_eq!(plan(&session).await.removed, [old.join("f.txt")]);
     }
 }
