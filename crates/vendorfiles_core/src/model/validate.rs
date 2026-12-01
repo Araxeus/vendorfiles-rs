@@ -17,8 +17,8 @@ use crate::url_source::page::VersionSelector;
 impl RawDependency {
     /// Checks that fonts land where the system looks for them. Windows loads a font from any
     /// folder, while Linux and macOS read only the user font folder.
-    pub(super) fn validate_fonts(&self, name: &str) -> Result<()> {
-        if self.installs_fonts() && self.vendor_folder.is_some() && !cfg!(windows) {
+    pub(super) fn validate_fonts(&self, name: &str, placement: &Placement) -> Result<()> {
+        if placement.is_fonts() && self.vendor_folder.is_some() && !cfg!(windows) {
             return Err(VendorError::FontFolderMoved {
                 name: name.to_owned(),
             });
@@ -40,8 +40,12 @@ impl RawDependency {
     }
 
     /// Checks that an installer entry downloads exactly one file, the one that runs.
-    pub(super) fn validate_installer(&self, name: &str, files: &[FileEntry]) -> Result<()> {
-        let Some(options) = self.installer(name)? else {
+    pub(super) fn validate_installer(
+        name: &str,
+        files: &[FileEntry],
+        placement: &Placement,
+    ) -> Result<()> {
+        let Placement::Installer(options) = placement else {
             return Ok(());
         };
         if options.kind == Some(crate::installer::InstallerKind::Package)
@@ -69,6 +73,10 @@ impl RawDependency {
     ///
     /// Returns the `Invalid*Key` variant naming the offending config key.
     pub fn validate(&self, name: &str) -> Result<()> {
+        self.validated_placement(name).map(drop)
+    }
+
+    pub(super) fn validated_placement(&self, name: &str) -> Result<Placement> {
         if let Some(input) = repeated_input(self.files.as_deref().unwrap_or_default()) {
             return Err(VendorError::RepeatedFile {
                 name: name.to_owned(),
@@ -77,14 +85,15 @@ impl RawDependency {
         }
         let placement = self.placement(name)?;
         self.validate_bin(name, &placement)?;
-        self.validate_fonts(name)?;
+        self.validate_fonts(name, &placement)?;
         if let Some(url) = &self.url {
             if self.repository.is_some() {
                 return Err(VendorError::RepositoryAndUrl {
                     name: name.to_owned(),
                 });
             }
-            return self.validate_url(name, url);
+            self.validate_url(name, url, &placement)?;
+            return Ok(placement);
         }
         if !self.repository.as_deref().is_some_and(is_github_url) {
             return Err(VendorError::InvalidRepositoryKey {
@@ -97,7 +106,7 @@ impl RawDependency {
             });
         }
         let files = self.files.as_deref().unwrap_or_default();
-        self.validate_selections(name, files, true)?;
+        Self::validate_selections(name, files, true, &placement)?;
         if let Some(key) = files
             .iter()
             .flat_map(entry_inputs)
@@ -142,11 +151,12 @@ impl RawDependency {
                 needs: "url",
             });
         }
-        self.validate_installer(name, self.files.as_deref().unwrap_or_default())
+        Self::validate_installer(name, files, &placement)?;
+        Ok(placement)
     }
 
     /// The checks for a `url` dependency, whose files are URLs rather than repository paths.
-    pub(super) fn validate_url(&self, name: &str, url: &str) -> Result<()> {
+    pub(super) fn validate_url(&self, name: &str, url: &str, placement: &Placement) -> Result<()> {
         let name = || name.to_owned();
         if !is_http_url(url) {
             return Err(VendorError::InvalidUrlKey { name: name() });
@@ -211,16 +221,16 @@ impl RawDependency {
         if mentions_version && !versioned {
             return Err(VendorError::UrlNeedsVersion { name: name() });
         }
-        self.validate_selections(&name(), &files, false)?;
-        self.validate_installer(&name(), &files)
+        Self::validate_selections(&name(), &files, false, placement)?;
+        Self::validate_installer(&name(), &files, placement)
     }
 
     /// Checks the folders and patterns among `files`, which an installer cannot take.
     pub(super) fn validate_selections(
-        &self,
         name: &str,
         files: &[FileEntry],
         repository: bool,
+        placement: &Placement,
     ) -> Result<()> {
         // The nested form is how the lockfile records a selection, not something to write.
         let lock_only = files.iter().any(|entry| {
@@ -236,7 +246,7 @@ impl RawDependency {
         // folder named `{tag}/` into `/`.
         let chosen =
             Selections::of(files, "1.0.0", repository).map_err(|invalid| invalid.named(name))?;
-        if self.installer(name)?.is_some() {
+        if matches!(placement, Placement::Installer(_)) {
             let archive_member = chosen.archives.iter().flat_map(|archive| {
                 archive
                     .members

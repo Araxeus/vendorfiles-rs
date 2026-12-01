@@ -603,7 +603,7 @@ fn upgradable(session: &Session, name: &str) -> Result<vendorfiles_core::Depende
     // A `url` entry is checked up front: its files are URLs, and a bad one would otherwise
     // surface as a failed request.
     if entry.is_url() {
-        entry.validate(name)?;
+        return Ok(entry.validate_and_resolve(name)?);
     }
     Ok(entry.resolve(name)?)
 }
