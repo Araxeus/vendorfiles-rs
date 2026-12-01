@@ -158,6 +158,17 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
     session.trust |= flags.trust;
     session.output = output;
 
+    if !flags.dry_run
+        && matches!(
+            cli.command,
+            Command::Install { .. }
+                | Command::Sync { .. }
+                | Command::Update { .. }
+                | Command::Uninstall { .. }
+        )
+    {
+        session.begin_mutation().await?;
+    }
     let outcome = run_command(&mut session, cli.command).await;
     // Printed on failure too: the changes made before it are already in the config.
     match session.output {

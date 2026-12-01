@@ -1025,3 +1025,51 @@ async fn a_member_that_resolves_outside_the_extraction_is_refused() {
     }
     assert!(outside.join("tool").exists());
 }
+
+#[tokio::test]
+async fn concurrent_removals_preserve_both_config_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = session(
+        dir.path(),
+        r#"{"vendorDependencies":{"alpha":{},"beta":{}}}"#,
+    )
+    .await;
+    let mut second = session_at(dir.path()).await;
+    let (a, b) = tokio::join!(
+        first.uninstall("alpha", true),
+        second.uninstall("beta", true)
+    );
+    a.unwrap();
+    b.unwrap();
+    assert!(
+        Workspace::load(dir.path().to_str())
+            .await
+            .unwrap()
+            .dependencies
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn different_configs_lock_the_same_output_across_directory_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    let b = dir.path().join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let first = session(&a, "{}").await;
+    let second = session(&b, "{}").await;
+    let dest = dir.path().join("shared");
+    let held = first.workspace.lock_folders([dest.clone()]).await.unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    std::fs::write(dest.join("vendor-lock.json"), "{}").unwrap();
+    let waiting = second.workspace.lock_folders([dest]);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut waiting)
+            .await
+            .is_err()
+    );
+    drop(held);
+    waiting.await.unwrap();
+}

@@ -31,7 +31,13 @@ impl Session {
     /// [`VendorError::DeleteFailed`] for a file that could not be removed, or a write error if
     /// the lockfile or config cannot be updated.
     pub async fn uninstall(&mut self, name: &str, keep: bool) -> Result<()> {
-        let _held = self.workspace.lock().await?;
+        let _held = self.lock_mutation().await?;
+        let folders = self
+            .workspace
+            .dependencies
+            .get(name)
+            .map(|raw| self.workspace.dependency_folder(raw.folder_key(), name));
+        let _files = self.workspace.lock_folders(folders).await?;
         let outcome = self.remove(name, keep).await;
 
         // Closed before the error leaves, so earlier outcome rows print above it.
