@@ -88,6 +88,7 @@ impl Session {
             }
         }
 
+        let removed_lock = lockfile.contains_key(name) || legacy.is_some();
         if let Some((path, entries)) = legacy {
             drop_lock_entry(name, entries, &path, &folder).await?;
         }
@@ -100,7 +101,7 @@ impl Session {
         self.workspace.file.write().await?;
 
         if keep {
-            progress.forgotten();
+            progress.forgotten(removed_lock);
         } else {
             progress.uninstalled();
         }

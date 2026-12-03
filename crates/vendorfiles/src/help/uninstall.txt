@@ -6,7 +6,7 @@ Arguments:
   names       Package names to uninstall
 
 Options:
-  --keep      Only remove them from the config, keeping files and programs
+  --keep      Remove config and lock entries, keeping files and programs
   --dry-run   Print what uninstalling does, change nothing
   -h, --help  display help for command
 

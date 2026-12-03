@@ -206,7 +206,7 @@ fn expected_help(name: &str) -> String {
             )
             .replace(
                 "Options:\n",
-                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
+                "Options:\n  --keep      Remove config and lock entries, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
             )
             .replace(
                 "    vendor remove React youtube-music\n",
@@ -2016,6 +2016,7 @@ fn uninstall_takes_an_alias() {
         r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","files":"t","alias":["tl"]}}}"#,
     );
     let out = vendor(dir.path(), &["uninstall", "tl", "--keep"]);
+    assert!(stdout(&out).contains("from config, kept"));
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
     assert!(!config.contains("\"tool\""), "{config}");
@@ -2616,7 +2617,7 @@ fn uninstall_keep_drops_the_entries_and_leaves_the_files() {
     let out = vendor(dir.path(), &["uninstall", "Coloris", "--keep"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("Removed Coloris from the config"),
+        stdout(&out).contains("Removed Coloris from config and lockfile"),
         "{}",
         stdout(&out)
     );
