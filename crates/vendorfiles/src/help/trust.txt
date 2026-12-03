@@ -1,0 +1,11 @@
+Usage: vendor trust [options]
+
+Remember approval for the current installer sources and outside paths
+
+Options:
+  --dry-run   Show the approvals without recording them
+  -h, --help  display help for command
+
+Examples:
+    vendor trust --dry-run
+    vendor trust

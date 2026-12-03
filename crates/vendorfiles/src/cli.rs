@@ -192,6 +192,14 @@ pub enum Command {
     #[command(alias = "auth", disable_help_flag = true)]
     Login { token: Option<String> },
 
+    /// Remember the approvals needed by this config.
+    #[command(disable_help_flag = true)]
+    Trust {
+        /// Show the approvals without recording them.
+        #[arg(long)]
+        dry_run: bool,
+    },
+
     /// Remove the stored GitHub token.
     #[command(disable_help_flag = true)]
     Logout,

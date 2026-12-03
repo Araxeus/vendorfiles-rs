@@ -1793,11 +1793,12 @@ runs installers or writes outside its own folder. vendor lists what it would do 
 ```text
 vendor.json writes outside its folder: ~/.local/bin
 and runs installers for: gh
-Trust this config? [y/N]
+Remember these approvals for this config? [y/N]
 ```
 
 - A yes is remembered on this machine until that list changes, like after a `git pull` adds a
   path.
+- `vendor trust --dry-run` shows pending approvals. `vendor trust` remembers them without installing the dependencies.
 - `--trust` trusts the config for one run without asking.
 - Without a terminal, or with `--plain`, `--json` or `--pr`, vendor can't ask, so the command
   fails and names `--trust`.

@@ -227,6 +227,36 @@ impl Session {
         .chain(self.old_font_folder(dep))
     }
 
+    /// Collects the approvals needed to sync this config without installing anything.
+    ///
+    /// # Errors
+    /// Returns configuration, version lookup and file selection errors.
+    pub async fn trust_request(&self) -> Result<TrustRequest> {
+        let mut request = TrustRequest {
+            config: self.workspace.file.settings.path.clone(),
+            needs: Vec::new(),
+        };
+        let options = crate::ops::SyncOptions {
+            force: true,
+            ..Default::default()
+        };
+        for (mut dep, options) in self.plans(&options)? {
+            let version = self.decide_version(&dep, &options).await?;
+            self.attach_values(&mut dep, &version).await?;
+            let progress = Arc::new(progress::Dependency::detached(&dep.name));
+            let mut prepared = self.prepare(dep, options, version, progress).await;
+            // Explicit config selection grants this invocation implicit trust. Here we want to
+            // record the same needs a subsequent invocation would see through discovery.
+            prepared.trusted = false;
+            self.expand(&mut prepared).await;
+            if let Some(error) = prepared.blocked.take() {
+                return Err(error);
+            }
+            request.needs.extend(prepared.untrusted());
+        }
+        Ok(request)
+    }
+
     /// Picks the version to install: the explicit one, the configured one, or a fresh lookup.
     ///
     /// # Errors

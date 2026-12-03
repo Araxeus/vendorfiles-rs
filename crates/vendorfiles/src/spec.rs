@@ -350,6 +350,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         help: include_str!("help/login.txt"),
     },
     CommandSpec {
+        name: "trust",
+        aliases: &[],
+        max_operands: Some(0),
+        options: &[OptionSpec {
+            short: None,
+            long: "--dry-run",
+            arity: Arity::None,
+            display: "--dry-run",
+        }],
+        help: include_str!("help/trust.txt"),
+    },
+    CommandSpec {
         name: "logout",
         aliases: &[],
         max_operands: Some(0),

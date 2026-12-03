@@ -248,6 +248,7 @@ async fn explain(error: VendorError, config: Option<&str>) -> anyhow::Error {
 
 async fn run_command(session: &mut Session, command: Command) -> Result<()> {
     match command {
+        Command::Trust { dry_run } => trust::remember(session, dry_run).await?,
         Command::Sync {
             force,
             dry_run,
@@ -255,9 +256,8 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             ..
         } => {
             let options = SyncOptions {
-                should_update: false,
                 force,
-                mode: Mode::Install,
+                ..SyncOptions::default()
             };
             if dry_run {
                 report_all(session, &options, offline, false).await?;
