@@ -742,7 +742,7 @@ async fn bin_links_a_command_out_of_its_tree_and_uninstall_removes_both() {
         b"tool bytes"
     );
     let links: Vec<String> = if cfg!(windows) {
-        vec!["tool.shim".to_owned(), "tool.exe".to_owned()]
+        vec!["tool.exe".to_owned()]
     } else {
         vec!["tool".to_owned()]
     };

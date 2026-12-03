@@ -26,6 +26,27 @@ pub fn target_file(target: &str) -> String {
     format!("{}\r\n", target.replace('/', "\\"))
 }
 
+const TRAILER: &[u8] = b"winshim-target-v1";
+
+/// Appends a UTF-8 target path to a launcher, after the PE image.
+#[must_use]
+pub fn with_target(launcher: &[u8], target: &str) -> Vec<u8> {
+    let mut exe = launcher.to_vec();
+    exe.extend_from_slice(target.as_bytes());
+    exe.extend_from_slice(&(target.len() as u64).to_le_bytes());
+    exe.extend_from_slice(TRAILER);
+    exe
+}
+
+/// Reads the target stored by [`with_target`], if present.
+#[must_use]
+pub fn embedded_target(bytes: &[u8]) -> Option<&str> {
+    let payload = bytes.strip_suffix(TRAILER)?;
+    let (image, len) = payload.split_at_checked(payload.len().checked_sub(8)?)?;
+    let len = usize::try_from(u64::from_le_bytes(len.try_into().ok()?)).ok()?;
+    std::str::from_utf8(image.get(image.len().checked_sub(len)?..)?).ok()
+}
+
 /// Whether a shim can run `path`, by its extension.
 #[must_use]
 pub fn runs(path: &Path) -> bool {

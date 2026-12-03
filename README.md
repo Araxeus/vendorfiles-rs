@@ -1643,7 +1643,7 @@ regex = '^go(\d+\.\d+\.\d+)'
 <!-- /formats -->
 
 - On Linux and macOS, a link is a relative symlink.
-- On Windows, a link is a small `go.exe` launcher and a `go.shim` file naming the program it runs.
+- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded in it.
   It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
   `.bat` and `.ps1` files.
 - `bin` takes one path or a list.

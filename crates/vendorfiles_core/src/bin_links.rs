@@ -8,7 +8,7 @@
 //! On Unix a link is a relative symlink, so the program finds its tree through it. Windows only
 //! lets an ordinary user make symlinks in Developer Mode, and a program started through a hard
 //! link looks for its files beside the link. So there each command gets a small launcher,
-//! `<name>.exe`, and a `<name>.shim` file naming the program it runs. Being an `.exe`, the
+//! `<name>.exe`, embedding the path to the program it runs. Being an `.exe`, the
 //! launcher runs from cmd, PowerShell, Git Bash and any program that starts another directly.
 //! The [`winshim`] crate holds it.
 
@@ -31,8 +31,6 @@ pub struct Link {
 enum Kind {
     /// A symlink, on Unix.
     Symlink,
-    /// The `.shim` file naming the target, on Windows.
-    ShimTarget,
     /// The launcher that runs it, on Windows.
     Shim,
 }
@@ -47,29 +45,14 @@ pub fn links(bin: &[String]) -> Vec<Link> {
 fn links_for(bin: &[String], windows: bool) -> Vec<Link> {
     bin.iter()
         .filter_map(|entry| normalized(entry).ok())
-        .flat_map(|target| {
-            let name = command_name(&target, windows).to_owned();
-            if windows {
-                // The target file first, so a shim never sits there without one.
-                vec![
-                    Link {
-                        file: format!("{name}.{}", winshim::TARGET_EXTENSION),
-                        target: target.clone(),
-                        kind: Kind::ShimTarget,
-                    },
-                    Link {
-                        file: format!("{name}.exe"),
-                        target,
-                        kind: Kind::Shim,
-                    },
-                ]
+        .map(|target| {
+            let name = command_name(&target, windows);
+            let (file, kind) = if windows {
+                (format!("{name}.exe"), Kind::Shim)
             } else {
-                vec![Link {
-                    file: name,
-                    target,
-                    kind: Kind::Symlink,
-                }]
-            }
+                (name.to_owned(), Kind::Symlink)
+            };
+            Link { file, target, kind }
         })
         .collect()
 }
@@ -257,11 +240,6 @@ fn reserved(file: &str) -> Option<String> {
     device.then(|| format!("would be linked as '{file}', a name Windows reserves"))
 }
 
-/// What a `.shim` file holds: the target, relative to the shim's folder.
-fn shim_target(link: &Link) -> String {
-    winshim::target_file(&link.target)
-}
-
 /// The shim for `target`, by whether it opens windows or a console.
 #[cfg(windows)]
 fn shim_for(target: &Path) -> std::io::Result<&'static [u8]> {
@@ -290,10 +268,10 @@ pub fn is_in_place(folder: &Path, link: &Link) -> bool {
 pub fn is_ours(path: &Path, link: &Link) -> bool {
     match link.kind {
         Kind::Symlink => std::fs::read_link(path).is_ok_and(|to| to == Path::new(&link.target)),
-        Kind::ShimTarget => {
-            std::fs::read_to_string(path).is_ok_and(|held| held == shim_target(link))
-        }
-        Kind::Shim => std::fs::read(path).is_ok_and(|bytes| winshim::is_shim(&bytes)),
+        Kind::Shim => std::fs::read(path).is_ok_and(|bytes| {
+            winshim::is_shim(&bytes)
+                && winshim::embedded_target(&bytes) == Some(link.target.as_str())
+        }),
     }
 }
 
@@ -342,7 +320,11 @@ pub async fn create(name: &str, folder: &Path, links: &[Link]) -> Result<Vec<Pat
             });
         }
         let path = anchor(folder, &link.file);
-        let content = content(link, &target).map_err(|source| VendorError::ReadFile {
+        let shim = match link.kind {
+            Kind::Symlink => Ok(None),
+            Kind::Shim => shim_bytes(&target, &link.target).map(Some),
+        }
+        .map_err(|source| VendorError::ReadFile {
             path: target.clone(),
             source,
         })?;
@@ -354,46 +336,39 @@ pub async fn create(name: &str, folder: &Path, links: &[Link]) -> Result<Vec<Pat
                 });
             }
             // Ours already. Only a shim from another vendor build differs.
-            let current = match &content {
-                Content::Bytes(bytes) => tokio::fs::read(&path)
+            let current = match &shim {
+                Some(bytes) => tokio::fs::read(&path)
                     .await
                     .is_ok_and(|held| held == *bytes),
-                Content::Symlink(_) => true,
+                None => true,
             };
             if current {
                 continue;
             }
         }
-        write(&path, content).await?;
+        write(&path, &link.target, shim.as_deref()).await?;
         written.push(path);
     }
     Ok(written)
 }
 
-/// What a link holds: its bytes, or the target a symlink names. `target` is the file it runs.
-fn content(link: &Link, target: &Path) -> std::io::Result<Content> {
-    match link.kind {
-        Kind::Symlink => Ok(Content::Symlink(link.target.clone())),
-        Kind::ShimTarget => Ok(Content::Bytes(shim_target(link).into_bytes())),
-        #[cfg(windows)]
-        Kind::Shim => Ok(Content::Bytes(shim_for(target)?.to_vec())),
-        #[cfg(not(windows))]
-        Kind::Shim => {
-            let _ = target;
-            Err(std::io::Error::new(
-                std::io::ErrorKind::Unsupported,
-                "shims are only written on Windows",
-            ))
-        }
+/// Builds the Windows launcher that runs the file at `target` using its relative path.
+fn shim_bytes(target: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        Ok(winshim::with_target(shim_for(target)?, relative))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (target, relative);
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "shims are only written on Windows",
+        ))
     }
 }
 
-enum Content {
-    Bytes(Vec<u8>),
-    Symlink(String),
-}
-
-async fn write(path: &Path, content: Content) -> Result<()> {
+async fn write(path: &Path, target: &str, shim: Option<&[u8]>) -> Result<()> {
     let fail = |source: std::io::Error| VendorError::WriteFile {
         path: path.to_path_buf(),
         source,
@@ -401,12 +376,11 @@ async fn write(path: &Path, content: Content) -> Result<()> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.map_err(fail)?;
     }
-    let target = match content {
-        Content::Bytes(bytes) => return tokio::fs::write(path, bytes).await.map_err(fail),
-        Content::Symlink(target) => target,
-    };
+    if let Some(bytes) = shim {
+        return tokio::fs::write(path, bytes).await.map_err(fail);
+    }
     #[cfg(unix)]
-    let made = tokio::fs::symlink(&target, path).await;
+    let made = tokio::fs::symlink(target, path).await;
     #[cfg(not(unix))]
     let made = {
         let _ = target;
@@ -420,7 +394,7 @@ async fn write(path: &Path, content: Content) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, Link, Os, check_for, create, is_in_place, links, links_for, shim_target};
+    use super::{Kind, Link, Os, check_for, create, is_in_place, links, links_for};
 
     fn bin(entries: &[&str]) -> Vec<String> {
         entries.iter().map(|&entry| entry.to_owned()).collect()
@@ -436,16 +410,37 @@ mod tests {
     }
 
     #[test]
-    fn windows_writes_a_shim_and_the_file_naming_its_target() {
+    fn windows_embeds_the_target_in_one_launcher() {
         let made = links_for(&bin(&["libexec\\zig\\zig.EXE"]), true);
         let files: Vec<_> = made.iter().map(|link| link.file.as_str()).collect();
-        assert_eq!(files, ["zig.shim", "zig.exe"]);
-        assert_eq!(shim_target(&made[0]), "libexec\\zig\\zig.EXE\r\n");
-        assert_eq!(made[1].kind, Kind::Shim);
+        assert_eq!(files, ["zig.exe"]);
+        assert_eq!(made[0].kind, Kind::Shim);
 
         // A script drops its extension too, so `npm.cmd` runs as `npm`.
         let made = links_for(&bin(&["node/npm.cmd"]), true);
-        assert_eq!(made[1].file, "npm.exe");
+        assert_eq!(made[0].file, "npm.exe");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn embedded_launcher_forwards_arguments_and_the_exit_code_without_a_sidecar() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree with spaces");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(
+            tree.join("hello.cmd"),
+            "@echo off\r\necho %~1\r\nexit /b 17\r\n",
+        )
+        .unwrap();
+        let made = links(&bin(&["tree with spaces/hello.cmd"]));
+        create("hello", dir.path(), &made).await.unwrap();
+        assert!(!dir.path().join("hello.shim").exists());
+        let out = std::process::Command::new(dir.path().join("hello.exe"))
+            .arg("two words")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(17));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "two words");
     }
 
     #[test]
@@ -571,7 +566,7 @@ mod tests {
             &Link {
                 file: "tool".to_owned(),
                 target: "libexec/tool/tool".to_owned(),
-                kind: Kind::ShimTarget,
+                kind: Kind::Shim,
             }
         ));
     }
@@ -583,14 +578,14 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("libexec/tool")).unwrap();
         std::fs::write(dir.path().join("libexec/tool/tool.exe"), "x").unwrap();
         let made = links(&bin(&["libexec/tool/tool.exe"]));
-        std::fs::write(dir.path().join("tool.exe"), "MZ ... winshim: ...").unwrap();
-        assert!(is_in_place(dir.path(), &made[1]), "an older shim counts");
-
-        let written = create("tool", dir.path(), &made).await.unwrap();
-        assert_eq!(written.len(), 2, "the old shim is rewritten");
+        let old = winshim::with_target(b"MZ ... winshim: ...", &made[0].target);
+        std::fs::write(dir.path().join("tool.exe"), old).unwrap();
+        assert!(is_in_place(dir.path(), &made[0]));
+        assert_eq!(create("tool", dir.path(), &made).await.unwrap().len(), 1);
+        let exe = std::fs::read(dir.path().join("tool.exe")).unwrap();
         assert_eq!(
-            std::fs::read(dir.path().join("tool.exe")).unwrap(),
-            winshim::CONSOLE
+            winshim::embedded_target(&exe),
+            Some(made[0].target.as_str())
         );
     }
 }
