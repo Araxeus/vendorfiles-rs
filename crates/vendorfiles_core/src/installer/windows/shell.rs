@@ -175,14 +175,12 @@ pub fn start(program: &Path) -> io::Result<()> {
 /// Asks the processes to quit, as Windows does at shutdown, and waits until they have.
 ///
 /// A process that refuses, for example to ask about unsaved work, makes this fail.
-pub fn close(pids: &[u32]) -> io::Result<()> {
+pub fn close(pids: &[(u32, FILETIME)]) -> io::Result<()> {
     let processes: Vec<RM_UNIQUE_PROCESS> = pids
         .iter()
-        .filter_map(|&pid| {
-            start_time(pid).map(|time| RM_UNIQUE_PROCESS {
-                dwProcessId: pid,
-                ProcessStartTime: time,
-            })
+        .map(|&(pid, time)| RM_UNIQUE_PROCESS {
+            dwProcessId: pid,
+            ProcessStartTime: time,
         })
         .collect();
     if processes.is_empty() {
@@ -218,7 +216,7 @@ pub fn close(pids: &[u32]) -> io::Result<()> {
 }
 
 /// When a process started, which tells it apart from a later one given the same id.
-fn start_time(pid: u32) -> Option<FILETIME> {
+pub(super) fn start_time(pid: u32) -> Option<FILETIME> {
     // SAFETY: the process handle is checked before use and closed once. The four times are
     // plain out-parameters.
     unsafe {

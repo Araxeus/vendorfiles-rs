@@ -25,11 +25,9 @@ pub(super) fn install_msix(name: &str, path: &Path, options: &InstallerOptions) 
         program: program.clone(),
     };
     let folders = msix_folders(&family);
-    let running: Vec<Running> = folders.iter().flat_map(|f| running_from(f)).collect();
+    let mut running: Vec<Running> = folders.iter().flat_map(|f| running_from(f)).collect();
     let relaunch = options.relaunch == Some(true);
-    if !running.is_empty() && !relaunch {
-        return Err(blocked());
-    }
+    super::relaunch::check(name, &mut running, relaunch)?;
     let added = powershell(
         name,
         &format!(

@@ -76,7 +76,7 @@ pub fn install(
 
     // An installer cannot replace files a running program holds open, and often reports success
     // anyway.
-    let running = existing
+    let mut running = existing
         .as_ref()
         .and_then(arp::Entry::folder)
         .map(|folder| running_from(&folder))
@@ -85,12 +85,7 @@ pub fn install(
         .as_ref()
         .and_then(|entry| entry.name.clone())
         .unwrap_or_else(|| name.to_owned());
-    if !running.is_empty() && options.relaunch != Some(true) {
-        return Err(VendorError::InstallerBlocked {
-            name: name.to_owned(),
-            program,
-        });
-    }
+    relaunch::check(name, &mut running, options.relaunch == Some(true))?;
 
     // A close that fails partway has still closed some, so they are started again either way.
     let outcome = close(name, &program, &running).and_then(|()| {
