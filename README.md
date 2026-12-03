@@ -2361,7 +2361,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (205)</summary>
+<summary>Programs you can add by name (206)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2413,6 +2413,7 @@ list is out of date.
 | [dysk](https://github.com/Canop/dysk) |  | Lists mounted disks and filesystems with free space, a friendlier df | Windows x64, macOS, Linux |
 | [edamame](https://github.com/mijowi/edamame) |  | Terminal text editor for Markdown that stays rendered while you edit | Windows x64, macOS, Linux |
 | [edit](https://github.com/microsoft/edit) | `msedit` | Microsoft's small terminal text editor, a modern MS-DOS Edit | Windows, macOS arm64, Linux |
+| [etcher](https://github.com/balena-io/etcher) | `balena-etcher`, `balenaEtcher` | Flash operating system images to SD cards and USB drives | Windows x64, macOS, Linux x64 (installer on Windows) |
 | [everything](https://www.voidtools.com/) |  | Instant file search for Windows that finds files by name as you type | Windows x64 (installer) |
 | [fastfetch](https://github.com/fastfetch-cli/fastfetch) |  | Neofetch-like tool that shows system information in the terminal | All |
 | [fd](https://github.com/sharkdp/fd) | `fdfind`, `fd-find` | Fast, user-friendly alternative to find for locating files and folders | Windows, macOS arm64, Linux |

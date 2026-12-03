@@ -3316,3 +3316,23 @@ programs:
     targets:
       windows-x86_64: x64
       windows-aarch64: ARM64
+
+  etcher:
+    description: "Flash operating system images to SD cards and USB drives"
+    aliases: [balena-etcher, balenaEtcher]
+    repository: https://github.com/balena-io/etcher
+    install: { type: exe, scope: user, args: [--silent] }
+    targets:
+      windows-x86_64: { asset: "{release}/balenaEtcher-{version}.Setup.exe" }
+      linux-x86_64:
+        asset: "{release}/balenaEtcher-linux-x64-{version}.zip"
+        member: balenaEtcher-linux-x64/
+        bin: [balena-etcher]
+      macos-x86_64:
+        asset: "{release}/balenaEtcher-darwin-x64-{version}.zip"
+        member: [balenaEtcher.app/]
+        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]
+      macos-aarch64:
+        asset: "{release}/balenaEtcher-darwin-arm64-{version}.zip"
+        member: [balenaEtcher.app/]
+        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]
