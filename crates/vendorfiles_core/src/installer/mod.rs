@@ -280,11 +280,13 @@ pub fn install(
 /// `None` when the release has no numbers to compare.
 #[must_use]
 pub fn is_release_version(found: &str, release: &str) -> Option<bool> {
-    let release = numbers(crate::template::version_token(release));
+    // Normalize packaging conventions only for comparison. Downloads still use the raw tag.
+    let release = release.replace(".windows.", ".").replace('_', ".");
+    let release = numbers(crate::template::version_token(&release));
     if release.is_empty() {
         return None;
     }
-    let found = numbers(found);
+    let found = numbers(&found.replace(".windows.", ".").replace('_', "."));
     let width = release.len().max(found.len());
     let part = |list: &[u64], index: usize| list.get(index).copied().unwrap_or(0);
     Some((0..width).all(|index| part(&release, index) == part(&found, index)))
@@ -505,6 +507,16 @@ mod tests {
         assert_eq!(is_release_version("5.3.0.0", "release-5.3.1"), Some(false));
         assert_eq!(is_release_version("5.3.1.2", "v5.3.1"), Some(false));
         assert_eq!(is_release_version("1.0", "nightly"), None);
+        assert_eq!(is_release_version("4.34.0.0", "4_34"), Some(true));
+        assert_eq!(is_release_version("4.33", "4_34"), Some(false));
+        assert_eq!(
+            is_release_version("2.55.0.5", "v2.55.0.windows.5"),
+            Some(true)
+        );
+        assert_eq!(
+            is_release_version("2.55.0.4", "v2.55.0.windows.5"),
+            Some(false)
+        );
     }
 
     #[test]

@@ -696,6 +696,13 @@ mod tests {
             system: false,
         };
         let plain = InstallerOptions::default();
+        assert!(is_installed_release(
+            &entry(r"HKLM\WizTree_is1", "4.34"),
+            Kind::Inno,
+            &plain,
+            "4_34",
+            Some("4.34.0.0")
+        ));
         let release = "release-5.3.1";
         let installed = entry(r"HKLM\x\qBittorrent", "5.3.1");
         let check = |entry: &Entry, kind, options: &InstallerOptions, program: Option<&str>| {
@@ -745,6 +752,26 @@ mod tests {
     fn an_install_that_left_the_old_program_is_caught() {
         use super::left_behind;
         let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            left_behind(
+                some("4.34.0.0"),
+                some("4.34.0.0"),
+                Some("4.34"),
+                Some("4.34"),
+                "4_34"
+            ),
+            None
+        );
+        assert_eq!(
+            left_behind(
+                some("4.33.0.0"),
+                some("4.33.0.0"),
+                Some("4.33"),
+                None,
+                "4_34"
+            ),
+            some("4.33.0.0")
+        );
         let release = "release-5.3.1";
 
         // qBittorrent was open, so its files stayed at 5.3.0 while its entry said 5.3.1.
