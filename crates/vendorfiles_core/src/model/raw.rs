@@ -397,6 +397,12 @@ impl RawDependency {
         if let (Some(files), Some(slot)) = (&self.files, value.get_mut("files")) {
             *slot = files_config_value(files, self.url.as_deref());
         }
+        if self.installs_fonts()
+            && let Some(items) = value.get("files").and_then(serde_json::Value::as_array)
+            && let [archive] = items.as_slice()
+        {
+            value["files"] = archive.clone();
+        }
         Ok(value)
     }
 

@@ -10,7 +10,7 @@ pub mod plan;
 mod prune;
 mod report;
 mod sync;
-mod uninstall;
+pub(crate) mod uninstall;
 mod version;
 
 use std::sync::Arc;

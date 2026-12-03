@@ -198,6 +198,35 @@ impl Prepared {
 }
 
 impl Session {
+    /// v3.0.0 could write the default vendor folder into a newly added font entry.
+    /// Once the user removes that override, also lock the old per-folder record for cleanup.
+    fn old_font_folder(&self, dep: &Dependency) -> Option<PathBuf> {
+        if !dep.placement.is_fonts()
+            || dep.vendor_folder.is_some()
+            || self.workspace.config.single_lockfile.is_some()
+        {
+            return None;
+        }
+        let old = self.workspace.dependency_folder(
+            Some(self.workspace.defaults.vendor_folder.as_deref()?),
+            &dep.name,
+        );
+        let project = self.workspace.file.settings.path.parent()?;
+        (old != self
+            .workspace
+            .dependency_folder(dep.folder_key(), &dep.name)
+            && (self.trust || old.starts_with(project)))
+        .then_some(old)
+    }
+
+    pub(super) fn install_folders(&self, dep: &Dependency) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(
+            self.workspace
+                .dependency_folder(dep.folder_key(), &dep.name),
+        )
+        .chain(self.old_font_folder(dep))
+    }
+
     /// Picks the version to install: the explicit one, the configured one, or a fresh lookup.
     ///
     /// # Errors
@@ -368,6 +397,11 @@ impl Session {
             .map_err(|error| blame(&progress, error))?;
 
         let files = lock_files(plan.as_ref(), &dependency, &version);
+        if let Some(old) = self.old_font_folder(&dependency) {
+            crate::fonts::retire_old_folder(&dependency, &config_path, &old, &files)
+                .await
+                .map_err(|error| blame(&progress, error))?;
+        }
         let shortcuts = settle(&dependency, &config_path, &folder, &files)
             .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");

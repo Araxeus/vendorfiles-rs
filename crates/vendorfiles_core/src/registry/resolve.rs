@@ -166,7 +166,15 @@ pub fn for_host(name: &str, program: &Program, host: &str) -> Result<Entry> {
                         FileTarget::Rename(output_name(name, named.as_ref().unwrap_or(&asset))?)
                     }
                     Some(member) => {
-                        FileTarget::ExtractMap(extraction(name, &member, named.as_ref())?)
+                        let members = extraction(name, &member, named.as_ref())?;
+                        if matches!(member, Member::Many(_))
+                            && members.keys().all(|path| !path.contains('/'))
+                            && program.install.as_ref().is_some_and(InstallKey::is_font)
+                        {
+                            FileTarget::ExtractList(members.into_keys().collect())
+                        } else {
+                            FileTarget::ExtractMap(members)
+                        }
                     }
                 };
                 Ok(FileEntry::Mapped(

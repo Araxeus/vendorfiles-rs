@@ -755,6 +755,12 @@ targets:
     );
     for host in ["linux-x86_64", "windows-x86_64"] {
         let entry = for_host("nerd-font", &program, host).unwrap();
+        let [FileEntry::Mapped(assets)] = entry.files.as_slice() else {
+            panic!("one archive")
+        };
+        assert!(
+            matches!(assets.values().next(), Some(FileTarget::ExtractList(members)) if members == &["JetBrainsMonoNerdFont-*.ttf"])
+        );
         assert!(
             entry
                 .install
