@@ -2361,7 +2361,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (203)</summary>
+<summary>Programs you can add by name (204)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2387,6 +2387,7 @@ list is out of date.
 | [btop](https://github.com/aristocratos/btop) |  | Resource monitor for CPU, memory, disks, network and processes like htop | Linux |
 | [buf](https://github.com/bufbuild/buf) |  | Protobuf toolkit to lint, format, check breaking changes and generate | All |
 | [carapace](https://github.com/carapace-sh/carapace-bin) | `carapace-bin` | Shell completion for hundreds of commands in bash, zsh, fish and more | All |
+| [cloudflared](https://github.com/cloudflare/cloudflared) |  | Connect local services to Cloudflare Tunnel | Windows x64, macOS, Linux |
 | [cmake](https://github.com/Kitware/CMake) |  | C and C++ build system generator for make, ninja, MSBuild and Xcode | All (installer on Windows) |
 | [copyq](https://github.com/hluk/CopyQ) |  | Clipboard manager with searchable, editable history and scripting | Windows x64, Linux x64 (installer on Windows) |
 | [coreutils](https://github.com/uutils/coreutils) | `uutils` | Rust rewrite of GNU coreutils: ls, cp, mv, cat, sort and more | Windows, Linux |

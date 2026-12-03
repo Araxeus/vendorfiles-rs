@@ -3295,3 +3295,13 @@ programs:
       linux-aarch64: any
       macos-x86_64: any
       macos-aarch64: any
+
+  cloudflared:
+    description: "Connect local services to Cloudflare Tunnel"
+    repository: https://github.com/cloudflare/cloudflared
+    targets:
+      windows-x86_64: { asset: "{release}/cloudflared-windows-amd64.exe", as: cloudflared.exe }
+      macos-x86_64: { asset: "{release}/cloudflared-darwin-amd64.tgz", member: cloudflared }
+      macos-aarch64: { asset: "{release}/cloudflared-darwin-arm64.tgz", member: cloudflared }
+      linux-x86_64: { asset: "{release}/cloudflared-linux-amd64", as: cloudflared }
+      linux-aarch64: { asset: "{release}/cloudflared-linux-arm64", as: cloudflared }
