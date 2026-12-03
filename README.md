@@ -2480,7 +2480,7 @@ list is out of date.
 | [micro](https://github.com/zyedidia/micro) |  | Terminal text editor with familiar keys and mouse support, a modern nano | All |
 | [miniserve](https://github.com/svenstaro/miniserve) |  | Serve files and folders over HTTP from the command line, with uploads | Windows x64, macOS, Linux |
 | [mkcert](https://github.com/FiloSottile/mkcert) |  | Make locally trusted HTTPS certificates for development, no config | All |
-| [mpc-be](https://github.com/Aleksoid1978/MPC-BE) |  | Media player for video and audio, based on Media Player Classic | Windows x64 |
+| [mpc-be](https://github.com/Aleksoid1978/MPC-BE) |  | Media player for video and audio, based on Media Player Classic | Windows x64 (installer) |
 | [mpc-hc](https://github.com/clsid2/mpc-hc) |  | Lightweight media player for video and audio, Media Player Classic | Windows x64 (installer) |
 | [mpv-net](https://github.com/mpvnet-player/mpv.net) | `mpv.net` | Media player built on mpv, with a context menu and settings GUI | Windows x64 (installer) |
 | [neovim](https://github.com/neovim/neovim) | `nvim` | Vim-based text editor with Lua plugins, LSP and tree-sitter | All (installer on Windows) |

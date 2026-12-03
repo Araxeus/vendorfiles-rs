@@ -3053,11 +3053,11 @@ programs:
   mpc-be:
     description: "Media player for video and audio, based on Media Player Classic"
     repository: https://github.com/Aleksoid1978/MPC-BE
-    bin: [mpc-be64.exe]
+    install: installer
     targets:
       windows-x86_64:
-        asset: "{release}/MPC-BE.{version}.x64.7z"
-        member: "MPC-BE.{version}.x64/"
+        asset: "{release}/MPC-BE.{version}.x64-installer.zip"
+        member: "MPC-BE.{version}.x64.exe"
 
   mpv-net:
     description: "Media player built on mpv, with a context menu and settings GUI"
