@@ -2361,7 +2361,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (204)</summary>
+<summary>Programs you can add by name (205)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2475,6 +2475,7 @@ list is out of date.
 | [ls-interactive](https://github.com/Araxeus/ls-interactive) | `lsi` | Interactive ls for browsing files and navigating directories | All |
 | [mcat](https://github.com/Skardyy/mcat) |  | Terminal viewer for images, video, PDF, Markdown and Office documents | Windows x64, macOS, Linux |
 | [mdbook](https://github.com/rust-lang/mdBook) |  | Create books and documentation sites from Markdown files | Windows x64, macOS, Linux |
+| [mediainfo](https://mediaarea.net/) |  | Inspect video and audio codecs, streams and container metadata | Windows (installer) |
 | [micro](https://github.com/zyedidia/micro) |  | Terminal text editor with familiar keys and mouse support, a modern nano | All |
 | [miniserve](https://github.com/svenstaro/miniserve) |  | Serve files and folders over HTTP from the command line, with uploads | Windows x64, macOS, Linux |
 | [mkcert](https://github.com/FiloSottile/mkcert) |  | Make locally trusted HTTPS certificates for development, no config | All |

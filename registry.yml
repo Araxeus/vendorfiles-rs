@@ -3305,3 +3305,14 @@ programs:
       macos-aarch64: { asset: "{release}/cloudflared-darwin-arm64.tgz", member: cloudflared }
       linux-x86_64: { asset: "{release}/cloudflared-linux-amd64", as: cloudflared }
       linux-aarch64: { asset: "{release}/cloudflared-linux-arm64", as: cloudflared }
+
+  # MediaArea publishes its GUI installers on its own download server.
+  mediainfo:
+    description: "Inspect video and audio codecs, streams and container metadata"
+    url: https://mediaarea.net/download/binary/mediainfo-gui/{version}
+    latest: { url: https://api.github.com/repos/MediaArea/MediaInfo/releases/latest, json: /tag_name }
+    install: installer
+    asset: "{url}/MediaInfo_GUI_{version}_Windows_{target}.exe"
+    targets:
+      windows-x86_64: x64
+      windows-aarch64: ARM64
