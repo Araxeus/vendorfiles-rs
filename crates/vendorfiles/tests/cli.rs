@@ -1988,6 +1988,17 @@ fn vendor_with_registry(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn registry_program_uses_its_own_files_when_a_repository_is_shared() {
+    let dir = project(
+        r#"{"vendorDependencies":{"other":{"repository":"https://github.com/example/skills","files":["other.txt"]}}}"#,
+    );
+    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("skills/tool/SKILL.md"));
+    assert!(!stdout(&out).contains("other.txt"));
+}
+
+#[test]
 fn update_takes_an_alias() {
     let dir = project(
         r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","locked":true,"files":"t","alias":"tl"}}}"#,

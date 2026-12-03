@@ -316,22 +316,17 @@ async fn install(
     let Base {
         existing,
         neighbour,
-    } = Base::find(&session.workspace, &name, &repository, files.is_some());
+    } = Base::find(
+        &session.workspace,
+        &name,
+        &repository,
+        files.is_some(),
+        listed.is_some(),
+    );
 
     // Only `-n` asks for a second entry. Any other name was derived from the source.
     if !named && let Some(neighbour) = neighbour.as_ref() {
-        let name = neighbour.name.clone();
-        // `update` refuses a locked entry, so it is no advice for one.
-        let advice = if neighbour.locked {
-            format!("'{name}' is locked, so unlock it to update it")
-        } else {
-            format!("Run `vendor update {name}` to update it")
-        };
-        bail!(CliError::AlreadyVendored {
-            repository,
-            name,
-            advice,
-        });
+        bail!(neighbour.duplicate(repository));
     }
 
     let own = session.workspace.dependencies.contains_key(&name);
@@ -518,10 +513,24 @@ struct Base {
 }
 
 impl Base {
-    fn find(workspace: &Workspace, name: &str, repository: &str, files_given: bool) -> Self {
+    fn find(
+        workspace: &Workspace,
+        name: &str,
+        repository: &str,
+        files_given: bool,
+        registry_program: bool,
+    ) -> Self {
         if let Some(existing) = workspace.dependencies.get(name) {
             return Self {
                 existing: existing.clone(),
+                neighbour: None,
+            };
+        }
+        // A named registry program describes its own assets even when another program
+        // comes from the same repository (for example, 7z and 7zip).
+        if registry_program {
+            return Self {
+                existing: RawDependency::default(),
                 neighbour: None,
             };
         }
@@ -725,6 +734,21 @@ struct Neighbour {
 }
 
 impl Neighbour {
+    fn duplicate(&self, repository: String) -> CliError {
+        let name = self.name.clone();
+        // `update` refuses a locked entry, so it is no advice for one.
+        let advice = if self.locked {
+            format!("'{name}' is locked, so unlock it to update it")
+        } else {
+            format!("Run `vendor update {name}` to update it")
+        };
+        CliError::AlreadyVendored {
+            repository,
+            name,
+            advice,
+        }
+    }
+
     /// What to warn about, or `None` when the new entry borrows nothing.
     fn warning(&self, name: &str, repository: &str) -> Option<String> {
         let neighbour = &self.name;
