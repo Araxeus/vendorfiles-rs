@@ -395,12 +395,48 @@ pub(super) fn is_url_input(input: &str, url: &str) -> bool {
     is_http_url(&expand_url(input, url))
 }
 
+/// A file-like last URL path segment. Keep templates until the version is known.
+fn url_filename<'a>(input: &'a str, url: &str) -> Option<&'a str> {
+    if !is_url_input(input, url) {
+        return None;
+    }
+    let path = input.split(['?', '#']).next()?;
+    let (parent, name) = path.rsplit_once('/')?;
+    // A host alone, a trailing slash, or a download endpoint needs an explicit name.
+    if parent.ends_with(':') || parent.ends_with(":/") {
+        return None;
+    }
+    let (stem, ext) = name.rsplit_once('.')?;
+    (!stem.is_empty()
+        && !ext.is_empty()
+        && ext.bytes().all(|c| c.is_ascii_alphanumeric())
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.{} ".contains(c)))
+    .then_some(name)
+}
+
 /// Expands a `url` dependency's short `files` into the full form, keyed by `{url}`.
 ///
 /// The short form names no URL and describes the `{url}` download alone. A string is the name it
 /// saves under, and a map takes archive members to names. Returns `None` for any other `files`.
 #[must_use]
 pub fn expand_url_files(files: &[FileEntry], url: &str) -> Option<Vec<FileEntry>> {
+    if files
+        .iter()
+        .any(|entry| matches!(entry, FileEntry::Simple(input) if is_url_input(input, url)))
+    {
+        return files
+            .iter()
+            .map(|entry| match entry {
+                FileEntry::Simple(input) => Some(FileEntry::Mapped(IndexMap::from([(
+                    input.clone(),
+                    FileTarget::Rename(url_filename(input, url)?.to_owned()),
+                )]))),
+                mapped @ FileEntry::Mapped(_) => Some(mapped.clone()),
+            })
+            .collect();
+    }
     // A `{release}/` key is a mistaken release asset, so it gets the "not a URL" error.
     let short_key = |key: &str| !is_url_input(key, url) && !key.starts_with("{release}");
     let target = match files {
@@ -437,6 +473,12 @@ pub fn files_config_value(files: &[FileEntry], url: Option<&str>) -> serde_json:
     let [FileEntry::Mapped(map)] = files else {
         return full();
     };
+    if map.len() == 1
+        && let Some((input, FileTarget::Rename(output))) = map.first()
+        && url_filename(input, url) == Some(output.as_str())
+    {
+        return serde_json::Value::String(input.clone());
+    }
     let short = match (map.len(), map.get(URL_KEY)) {
         (1, Some(FileTarget::Rename(output))) => FileEntry::Simple(output.clone()),
         (1, Some(FileTarget::ExtractMap(members))) => FileEntry::Mapped(

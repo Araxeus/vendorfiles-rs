@@ -33,7 +33,10 @@ pub fn is_pattern(input: &str) -> bool {
 /// Whether a repository `files` key selects more than one file.
 #[must_use]
 pub fn is_selection(input: &str) -> bool {
-    is_folder(input) || is_pattern(input)
+    // A URL names a single request. Its query delimiter is not a repository glob.
+    !input.starts_with("{url}")
+        && !crate::template::is_http_url(input)
+        && (is_folder(input) || is_pattern(input))
 }
 
 /// Whether a release asset name is a glob pattern, which must match exactly one asset.

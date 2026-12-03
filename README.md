@@ -1118,6 +1118,7 @@ regex = 'v(\d+\.\d+\.\d+)'
 - `files` that names no URL describes the `url` download. A string is the name it's saved under,
   and a map [extracts files from the archive](#extracting-files-from-archives), taking each member
   to its name.
+- A URL with a filename can use that filename directly. For example, a Windows Go installer can use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in `/download` needs an explicit output name.
 - To download several URLs, map each one to its name, like
   `"files": { "{url}/a.exe": "a.exe", "https://cdn.example.com/b.js": "b.js" }`. `{url}` in a
   file expands to the `url` value.
