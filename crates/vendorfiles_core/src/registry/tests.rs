@@ -347,7 +347,9 @@ async fn the_shipped_registry_names_assets_that_exist() {
     use crate::model::FileTarget;
     use crate::template::owner_and_name_from_repo_url;
 
-    let registry = Registry::parse(&shipped()).expect("the shipped registry parses");
+    let text = shipped();
+    let registry = Registry::parse(&text).expect("the shipped registry parses");
+    let unchanged = unchanged_since_base(&text);
     let github =
         crate::GitHubClient::new(crate::auth::resolve_token()).expect("a client, token or not");
     let mut problems: Vec<String> = Vec::new();
@@ -355,8 +357,8 @@ async fn the_shipped_registry_names_assets_that_exist() {
 
     for name in registry.names() {
         let (canonical, program) = registry.find(name).expect("just listed");
-        if program.path.is_some() {
-            continue; // A repository file, not a release.
+        if program.path.is_some() || unchanged.contains(canonical) {
+            continue; // A repository file, not a release, or an entry the base already checked.
         }
         if program.url.is_some() {
             checked += url_assets_exist(&github, canonical, program, &mut problems).await;
@@ -573,6 +575,62 @@ fn archive_check_skipped(text: &str) -> std::collections::HashSet<String> {
     skipped
 }
 
+/// The programs the registry at `REGISTRY_BASE` already holds, unchanged.
+///
+/// The `registry` workflow sets it on a pull request that changes only `registry.yml`, so the
+/// live checks spend API quota on that pull request's entries alone. Unset, nothing is skipped.
+fn unchanged_since_base(text: &str) -> std::collections::HashSet<String> {
+    let Some(base) = std::env::var_os("REGISTRY_BASE") else {
+        return std::collections::HashSet::new();
+    };
+    let base = std::fs::read_to_string(base).expect("REGISTRY_BASE names a readable file");
+    let unchanged = unchanged_programs(&base, text);
+    println!(
+        "REGISTRY_BASE set: skipping {} unchanged entries",
+        unchanged.len()
+    );
+    unchanged
+}
+
+/// The program keys `head` holds with the same value as `base`.
+fn unchanged_programs(base: &str, head: &str) -> std::collections::HashSet<String> {
+    let programs = |text: &str| {
+        let document: serde_yaml_ng::Value = serde_yaml_ng::from_str(text).expect("YAML");
+        match document.get("programs") {
+            Some(serde_yaml_ng::Value::Mapping(programs)) => programs.clone(),
+            _ => panic!("a registry has a programs map"),
+        }
+    };
+    let base = programs(base);
+    programs(head)
+        .into_iter()
+        .filter(|(name, entry)| base.get(name) == Some(entry))
+        .filter_map(|(name, _)| name.as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn only_entries_that_differ_from_the_base_are_rechecked() {
+    let base = "programs:
+  fd:
+    repository: a
+  rg:
+    repository: b
+";
+    // A comment or a reordered key changes no value, so `rg` stays unchanged.
+    let head = "programs:
+  # Comment.
+  rg:
+    repository: b
+  fd:
+    repository: c
+  bat:
+    repository: d
+";
+    let unchanged = unchanged_programs(base, head);
+    assert_eq!(unchanged, ["rg".to_owned()].into());
+}
+
 #[test]
 fn the_skip_comment_names_the_entry_below_it() {
     let text = "programs:
@@ -623,6 +681,7 @@ async fn the_shipped_registry_names_members_that_exist() {
     let text = shipped();
     let registry = Registry::parse(&text).expect("the shipped registry parses");
     let skipped = archive_check_skipped(&text);
+    let unchanged = unchanged_since_base(&text);
     let github =
         crate::GitHubClient::new(crate::auth::resolve_token()).expect("a client, token or not");
     let mut problems: Vec<String> = Vec::new();
@@ -633,8 +692,10 @@ async fn the_shipped_registry_names_members_that_exist() {
 
     for name in registry.names() {
         let (canonical, program) = registry.find(name).expect("just listed");
-        if program.path.is_some() || skipped.contains(canonical) {
-            continue; // A repository file, or an archive too large to download each run.
+        if program.path.is_some() || skipped.contains(canonical) || unchanged.contains(canonical) {
+            // A repository file, an archive too large to download each run, or an entry the
+            // base already checked.
+            continue;
         }
         let Some((host, archives)) =
             member_bearing_host(canonical, program, &local_host, &mut problems)
