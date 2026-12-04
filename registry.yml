@@ -2998,8 +2998,6 @@ programs:
       windows-aarch64:
         asset: "{release}/HandBrake-{version}-arm64-Win_GUI.exe"
 
-  # The setup's name carries the bundled Python's version, like py311, so it is matched by
-  # pattern.
   freecad:
     description: "Parametric 3D CAD modeler for product design and 3D printing"
     repository: https://github.com/FreeCAD/FreeCAD
@@ -3007,12 +3005,12 @@ programs:
     as: freecad-setup.exe
     targets:
       windows-x86_64:
-        asset: "{release}/FreeCAD_{version}-Windows-x86_64-py*-installer.exe"
+        asset: "{release}/FreeCAD_{version}-Windows-x86_64-installer.exe"
       linux-x86_64:
-        asset: "{release}/FreeCAD_{version}-Linux-x86_64-py*.AppImage"
+        asset: "{release}/FreeCAD_{version}-Linux-x86_64.AppImage"
         as: freecad
       linux-aarch64:
-        asset: "{release}/FreeCAD_{version}-Linux-aarch64-py*.AppImage"
+        asset: "{release}/FreeCAD_{version}-Linux-aarch64.AppImage"
         as: freecad
 
   librecad:
