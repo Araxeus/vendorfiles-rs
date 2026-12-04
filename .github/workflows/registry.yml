@@ -41,6 +41,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The merge commit and its base parent, to tell which entries a pull request changes.
+          fetch-depth: 2
+
+      # Every run shares the repository's hourly API quota, and a full check spends hundreds of
+      # requests. A pull request that touches only registry.yml checks just its own entries.
+      - name: Limit a registry-only pull request to its entries
+        if: github.event_name == 'pull_request'
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- . ':!registry.yml' ':!README.md'; then
+            git show HEAD^1:registry.yml > "$RUNNER_TEMP/base-registry.yml"
+            echo "REGISTRY_BASE=$RUNNER_TEMP/base-registry.yml" >> "$GITHUB_ENV"
+          fi
+
       - name: Install Rust toolchain
         run: rustup toolchain install
 
