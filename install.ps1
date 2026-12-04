@@ -43,7 +43,7 @@ function Install-Vendor {
     }
 
     if (-not (Test-Path -LiteralPath $config)) {
-        Write-Config $config $folder (& $binary --version)
+        Write-Config $config $folder
     }
 
     & $binary --config $config --plain add vendorfiles
@@ -179,10 +179,10 @@ function Test-Download($repository, $tag, $name, $file) {
     }
 }
 
-# Writes the config `vendor init` would, pointing editors at the schema of vendor $version.
-function Write-Config($config, $folder, $version) {
+# Starts with the schema line `vendor init` writes.
+function Write-Config($config, $folder) {
     $path = ($folder -replace '\\', '/') -replace "'", "''"
-    $schema = "https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/tags/v$version/vendorfiles.schema.json"
+    $schema = 'https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/heads/main/vendorfiles.schema.json'
     $text = "# yaml-language-server: `$schema=$schema`nvendorConfig:`n  vendorFolder: '$path'`ndefault:`n  vendorFolder: '{vendorFolder}'`n  locked: false`n"
 
     # Set-Content on Windows PowerShell 5.1 would add a byte order mark.
