@@ -179,9 +179,11 @@ function Test-Download($repository, $tag, $name, $file) {
     }
 }
 
+# Starts with the schema line `vendor init` writes.
 function Write-Config($config, $folder) {
     $path = ($folder -replace '\\', '/') -replace "'", "''"
-    $text = "vendorConfig:`n  vendorFolder: '$path'`ndefault:`n  vendorFolder: '{vendorFolder}'`n  locked: false`n"
+    $schema = 'https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/heads/main/vendorfiles.schema.json'
+    $text = "# yaml-language-server: `$schema=$schema`nvendorConfig:`n  vendorFolder: '$path'`ndefault:`n  vendorFolder: '{vendorFolder}'`n  locked: false`n"
 
     # Set-Content on Windows PowerShell 5.1 would add a byte order mark.
     [IO.File]::WriteAllText($config, $text)

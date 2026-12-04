@@ -167,10 +167,12 @@ install_binary() {
     tar --no-same-owner -xzf "$archive/vendor.tar.gz" -C "$folder" vendor
 }
 
+# Starts with the schema line `vendor init` writes.
 write_config() {
     local folder
     folder=$(printf '%s' "$2" | sed "s/'/''/g")
     cat >"$1" <<EOF
+# yaml-language-server: \$schema=https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/heads/main/vendorfiles.schema.json
 vendorConfig:
   vendorFolder: '$folder'
 default:

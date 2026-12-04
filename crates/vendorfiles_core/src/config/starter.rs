@@ -5,13 +5,9 @@ use jsonc_parser::cst::{CstInputValue, CstRootNode};
 use crate::config::format::{ConfigFormat, json5_options};
 use crate::error::{Result, VendorError};
 
-/// Where editors fetch the config schema from: the one tagged with this build's release, so a
-/// config is checked against the keys this binary knows.
-pub const SCHEMA_URL: &str = concat!(
-    "https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/tags/v",
-    env!("CARGO_PKG_VERSION"),
-    "/vendorfiles.schema.json"
-);
+/// Where editors fetch the config schema from: main's copy, so a config keeps up as vendor is
+/// upgraded.
+pub const SCHEMA_URL: &str = "https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/refs/heads/main/vendorfiles.schema.json";
 
 /// A new config file that writes dependencies to `vendor_folder` and lists none yet.
 ///
