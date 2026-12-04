@@ -84,6 +84,7 @@ jobs:
           bash install.sh
           folder=$(sed -n "s/^  vendorFolder: '\(.*\)'$/\1/p" "$HOME/vendor.yml" | head -n 1)
           "$folder/vendor" --version
+          head -n 1 "$HOME/vendor.yml" | grep -qF "# yaml-language-server: \$schema=https://"
 
       - name: install.ps1
         if: runner.os == 'Windows'
@@ -94,3 +95,5 @@ jobs:
           ./install.ps1
           & (Join-Path $env:USERPROFILE '.local\bin\vendor.exe') --version
           if ($LASTEXITCODE -ne 0) { throw "vendor --version failed" }
+          $first = (Get-Content (Join-Path $env:USERPROFILE 'vendor.yml'))[0]
+          if ($first -notlike '# yaml-language-server: $schema=https://*') { throw "no schema line: $first" }
