@@ -1118,7 +1118,9 @@ regex = 'v(\d+\.\d+\.\d+)'
 - `files` that names no URL describes the `url` download. A string is the name it's saved under,
   and a map [extracts files from the archive](#extracting-files-from-archives), taking each member
   to its name.
-- A URL with a filename can use that filename directly. For example, a Windows Go installer can use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in `/download` needs an explicit output name.
+- A URL with a filename can use that filename directly. For example, a Windows Go installer can
+  use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in
+  `/download` needs an explicit output name.
 - To download several URLs, map each one to its name, like
   `"files": { "{url}/a.exe": "a.exe", "https://cdn.example.com/b.js": "b.js" }`. `{url}` in a
   file expands to the `url` value.
@@ -1643,7 +1645,8 @@ regex = '^go(\d+\.\d+\.\d+)'
 <!-- /formats -->
 
 - On Linux and macOS, a link is a relative symlink.
-- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded in it.
+- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded
+  in it.
   It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
   `.bat` and `.ps1` files.
 - `bin` takes one path or a list.
