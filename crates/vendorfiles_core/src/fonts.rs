@@ -55,10 +55,6 @@ pub fn is_font(path: &Path) -> bool {
 /// # Errors
 ///
 /// On Windows, an error when a font can't be listed in the registry, loaded or recorded.
-#[cfg_attr(
-    not(windows),
-    expect(clippy::unnecessary_wraps, reason = "only Windows can fail")
-)]
 pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) -> Result<()> {
     let fonts: Vec<PathBuf> = files
         .iter()
@@ -66,7 +62,7 @@ pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) ->
         .map(|font| std::path::absolute(font).unwrap_or_else(|_| font.clone()))
         .collect();
     if fonts.is_empty() {
-        return Ok(());
+        return Err(crate::error::VendorError::NoFontFiles(owner.to_owned()));
     }
     #[cfg(windows)]
     {
@@ -90,16 +86,104 @@ pub fn register(owner: &str, config: &Path, folder: &Path, files: &[PathBuf]) ->
     Ok(())
 }
 
+/// Retires a v3.0.0 per-folder font install after its replacement has been downloaded.
+pub async fn retire_old_folder(
+    dep: &crate::model::Dependency,
+    config: &Path,
+    old: &Path,
+    new: &crate::lockfile::LockFiles,
+) -> Result<()> {
+    use crate::lockfile::{LOCKFILE_NAME, flat_files, read_existing};
+
+    let path = old.join(LOCKFILE_NAME);
+    let entries = read_existing(&path).await?;
+    let Some(entry) = entries.get(&dep.name) else {
+        return Ok(());
+    };
+    let source = entry.repository.as_ref().or(entry.url.as_ref());
+    if source != Some(&dep.repository)
+        || entry.save_path.is_some()
+        || entry.installed.is_some()
+        || entry
+            .config
+            .as_deref()
+            .is_some_and(|owner| Path::new(owner) != config)
+    {
+        return Ok(());
+    }
+    if std::fs::canonicalize(old).ok() == std::fs::canonicalize(user_folder().join(&dep.name)).ok()
+    {
+        return Ok(());
+    }
+    let files = flat_files(&entry.files);
+    if entries
+        .iter()
+        .filter(|(name, _)| name.as_str() != dep.name)
+        .flat_map(|(_, other)| other.outputs())
+        .any(|other| files.contains(&other))
+    {
+        return Ok(());
+    }
+    let replacement = flat_files(new);
+    if files.is_empty()
+        || files.iter().any(|file| {
+            !is_font(Path::new(file))
+                || !replacement.contains(file)
+                || !Path::new(file)
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_)))
+        })
+    {
+        return Ok(());
+    }
+    let paths = files.iter().map(|file| old.join(file)).collect::<Vec<_>>();
+    unregister(&dep.name, config, &paths)?;
+    for file in &files {
+        crate::fsx::delete_file_and_empty_folders(old, file).await?;
+    }
+    crate::ops::uninstall::drop_lock_entry(&dep.name, entries, &path, old).await
+}
+
+#[cfg(windows)]
+pub fn are_registered(owner: &str, folder: &Path, files: &crate::lockfile::LockFiles) -> bool {
+    let Ok(key) = windows_registry::CURRENT_USER.open(windows::FONTS_KEY) else {
+        return false;
+    };
+    let fonts = crate::lockfile::flat_files(files)
+        .into_iter()
+        .filter(|file| is_font(Path::new(file)));
+    let mut found = false;
+    for file in fonts {
+        let path = crate::fsx::anchor(folder, &file);
+        if !key
+            .get_string(listed_name(owner, &path))
+            .is_ok_and(|listed| path_key(Path::new(&listed)) == path_key(&path))
+        {
+            return false;
+        }
+        found = true;
+    }
+    found
+}
+
 /// Stops using the fonts dependency `owner` registered, before they are replaced or deleted.
 ///
 /// The fonts come from this machine's ownership record, or from the fonts among `files` for an
 /// install from before vendor kept one. Windows keeps a loaded font's file open, so it is
-/// unloaded first. Nothing here fails, since a font that was never registered has nothing to undo.
+/// unloaded first. A font that was never registered has nothing to undo.
+///
+/// # Errors
+///
+/// Returns a Windows registry or ownership-record error if cleanup cannot finish.
 #[cfg_attr(
     not(windows),
-    expect(clippy::missing_const_for_fn, reason = "only Windows unloads fonts")
+    expect(
+        clippy::missing_const_for_fn,
+        clippy::unnecessary_wraps,
+        reason = "only Windows unloads fonts and can fail"
+    )
 )]
-pub fn unregister(owner: &str, config: &Path, files: &[PathBuf]) {
+pub fn unregister(owner: &str, config: &Path, files: &[PathBuf]) -> Result<()> {
     #[cfg(windows)]
     {
         let record = crate::ownership::Owner::new(config, owner).ok();
@@ -113,18 +197,19 @@ pub fn unregister(owner: &str, config: &Path, files: &[PathBuf]) {
             recorded.iter().collect()
         };
         if fonts.is_empty() {
-            return;
+            return Ok(());
         }
         for font in fonts {
-            windows::unregister(owner, font);
+            windows::unregister(owner, font)?;
         }
         windows::announce();
         if let Some(record) = record {
-            let _ = record.update(|record| record.fonts.clear());
+            record.update(|record| record.fonts.clear())?;
         }
     }
     #[cfg(not(windows))]
     let _ = (owner, config, files);
+    Ok(())
 }
 
 /// Refreshes Linux's font cache for `folder`, after fonts there change.
@@ -187,7 +272,7 @@ mod windows {
     use crate::error::{Result, VendorError};
 
     /// Where Windows lists the current user's fonts.
-    const FONTS_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts";
+    pub(super) const FONTS_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Fonts";
 
     fn wide(path: &Path) -> Vec<u16> {
         path.as_os_str().encode_wide().chain(Some(0)).collect()
@@ -218,17 +303,31 @@ mod windows {
     ///
     /// A listing goes only when it belongs to `owner` and points at `font`, however the path is
     /// spelled.
-    pub(super) fn unregister(owner: &str, font: &Path) {
+    pub(super) fn unregister(owner: &str, font: &Path) -> Result<()> {
         // SAFETY: a NUL-terminated wide path that outlives the call.
         unsafe {
             RemoveFontResourceW(wide(font).as_ptr());
         }
-        let Ok(key) = windows_registry::CURRENT_USER.open(FONTS_KEY) else {
-            return;
+        let failure = |reason: String| VendorError::FontRegistration {
+            font: font.display().to_string(),
+            reason,
         };
-        let Ok(values) = key.values() else {
-            return;
+        let key = match windows_registry::CURRENT_USER
+            .options()
+            .read()
+            .write()
+            .open(FONTS_KEY)
+        {
+            Ok(key) => key,
+            Err(error) => {
+                let error = std::io::Error::from(error);
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Ok(());
+                }
+                return Err(failure(error.to_string()));
+            }
         };
+        let values = key.values().map_err(|error| failure(error.to_string()))?;
         let prefix = format!("{owner}: ");
         let wanted = super::path_key(font);
         let listed: Vec<String> = values
@@ -240,8 +339,10 @@ mod windows {
             .map(|(name, _)| name)
             .collect();
         for name in listed {
-            let _ = key.remove_value(&name);
+            key.remove_value(&name)
+                .map_err(|error| failure(error.to_string()))?;
         }
+        Ok(())
     }
 
     /// Tells running programs the fonts changed. A program that doesn't answer within a second
@@ -266,6 +367,21 @@ mod windows {
 mod tests {
     use super::{is_font, listed_name, user_folder};
     use std::path::Path;
+
+    #[cfg(windows)]
+    #[test]
+    fn unregister_removes_the_windows_value_it_owns() {
+        let dir = tempfile::tempdir().unwrap();
+        let font = dir.path().join("test.ttf");
+        let name = super::listed_name("vendor-font-test", &font);
+        let key = windows_registry::CURRENT_USER
+            .create(super::windows::FONTS_KEY)
+            .unwrap();
+        key.set_string(&name, font.to_string_lossy().as_ref())
+            .unwrap();
+        super::windows::unregister("vendor-font-test", &font).unwrap();
+        assert!(key.get_string(name).is_err());
+    }
 
     #[test]
     fn only_font_files_count() {

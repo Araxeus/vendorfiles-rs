@@ -3051,11 +3051,11 @@ programs:
   mpc-be:
     description: "Media player for video and audio, based on Media Player Classic"
     repository: https://github.com/Aleksoid1978/MPC-BE
-    bin: [mpc-be64.exe]
+    install: installer
     targets:
       windows-x86_64:
-        asset: "{release}/MPC-BE.{version}.x64.7z"
-        member: "MPC-BE.{version}.x64/"
+        asset: "{release}/MPC-BE.{version}.x64-installer.zip"
+        member: "MPC-BE.{version}.x64.exe"
 
   mpv-net:
     description: "Media player built on mpv, with a context menu and settings GUI"
@@ -3293,3 +3293,44 @@ programs:
       linux-aarch64: any
       macos-x86_64: any
       macos-aarch64: any
+
+  cloudflared:
+    description: "Connect local services to Cloudflare Tunnel"
+    repository: https://github.com/cloudflare/cloudflared
+    targets:
+      windows-x86_64: { asset: "{release}/cloudflared-windows-amd64.exe", as: cloudflared.exe }
+      macos-x86_64: { asset: "{release}/cloudflared-darwin-amd64.tgz", member: cloudflared }
+      macos-aarch64: { asset: "{release}/cloudflared-darwin-arm64.tgz", member: cloudflared }
+      linux-x86_64: { asset: "{release}/cloudflared-linux-amd64", as: cloudflared }
+      linux-aarch64: { asset: "{release}/cloudflared-linux-arm64", as: cloudflared }
+
+  # MediaArea publishes its GUI installers on its own download server.
+  mediainfo:
+    description: "Inspect video and audio codecs, streams and container metadata"
+    url: https://mediaarea.net/download/binary/mediainfo-gui/{version}
+    latest: { url: https://api.github.com/repos/MediaArea/MediaInfo/releases/latest, json: /tag_name }
+    install: installer
+    asset: "{url}/MediaInfo_GUI_{version}_Windows_{target}.exe"
+    targets:
+      windows-x86_64: x64
+      windows-aarch64: ARM64
+
+  etcher:
+    description: "Flash operating system images to SD cards and USB drives"
+    aliases: [balena-etcher, balenaEtcher]
+    repository: https://github.com/balena-io/etcher
+    install: { type: exe, scope: user, args: [--silent] }
+    targets:
+      windows-x86_64: { asset: "{release}/balenaEtcher-{version}.Setup.exe" }
+      linux-x86_64:
+        asset: "{release}/balenaEtcher-linux-x64-{version}.zip"
+        member: balenaEtcher-linux-x64/
+        bin: [balena-etcher]
+      macos-x86_64:
+        asset: "{release}/balenaEtcher-darwin-x64-{version}.zip"
+        member: [balenaEtcher.app/]
+        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]
+      macos-aarch64:
+        asset: "{release}/balenaEtcher-darwin-arm64-{version}.zip"
+        member: [balenaEtcher.app/]
+        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]

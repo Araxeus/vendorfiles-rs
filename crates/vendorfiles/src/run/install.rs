@@ -316,22 +316,17 @@ async fn install(
     let Base {
         existing,
         neighbour,
-    } = Base::find(&session.workspace, &name, &repository, files.is_some());
+    } = Base::find(
+        &session.workspace,
+        &name,
+        &repository,
+        files.is_some(),
+        listed.is_some(),
+    );
 
     // Only `-n` asks for a second entry. Any other name was derived from the source.
     if !named && let Some(neighbour) = neighbour.as_ref() {
-        let name = neighbour.name.clone();
-        // `update` refuses a locked entry, so it is no advice for one.
-        let advice = if neighbour.locked {
-            format!("'{name}' is locked, so unlock it to update it")
-        } else {
-            format!("Run `vendor update {name}` to update it")
-        };
-        bail!(CliError::AlreadyVendored {
-            repository,
-            name,
-            advice,
-        });
+        bail!(neighbour.duplicate(repository));
     }
 
     let own = session.workspace.dependencies.contains_key(&name);
@@ -353,17 +348,24 @@ async fn install(
         ui::warning(warning);
     }
 
-    let mut entry = merge_install_entry(existing, &session.workspace.defaults, repository, files);
-    if !session.workspace.dependencies.contains_key(&name) {
-        fill_from_source(
-            &mut entry,
-            &session.workspace,
-            &name,
-            known.as_ref(),
-            listed.as_ref(),
-        );
-    }
-    let dependency = entry.resolve(&name)?;
+    let entry = merge_install_entry(
+        existing,
+        &session.workspace.defaults,
+        repository,
+        files,
+        |entry| {
+            if !own {
+                fill_from_source(
+                    entry,
+                    &session.workspace,
+                    &name,
+                    known.as_ref(),
+                    listed.as_ref(),
+                );
+            }
+        },
+    );
+    let dependency = entry.validate_and_resolve(&name)?;
     let mut options = InstallOptions::default();
     options.should_update = version.is_none();
     options.new_version = version;
@@ -518,10 +520,24 @@ struct Base {
 }
 
 impl Base {
-    fn find(workspace: &Workspace, name: &str, repository: &str, files_given: bool) -> Self {
+    fn find(
+        workspace: &Workspace,
+        name: &str,
+        repository: &str,
+        files_given: bool,
+        registry_program: bool,
+    ) -> Self {
         if let Some(existing) = workspace.dependencies.get(name) {
             return Self {
                 existing: existing.clone(),
+                neighbour: None,
+            };
+        }
+        // A named registry program describes its own assets even when another program
+        // comes from the same repository (for example, 7z and 7zip).
+        if registry_program {
+            return Self {
+                existing: RawDependency::default(),
                 neighbour: None,
             };
         }
@@ -589,6 +605,9 @@ fn chosen_files(
     ) {
         let mut files = files.clone();
         for file in &listed.files {
+            if existing.installs_fonts() && merge_font_members(&mut files, file) {
+                continue;
+            }
             if !files.contains(file) {
                 files.push(file.clone());
             }
@@ -600,6 +619,48 @@ fn chosen_files(
         .clone()
         .or_else(|| known.map(|known| known.files.clone()))
         .or_else(|| listed.map(|listed| listed.files.clone()))
+}
+
+/// Adds another flavor from the same font archive. Older entries use explicit destinations.
+fn merge_font_members(files: &mut [FileEntry], addition: &FileEntry) -> bool {
+    use vendorfiles_core::model::FileTarget;
+    let FileEntry::Mapped(asset) = addition else {
+        return false;
+    };
+    let Some((archive, FileTarget::ExtractList(members))) = asset.first() else {
+        return false;
+    };
+    if asset.len() != 1 || members.iter().any(|m| m.contains('/')) {
+        return false;
+    }
+    let Some(target) = files.iter_mut().find_map(|entry| match entry {
+        FileEntry::Mapped(assets) => assets.get_mut(archive),
+        FileEntry::Simple(_) => None,
+    }) else {
+        return false;
+    };
+    match target {
+        FileTarget::ExtractList(held) => {
+            for member in members {
+                if !held.contains(member) {
+                    held.push(member.clone());
+                }
+            }
+        }
+        FileTarget::ExtractMap(held) => {
+            for member in members {
+                held.entry(member.clone()).or_insert_with(|| {
+                    if member.contains(['*', '?']) {
+                        "./".to_owned()
+                    } else {
+                        member.clone()
+                    }
+                });
+            }
+        }
+        FileTarget::Rename(_) | FileTarget::Selected(_) => return false,
+    }
+    true
 }
 
 /// Fills in what a known name or registry entry says about a new entry.
@@ -725,6 +786,21 @@ struct Neighbour {
 }
 
 impl Neighbour {
+    fn duplicate(&self, repository: String) -> CliError {
+        let name = self.name.clone();
+        // `update` refuses a locked entry, so it is no advice for one.
+        let advice = if self.locked {
+            format!("'{name}' is locked, so unlock it to update it")
+        } else {
+            format!("Run `vendor update {name}` to update it")
+        };
+        CliError::AlreadyVendored {
+            repository,
+            name,
+            advice,
+        }
+    }
+
     /// What to warn about, or `None` when the new entry borrows nothing.
     fn warning(&self, name: &str, repository: &str) -> Option<String> {
         let neighbour = &self.name;
@@ -741,15 +817,12 @@ fn merge_install_entry(
     existing: RawDependency,
     defaults: &DefaultOptions,
     repository: String,
-    files: Option<Vec<vendorfiles_core::FileEntry>>,
+    files: Option<Vec<FileEntry>>,
+    fill: impl FnOnce(&mut RawDependency),
 ) -> RawDependency {
-    let mut entry = RawDependency {
-        // An entry already in the config keeps its own URL; rewriting a user's URL from a
-        // shorthand would be rude.
-        repository: existing.repository.clone().or(Some(repository)),
-        files,
-        ..existing
-    };
+    let mut entry = RawDependency { files, ..existing };
+    entry.repository.get_or_insert(repository);
+    fill(&mut entry);
     entry.apply_defaults(defaults);
     entry
 }
@@ -829,6 +902,7 @@ mod tests {
             &defaults(r#"{"vendorFolder": "{vendorFolder}", "locked": false}"#),
             "https://github.com/mvdan/sh".to_owned(),
             Some(files(&["{release}/shfmt_v{version}_windows_amd64.exe"])),
+            |_| {},
         );
         assert_eq!(entry.vendor_folder.as_deref(), Some("{vendorFolder}"));
         assert_eq!(entry.locked, Some(false));
@@ -845,6 +919,7 @@ mod tests {
             &block,
             repository.clone(),
             requested.clone(),
+            |_| {},
         );
         // What the first run wrote to the config, as `Workspace::load` would hand it back:
         // only the keys specific to the dependency, with the defaults folded in again.
@@ -855,7 +930,7 @@ mod tests {
             ..RawDependency::default()
         };
         from_config.apply_defaults(&block);
-        let second = merge_install_entry(from_config, &block, repository, requested);
+        let second = merge_install_entry(from_config, &block, repository, requested, |_| {});
 
         assert_eq!(first.vendor_folder, second.vendor_folder);
         assert_eq!(first.files, second.files);
@@ -872,6 +947,7 @@ mod tests {
             &defaults(r#"{"vendorFolder": "{vendorFolder}"}"#),
             "https://github.com/a/b".to_owned(),
             Some(files(&["LICENSE"])),
+            |_| {},
         );
         assert_eq!(entry.vendor_folder.as_deref(), Some("./somewhere-else"));
     }
@@ -886,6 +962,7 @@ mod tests {
             &DefaultOptions::default(),
             "https://www.github.com/mvdan/sh".to_owned(),
             Some(files(&["LICENSE"])),
+            |_| {},
         );
         assert_eq!(
             entry.repository.as_deref(),
@@ -900,6 +977,7 @@ mod tests {
             &defaults(r#"{"files": ["LICENSE"]}"#),
             "https://github.com/a/b".to_owned(),
             None,
+            |_| {},
         );
         assert_eq!(entry.files, Some(files(&["LICENSE"])));
     }

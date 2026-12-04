@@ -76,7 +76,7 @@ pub fn install(
 
     // An installer cannot replace files a running program holds open, and often reports success
     // anyway.
-    let running = existing
+    let mut running = existing
         .as_ref()
         .and_then(arp::Entry::folder)
         .map(|folder| running_from(&folder))
@@ -85,12 +85,7 @@ pub fn install(
         .as_ref()
         .and_then(|entry| entry.name.clone())
         .unwrap_or_else(|| name.to_owned());
-    if !running.is_empty() && options.relaunch != Some(true) {
-        return Err(VendorError::InstallerBlocked {
-            name: name.to_owned(),
-            program,
-        });
-    }
+    relaunch::check(name, &mut running, options.relaunch == Some(true))?;
 
     // A close that fails partway has still closed some, so they are started again either way.
     let outcome = close(name, &program, &running).and_then(|()| {
@@ -696,6 +691,13 @@ mod tests {
             system: false,
         };
         let plain = InstallerOptions::default();
+        assert!(is_installed_release(
+            &entry(r"HKLM\WizTree_is1", "4.34"),
+            Kind::Inno,
+            &plain,
+            "4_34",
+            Some("4.34.0.0")
+        ));
         let release = "release-5.3.1";
         let installed = entry(r"HKLM\x\qBittorrent", "5.3.1");
         let check = |entry: &Entry, kind, options: &InstallerOptions, program: Option<&str>| {
@@ -745,6 +747,26 @@ mod tests {
     fn an_install_that_left_the_old_program_is_caught() {
         use super::left_behind;
         let some = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            left_behind(
+                some("4.34.0.0"),
+                some("4.34.0.0"),
+                Some("4.34"),
+                Some("4.34"),
+                "4_34"
+            ),
+            None
+        );
+        assert_eq!(
+            left_behind(
+                some("4.33.0.0"),
+                some("4.33.0.0"),
+                Some("4.33"),
+                None,
+                "4_34"
+            ),
+            some("4.33.0.0")
+        );
         let release = "release-5.3.1";
 
         // qBittorrent was open, so its files stayed at 5.3.0 while its entry said 5.3.1.

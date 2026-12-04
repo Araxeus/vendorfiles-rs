@@ -218,6 +218,10 @@ pub enum VendorError {
     #[error("could not write the shortcut {path}: {reason}")]
     ShortcutFailed { path: String, reason: String },
 
+    /// A font dependency selected no installable fonts.
+    #[error("{0} did not select any .ttf, .otf, .ttc or .otc files")]
+    NoFontFiles(String),
+
     /// A font that Windows would not list or load.
     #[error("could not install the font {font}: {reason}")]
     FontRegistration { font: String, reason: String },

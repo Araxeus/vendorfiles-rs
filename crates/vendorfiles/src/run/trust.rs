@@ -24,6 +24,38 @@ pub(super) async fn ask(request: &TrustRequest) -> anyhow::Result<bool> {
     if !ASK.load(Ordering::Relaxed) {
         return Ok(false);
     }
+    show(request);
+    let trusted = super::init::prompt(|| {
+        Confirm::with_theme(&ColorfulTheme::default())
+            .with_prompt("Remember these approvals for this config?")
+            .default(false)
+            .interact()
+    })
+    .await?;
+    if trusted {
+        request.record()?;
+    }
+    Ok(trusted)
+}
+
+pub(super) async fn remember(
+    session: &vendorfiles_core::Session,
+    dry_run: bool,
+) -> anyhow::Result<()> {
+    let request = session.trust_request().await?;
+    if request.needs.is_empty() {
+        println!("No new approvals needed for {}", request.config.display());
+    } else {
+        show(&request);
+        if !dry_run {
+            request.record()?;
+            println!("Remembered approvals for {}", request.config.display());
+        }
+    }
+    Ok(())
+}
+
+fn show(request: &TrustRequest) {
     let name = request.config.file_name().map_or_else(
         || request.config.display().to_string(),
         |name| name.to_string_lossy().into_owned(),
@@ -42,17 +74,6 @@ pub(super) async fn ask(request: &TrustRequest) -> anyhow::Result<bool> {
         ));
     }
     eprintln!("{name} {}", lines.join("\n"));
-    let trusted = super::init::prompt(|| {
-        Confirm::with_theme(&ColorfulTheme::default())
-            .with_prompt("Trust this config?")
-            .default(false)
-            .interact()
-    })
-    .await?;
-    if trusted {
-        request.record()?;
-    }
-    Ok(trusted)
 }
 
 /// `path` with the home folder shown as `~`.

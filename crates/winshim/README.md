@@ -10,7 +10,6 @@ there.
 ```text
 C:\tools\                       ← on PATH
 ├── go.exe                      ← the shim
-├── go.shim                     ← names the target: go\bin\go.exe
 └── go\bin\go.exe               ← the real program, beside its own files
 ```
 
@@ -47,7 +46,7 @@ their own exe, and symlinks need Developer Mode or admin rights.
 winshim = "0.1"
 ```
 
-Write a shim with the two files beside each other:
+Write a launcher with its relative target embedded:
 
 ```rust
 use std::path::Path;
@@ -55,8 +54,7 @@ use std::path::Path;
 fn write_shim(folder: &Path, name: &str, target: &str) -> std::io::Result<()> {
     // The first 4 KB tell a windowed program from a console one.
     let head = std::fs::read(folder.join(target))?;
-    std::fs::write(folder.join(format!("{name}.shim")), winshim::target_file(target))?;
-    std::fs::write(folder.join(format!("{name}.exe")), winshim::shim_for(&head))
+    std::fs::write(folder.join(format!("{name}.exe")), winshim::with_target(winshim::shim_for(&head), target))
 }
 ```
 
@@ -72,7 +70,9 @@ fn write_shim(folder: &Path, name: &str, target: &str) -> std::io::Result<()> {
 The library is plain Rust and builds on any platform, so a tool on Linux can write shims into a
 Windows package.
 
-## The `.shim` file
+## Legacy launchers
+
+A launcher without an embedded target reads the adjacent `.shim` file.
 
 One line, holding the target's path. A relative path is relative to the shim's folder, which
 keeps a folder of shims working when it moves. Surrounding whitespace is ignored.

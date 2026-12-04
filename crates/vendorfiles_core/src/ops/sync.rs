@@ -94,10 +94,11 @@ impl Session {
         let locked = plans.iter().filter(|plan| plan.dependency.locked).count();
         let _files = if options.mode == Mode::Install {
             self.workspace
-                .lock_folders(plans.iter().map(|p| {
-                    self.workspace
-                        .dependency_folder(p.dependency.folder_key(), &p.dependency.name)
-                }))
+                .lock_folders(
+                    plans
+                        .iter()
+                        .flat_map(|p| self.install_folders(&p.dependency)),
+                )
                 .await
                 .inspect_err(|_| self.progress.end())?
         } else {
@@ -285,9 +286,7 @@ impl Session {
         };
         let _files = if options.mode == Mode::Install {
             self.workspace
-                .lock_folders([self
-                    .workspace
-                    .dependency_folder(dependency.folder_key(), &dependency.name)])
+                .lock_folders(self.install_folders(&dependency))
                 .await?
         } else {
             Vec::new()

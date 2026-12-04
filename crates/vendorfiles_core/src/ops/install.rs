@@ -198,6 +198,65 @@ impl Prepared {
 }
 
 impl Session {
+    /// v3.0.0 could write the default vendor folder into a newly added font entry.
+    /// Once the user removes that override, also lock the old per-folder record for cleanup.
+    fn old_font_folder(&self, dep: &Dependency) -> Option<PathBuf> {
+        if !dep.placement.is_fonts()
+            || dep.vendor_folder.is_some()
+            || self.workspace.config.single_lockfile.is_some()
+        {
+            return None;
+        }
+        let old = self.workspace.dependency_folder(
+            Some(self.workspace.defaults.vendor_folder.as_deref()?),
+            &dep.name,
+        );
+        let project = self.workspace.file.settings.path.parent()?;
+        (old != self
+            .workspace
+            .dependency_folder(dep.folder_key(), &dep.name)
+            && (self.trust || old.starts_with(project)))
+        .then_some(old)
+    }
+
+    pub(super) fn install_folders(&self, dep: &Dependency) -> impl Iterator<Item = PathBuf> {
+        std::iter::once(
+            self.workspace
+                .dependency_folder(dep.folder_key(), &dep.name),
+        )
+        .chain(self.old_font_folder(dep))
+    }
+
+    /// Collects the approvals needed to sync this config without installing anything.
+    ///
+    /// # Errors
+    /// Returns configuration, version lookup and file selection errors.
+    pub async fn trust_request(&self) -> Result<TrustRequest> {
+        let mut request = TrustRequest {
+            config: self.workspace.file.settings.path.clone(),
+            needs: Vec::new(),
+        };
+        let options = crate::ops::SyncOptions {
+            force: true,
+            ..Default::default()
+        };
+        for (mut dep, options) in self.plans(&options)? {
+            let version = self.decide_version(&dep, &options).await?;
+            self.attach_values(&mut dep, &version).await?;
+            let progress = Arc::new(progress::Dependency::detached(&dep.name));
+            let mut prepared = self.prepare(dep, options, version, progress).await;
+            // Explicit config selection grants this invocation implicit trust. Here we want to
+            // record the same needs a subsequent invocation would see through discovery.
+            prepared.trusted = false;
+            self.expand(&mut prepared).await;
+            if let Some(error) = prepared.blocked.take() {
+                return Err(error);
+            }
+            request.needs.extend(prepared.untrusted());
+        }
+        Ok(request)
+    }
+
     /// Picks the version to install: the explicit one, the configured one, or a fresh lookup.
     ///
     /// # Errors
@@ -368,6 +427,11 @@ impl Session {
             .map_err(|error| blame(&progress, error))?;
 
         let files = lock_files(plan.as_ref(), &dependency, &version);
+        if let Some(old) = self.old_font_folder(&dependency) {
+            crate::fonts::retire_old_folder(&dependency, &config_path, &old, &files)
+                .await
+                .map_err(|error| blame(&progress, error))?;
+        }
         let shortcuts = settle(&dependency, &config_path, &folder, &files)
             .map_err(|error| blame(&progress, error))?;
         progress.committing("writing lockfile");

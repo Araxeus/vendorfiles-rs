@@ -247,6 +247,12 @@ impl Session {
         ) else {
             return true;
         };
+        #[cfg(windows)]
+        if dependency.placement.is_fonts()
+            && !crate::fonts::are_registered(&dependency.name, folder, &files)
+        {
+            return true;
+        }
         let links = dependency.links();
         // A shortcut is added, dropped or renamed. One the user deleted stays deleted until
         // `--force`.

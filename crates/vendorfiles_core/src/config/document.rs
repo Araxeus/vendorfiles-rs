@@ -183,7 +183,15 @@ impl ConfigDocument {
                 }
                 Ok(())
             }),
-            Self::Yaml(text) => upsert_yaml(text, name, &serialized),
+            Self::Yaml(text) => {
+                let mut serialized = serialized;
+                if let Some(entry) = serialized.as_object_mut()
+                    && let Some(version) = entry.shift_remove("version")
+                {
+                    entry.insert("version".to_owned(), version);
+                }
+                upsert_yaml(text, name, &serialized)
+            }
             Self::Toml(doc) => {
                 let table = toml_edit::ser::to_document(&serialized)
                     .map_err(|e| unwritable(name, e))?
@@ -619,10 +627,10 @@ vendorDependencies:
         d.upsert_dependency("c", &dependency()).unwrap();
         let entry = "
     c:
-        version: v1
         repository: https://github.com/a/b
         files:
-            - LICENSE";
+            - LICENSE
+        version: v1";
         assert_eq!(d.render(), format!("{}{entry}", yaml_without_b()));
     }
 
@@ -632,8 +640,7 @@ vendorDependencies:
         d.upsert_dependency("b", &dependency()).unwrap();
         assert_eq!(
             d.render(),
-            "# keep\nvendorDependencies:\n  b:\n    version: v1\n    \
-             repository: https://github.com/a/b\n    files:\n      - LICENSE"
+            "# keep\nvendorDependencies:\n  b:\n    repository: https://github.com/a/b\n    files:\n      - LICENSE\n    version: v1"
         );
     }
 
@@ -644,8 +651,8 @@ vendorDependencies:
         assert_eq!(
             d.render(),
             "vendorConfig:\n    vendorFolder: x\nvendorDependencies:\n    b:\n        \
-             version: v1\n        repository: https://github.com/a/b\n        files:\n            \
-             - LICENSE"
+             repository: https://github.com/a/b\n        files:\n            \
+             - LICENSE\n        version: v1"
         );
     }
 
@@ -655,7 +662,7 @@ vendorDependencies:
         d.upsert_dependency("b", &dependency()).unwrap();
         assert!(
             d.render()
-                .starts_with("vendorDependencies:\n  b:\n    version: v1\n")
+                .starts_with("vendorDependencies:\n  b:\n    repository: https://github.com/a/b\n")
         );
     }
 

@@ -402,8 +402,8 @@ fn url_mode_validates_its_own_keys() {
         "config key 'vendorDependencies.Foo.hashVersionFile' only applies to a 'repository' dependency"
     );
     assert_eq!(
-        err(r#"{"url":"https://x.io","files":["{url}/a.js"]}"#),
-        r#"'{url}/a.js' in vendorDependencies.Foo.files needs an output name, like { "{url}/a.js": "file" }"#
+        err(r#"{"url":"https://x.io","files":["{url}/download"]}"#),
+        r#"'{url}/download' in vendorDependencies.Foo.files needs an output name, like { "{url}/download": "file" }"#
     );
     assert_eq!(
         err(r#"{"url":"https://x.io","files":[{"{release}/a.zip":"a"}]}"#),
@@ -907,4 +907,23 @@ fn hash_version_file_true_needs_a_single_first_file() {
             r#"{"repository": "https://github.com/a/b", "files": ["*.md"], "hashVersionFile": "README.md"}"#,
         )
         .unwrap();
+}
+
+#[test]
+fn url_filename_shorthand_preserves_templates_and_query_strings() {
+    let input = "{url}/go{version}.windows-amd64.msi?mirror=1";
+    let raw: RawDependency = serde_json::from_value(serde_json::json!({
+        "url":"https://dl.google.com/go", "version":"1.24.1", "files":input
+    }))
+    .unwrap();
+    let resolved = raw.validate_and_resolve("go").unwrap();
+    assert_eq!(
+        super::files_config_value(&resolved.files, raw.url.as_deref()),
+        serde_json::json!(input)
+    );
+    let lock = crate::lockfile::config_files_to_lock_files(&resolved.files, "1.24.1");
+    assert_eq!(
+        crate::lockfile::flat_files(&lock),
+        ["go1.24.1.windows-amd64.msi"]
+    );
 }

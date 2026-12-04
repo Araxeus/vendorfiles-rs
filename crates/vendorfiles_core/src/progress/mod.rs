@@ -540,14 +540,19 @@ impl Dependency {
     }
 
     /// Ends because the dependency left the config, while its files or program stayed.
-    pub fn forgotten(&self) {
-        let name = self.name.clone();
+    pub fn forgotten(&self, removed_lock: bool) {
+        let records = if removed_lock {
+            "config and lockfile"
+        } else {
+            "config"
+        };
         self.finish(
             Outcome::Changed,
-            "removed from the config only".into(),
+            format!("removed from {records}, kept installed files and programs").into(),
             || {
                 ui::success(format!(
-                    "Removed {name} from the config, and left everything it installed"
+                    "Removed {} from {records}, kept installed files and programs",
+                    self.name
                 ));
             },
         );

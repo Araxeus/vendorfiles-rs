@@ -206,7 +206,7 @@ fn expected_help(name: &str) -> String {
             )
             .replace(
                 "Options:\n",
-                "Options:\n  --keep      Only remove them from the config, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
+                "Options:\n  --keep      Remove config and lock entries, keeping files and programs\n  --dry-run   Print what uninstalling does, change nothing\n",
             )
             .replace(
                 "    vendor remove React youtube-music\n",
@@ -256,7 +256,7 @@ fn expected_root_help(reference: &str) -> String {
         )
         .replace(
             "  help [command]                              display help for command",
-            "  logout                                      Log out of GitHub\n  completions <shell>                         Print a shell completion script\n  help [command]                              display help for command",
+            "  trust [options]                             Remember approvals for this config\n  logout                                      Log out of GitHub\n  completions <shell>                         Print a shell completion script\n  help [command]                              display help for command",
         )
         // `list` and `config` have no counterpart in the reference at all - nor does
         // `logout`, inserted alongside `completions` above.
@@ -474,7 +474,7 @@ fn the_script_covers_the_help_and_version_surface() {
         r#"opts="-c -p -h -v --config --plain --help --version"#,
         // `help` is a command, and the arm that recognises it offers the topics.
         "vendor,help)",
-        r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login logout completions"#,
+        r#"opts="-c -p --config --plain init sync update outdated install search uninstall list config login trust logout completions"#,
         // Each real subcommand takes `-h` too; `help` itself must not, `vendor help -h` fails.
         r#"opts="-f -h -c -p --force --dry-run --offline --trust --help --config --plain"#,
     ] {
@@ -1988,6 +1988,17 @@ fn vendor_with_registry(dir: &Path, args: &[&str]) -> Output {
 }
 
 #[test]
+fn registry_program_uses_its_own_files_when_a_repository_is_shared() {
+    let dir = project(
+        r#"{"vendorDependencies":{"other":{"repository":"https://github.com/example/skills","files":["other.txt"]}}}"#,
+    );
+    let out = vendor_with_registry(dir.path(), &["add", "skilltool", "--dry-run", "--offline"]);
+    assert_eq!(code(&out), 0, "{}", stderr(&out));
+    assert!(stdout(&out).contains("skills/tool/SKILL.md"));
+    assert!(!stdout(&out).contains("other.txt"));
+}
+
+#[test]
 fn update_takes_an_alias() {
     let dir = project(
         r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","locked":true,"files":"t","alias":"tl"}}}"#,
@@ -2005,6 +2016,7 @@ fn uninstall_takes_an_alias() {
         r#"{"vendorDependencies":{"tool":{"url":"https://x.io/t","version":"1","files":"t","alias":["tl"]}}}"#,
     );
     let out = vendor(dir.path(), &["uninstall", "tl", "--keep"]);
+    assert!(stdout(&out).contains("from config, kept"));
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     let config = std::fs::read_to_string(dir.path().join("vendor.json")).unwrap();
     assert!(!config.contains("\"tool\""), "{config}");
@@ -2605,7 +2617,7 @@ fn uninstall_keep_drops_the_entries_and_leaves_the_files() {
     let out = vendor(dir.path(), &["uninstall", "Coloris", "--keep"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(
-        stdout(&out).contains("Removed Coloris from the config"),
+        stdout(&out).contains("Removed Coloris from config and lockfile"),
         "{}",
         stdout(&out)
     );
@@ -3363,4 +3375,33 @@ fn pr_with_names_describes_only_those_dependencies() {
     let body = stdout(&out);
     assert!(body.starts_with("* Bump [tool]("), "{body:?}");
     assert!(body.ends_with("from ❌ 1 to ✅ 2"), "{body:?}");
+}
+
+#[test]
+fn explicit_trust_records_only_the_reviewed_paths() {
+    let dir = project(
+        r#"{"vendorDependencies":{"tool":{"url":"https://example.com/tool","version":"1","files":"tool","vendorFolder":"../outside"}}}"#,
+    );
+    let preview = vendor(dir.path(), &["trust", "--dry-run"]);
+    assert_eq!(code(&preview), 0, "{}", stderr(&preview));
+    assert!(stderr(&preview).contains("outside"));
+    let approved = vendor(dir.path(), &["trust"]);
+    assert!(
+        stdout(&approved).contains("Remembered approvals"),
+        "{}",
+        stderr(&approved)
+    );
+    let again = vendor(dir.path(), &["trust", "--dry-run"]);
+    assert!(stdout(&again).contains("No new approvals"));
+    let path = dir.path().join("vendor.json");
+    std::fs::write(
+        &path,
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("../outside", "../changed"),
+    )
+    .unwrap();
+    let changed = vendor(dir.path(), &["trust", "--dry-run"]);
+    assert!(stderr(&changed).contains("changed"));
+    assert!(!dir.path().join("vendor-lock.json").exists());
 }

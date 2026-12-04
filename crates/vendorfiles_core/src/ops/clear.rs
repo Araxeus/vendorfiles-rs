@@ -83,7 +83,7 @@ pub async fn clear_previous(prepared: &mut Prepared) -> Result<()> {
         } else {
             Vec::new()
         };
-        crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback);
+        crate::fonts::unregister(&prepared.dependency.name, &prepared.config_path, &fallback)?;
     }
     remove_previously_installed(prepared, &kept)
         .await

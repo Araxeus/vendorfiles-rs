@@ -39,12 +39,23 @@ pub fn run(gui: bool) -> ! {
 
 fn launch(gui: bool) -> Result<u32, String> {
     let exe = std::env::current_exe().map_err(|error| format!("can't find itself ({error})"))?;
-    let shim = exe.with_extension(crate::TARGET_EXTENSION);
-    let held = std::fs::read_to_string(&shim)
-        .map_err(|error| format!("can't read {} ({error})", shim.display()))?;
-    let target = held.trim();
+    let image =
+        std::fs::read(&exe).map_err(|error| format!("can't read {} ({error})", exe.display()))?;
+    let legacy;
+    let target = if let Some(target) = crate::embedded_target(&image) {
+        target
+    } else {
+        let shim = exe.with_extension(crate::TARGET_EXTENSION);
+        legacy = std::fs::read_to_string(&shim).map_err(|error| {
+            format!(
+                "no embedded target and can't read {} ({error})",
+                shim.display()
+            )
+        })?;
+        legacy.trim()
+    };
     if target.is_empty() {
-        return Err(format!("{} names no program", shim.display()));
+        return Err(format!("{} names no program", exe.display()));
     }
     let target = exe.parent().unwrap_or_else(|| Path::new(".")).join(target);
 

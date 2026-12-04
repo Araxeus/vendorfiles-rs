@@ -78,7 +78,7 @@ impl Session {
         if !keep {
             crate::shortcuts::remove(name, &self.workspace.file.settings.path, &shortcuts)?;
             let fallback = if fonts { owned.paths() } else { Vec::new() };
-            crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback);
+            crate::fonts::unregister(name, &self.workspace.file.settings.path, &fallback)?;
             owned
                 .delete()
                 .await
@@ -88,6 +88,7 @@ impl Session {
             }
         }
 
+        let removed_lock = lockfile.contains_key(name) || legacy.is_some();
         if let Some((path, entries)) = legacy {
             drop_lock_entry(name, entries, &path, &folder).await?;
         }
@@ -100,7 +101,7 @@ impl Session {
         self.workspace.file.write().await?;
 
         if keep {
-            progress.forgotten();
+            progress.forgotten(removed_lock);
         } else {
             progress.uninstalled();
         }
@@ -413,7 +414,7 @@ impl Owned {
 }
 
 /// Removes `name` from a lockfile, deleting the file when it was the only entry.
-async fn drop_lock_entry(
+pub async fn drop_lock_entry(
     name: &str,
     mut lockfile: Lockfile,
     lockfile_path: &Path,

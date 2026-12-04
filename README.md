@@ -1118,6 +1118,9 @@ regex = 'v(\d+\.\d+\.\d+)'
 - `files` that names no URL describes the `url` download. A string is the name it's saved under,
   and a map [extracts files from the archive](#extracting-files-from-archives), taking each member
   to its name.
+- A URL with a filename can use that filename directly. For example, a Windows Go installer can
+  use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in
+  `/download` needs an explicit output name.
 - To download several URLs, map each one to its name, like
   `"files": { "{url}/a.exe": "a.exe", "https://cdn.example.com/b.js": "b.js" }`. `{url}` in a
   file expands to the `url` value.
@@ -1642,7 +1645,8 @@ regex = '^go(\d+\.\d+\.\d+)'
 <!-- /formats -->
 
 - On Linux and macOS, a link is a relative symlink.
-- On Windows, a link is a small `go.exe` launcher and a `go.shim` file naming the program it runs.
+- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded
+  in it.
   It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
   `.bat` and `.ps1` files.
 - `bin` takes one path or a list.
@@ -1792,11 +1796,13 @@ runs installers or writes outside its own folder. vendor lists what it would do 
 ```text
 vendor.json writes outside its folder: ~/.local/bin
 and runs installers for: gh
-Trust this config? [y/N]
+Remember these approvals for this config? [y/N]
 ```
 
 - A yes is remembered on this machine until that list changes, like after a `git pull` adds a
   path.
+- `vendor trust --dry-run` shows pending approvals. `vendor trust` remembers them without
+  installing the dependencies.
 - `--trust` trusts the config for one run without asking.
 - Without a terminal, or with `--plain`, `--json` or `--pr`, vendor can't ask, so the command
   fails and names `--trust`.
@@ -2359,7 +2365,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (203)</summary>
+<summary>Programs you can add by name (206)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2385,6 +2391,7 @@ list is out of date.
 | [btop](https://github.com/aristocratos/btop) |  | Resource monitor for CPU, memory, disks, network and processes like htop | Linux |
 | [buf](https://github.com/bufbuild/buf) |  | Protobuf toolkit to lint, format, check breaking changes and generate | All |
 | [carapace](https://github.com/carapace-sh/carapace-bin) | `carapace-bin` | Shell completion for hundreds of commands in bash, zsh, fish and more | All |
+| [cloudflared](https://github.com/cloudflare/cloudflared) |  | Connect local services to Cloudflare Tunnel | Windows x64, macOS, Linux |
 | [cmake](https://github.com/Kitware/CMake) |  | C and C++ build system generator for make, ninja, MSBuild and Xcode | All (installer on Windows) |
 | [copyq](https://github.com/hluk/CopyQ) |  | Clipboard manager with searchable, editable history and scripting | Windows x64, Linux x64 (installer on Windows) |
 | [coreutils](https://github.com/uutils/coreutils) | `uutils` | Rust rewrite of GNU coreutils: ls, cp, mv, cat, sort and more | Windows, Linux |
@@ -2410,6 +2417,7 @@ list is out of date.
 | [dysk](https://github.com/Canop/dysk) |  | Lists mounted disks and filesystems with free space, a friendlier df | Windows x64, macOS, Linux |
 | [edamame](https://github.com/mijowi/edamame) |  | Terminal text editor for Markdown that stays rendered while you edit | Windows x64, macOS, Linux |
 | [edit](https://github.com/microsoft/edit) | `msedit` | Microsoft's small terminal text editor, a modern MS-DOS Edit | Windows, macOS arm64, Linux |
+| [etcher](https://github.com/balena-io/etcher) | `balena-etcher`, `balenaEtcher` | Flash operating system images to SD cards and USB drives | Windows x64, macOS, Linux x64 (installer on Windows) |
 | [everything](https://www.voidtools.com/) |  | Instant file search for Windows that finds files by name as you type | Windows x64 (installer) |
 | [fastfetch](https://github.com/fastfetch-cli/fastfetch) |  | Neofetch-like tool that shows system information in the terminal | All |
 | [fd](https://github.com/sharkdp/fd) | `fdfind`, `fd-find` | Fast, user-friendly alternative to find for locating files and folders | Windows, macOS arm64, Linux |
@@ -2472,10 +2480,11 @@ list is out of date.
 | [ls-interactive](https://github.com/Araxeus/ls-interactive) | `lsi` | Interactive ls for browsing files and navigating directories | All |
 | [mcat](https://github.com/Skardyy/mcat) |  | Terminal viewer for images, video, PDF, Markdown and Office documents | Windows x64, macOS, Linux |
 | [mdbook](https://github.com/rust-lang/mdBook) |  | Create books and documentation sites from Markdown files | Windows x64, macOS, Linux |
+| [mediainfo](https://mediaarea.net/) |  | Inspect video and audio codecs, streams and container metadata | Windows (installer) |
 | [micro](https://github.com/zyedidia/micro) |  | Terminal text editor with familiar keys and mouse support, a modern nano | All |
 | [miniserve](https://github.com/svenstaro/miniserve) |  | Serve files and folders over HTTP from the command line, with uploads | Windows x64, macOS, Linux |
 | [mkcert](https://github.com/FiloSottile/mkcert) |  | Make locally trusted HTTPS certificates for development, no config | All |
-| [mpc-be](https://github.com/Aleksoid1978/MPC-BE) |  | Media player for video and audio, based on Media Player Classic | Windows x64 |
+| [mpc-be](https://github.com/Aleksoid1978/MPC-BE) |  | Media player for video and audio, based on Media Player Classic | Windows x64 (installer) |
 | [mpc-hc](https://github.com/clsid2/mpc-hc) |  | Lightweight media player for video and audio, Media Player Classic | Windows x64 (installer) |
 | [mpv-net](https://github.com/mpvnet-player/mpv.net) | `mpv.net` | Media player built on mpv, with a context menu and settings GUI | Windows x64 (installer) |
 | [neovim](https://github.com/neovim/neovim) | `nvim` | Vim-based text editor with Lua plugins, LSP and tree-sitter | All (installer on Windows) |
