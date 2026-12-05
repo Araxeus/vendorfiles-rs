@@ -38,6 +38,8 @@ their own exe, and symlinks need Developer Mode or admin rights.
 - Requotes a batch file's arguments for `cmd.exe` as Rust's standard library does, so `"`, `&`
   or `%VAR%` in one can't run commands. It refuses arguments with line breaks.
 - Opens no console for a windowed program, through a second build of the shim.
+- Starts a program whose manifest requires administrator rights through the shell, so UAC can
+  elevate it. An elevated program can't share the shim's standard handles.
 
 ## Usage
 

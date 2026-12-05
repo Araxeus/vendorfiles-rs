@@ -7,7 +7,8 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, TRUE,
+    CloseHandle, ERROR_ELEVATION_REQUIRED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    TRUE,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::Environment::GetCommandLineW;
@@ -22,8 +23,11 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOW, WaitForInputIdle,
     WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetMessageW, MB_ICONERROR, MSG, MessageBoxW, PostMessageW,
+    GetMessageW, MB_ICONERROR, MSG, MessageBoxW, PostMessageW, SW_SHOWNORMAL,
 };
 
 /// Runs the program the `.shim` file names, and exits with its exit code.
@@ -61,9 +65,15 @@ fn launch(gui: bool) -> Result<u32, String> {
 
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let mut line = command_line(&target, &system_folder()?, arguments(), &args)?;
-    let child =
-        spawn(&mut line).map_err(|error| format!("can't start {} ({error})", target.display()))?;
-    // SAFETY: `child` is a process handle `spawn` opened, and stays open until the end.
+    let child = match spawn(&mut line) {
+        Err(error) if error.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED.cast_signed()) => {
+            elevate(&target, arguments())
+        }
+        spawned => spawned,
+    }
+    .map_err(|error| format!("can't start {} ({error})", target.display()))?;
+    // SAFETY: `child` is a process handle `spawn` or `elevate` opened, and stays open until the
+    // end.
     unsafe {
         // The child shares this console, so Ctrl+C reaches it too. The shim only waits.
         SetConsoleCtrlHandler(Some(ignore), TRUE);
@@ -277,6 +287,33 @@ fn spawn(line: &mut [u16]) -> std::io::Result<HANDLE> {
         ResumeThread(process.hThread);
         CloseHandle(process.hThread);
         Ok(process.hProcess)
+    }
+}
+
+/// Starts a program whose manifest requires administrator rights, through the shell, which asks
+/// UAC. Returns the child's process handle.
+///
+/// Only after `spawn` fails with `ERROR_ELEVATION_REQUIRED`, since an elevated child can't share
+/// this process's standard handles or join its job. Only a program can fail that way, because a
+/// script runs under `cmd.exe` or `powershell.exe`.
+fn elevate(target: &Path, raw: &[u16]) -> std::io::Result<HANDLE> {
+    let file: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+    let parameters: Vec<u16> = raw.iter().copied().chain([0]).collect();
+    // SAFETY: Both strings are NUL-terminated and outlive the call, and `info` is sized for it.
+    unsafe {
+        let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
+        info.cbSize = u32::try_from(size_of::<SHELLEXECUTEINFOW>()).unwrap_or_default();
+        info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC;
+        info.lpFile = file.as_ptr();
+        info.lpParameters = parameters.as_ptr();
+        info.nShow = SW_SHOWNORMAL;
+        if ShellExecuteExW(&raw mut info) == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if info.hProcess.is_null() {
+            return Err(std::io::Error::other("the shell started no process"));
+        }
+        Ok(info.hProcess)
     }
 }
 
