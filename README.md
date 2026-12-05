@@ -2370,7 +2370,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (208)</summary>
+<summary>Programs you can add by name (209)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2497,6 +2497,7 @@ list is out of date.
 | [ninja](https://github.com/ninja-build/ninja) |  | Small, fast build system focused on speed, used by CMake and Meson | All |
 | [node](https://nodejs.org/) | `nodejs`, `npm` | Node.js JavaScript runtime with npm and npx, the LTS release | All (installer on Windows) |
 | [nushell](https://github.com/nushell/nushell) | `nu` | Cross-platform shell that treats command output as structured data | All |
+| [nvidia-profile-inspector](https://github.com/Orbmu2k/nvidiaProfileInspector) | `nvidiaprofileinspector`, `npi` | NVIDIA driver profile editor: per-game GPU, vsync, fps limit, DLSS | Windows x64 |
 | [oh-my-posh](https://github.com/JanDeDobbeleer/oh-my-posh) | `posh` | Prompt theme engine for any shell: PowerShell, bash, zsh, fish, cmd | All |
 | [open-shell](https://github.com/Open-Shell/Open-Shell-Menu) | `classic-shell` | Classic Start menu and Explorer tweaks for Windows 10 and 11 | Windows x64 (installer) |
 | [openshot](https://github.com/OpenShot/openshot-qt) |  | Video editor with a timeline, titles, transitions and animation | Windows x64, Linux x64 (installer on Windows) |
