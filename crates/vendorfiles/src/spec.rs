@@ -158,7 +158,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "sync",
         aliases: &["s"],
-        max_operands: Some(0),
+        max_operands: None,
         options: &[
             OptionSpec {
                 short: Some('f'),

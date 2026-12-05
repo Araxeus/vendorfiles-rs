@@ -563,6 +563,32 @@ fn an_archive_is_named_after_the_last_segment_of_its_url() {
 }
 
 #[tokio::test]
+async fn a_named_sync_installs_only_the_names() {
+    let base = serve(vec![
+        route("/one", 200, "", b"one bytes"),
+        route("/two", 200, "", b"two bytes"),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    let entry = |file: &str| json!({ "url": base, "version": "1", "files": [{ format!("{{url}}/{file}"): file }] });
+    let config = json!({ "vendorDependencies": { "one": entry("one"), "two": entry("two") } });
+    let mut session = session(dir.path(), &config.to_string()).await;
+
+    session
+        .sync(SyncOptions {
+            only: vec!["two".to_owned()],
+            ..SyncOptions::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(!dir.path().join("vendor/one/one").exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("vendor/two/two")).unwrap(),
+        b"two bytes"
+    );
+}
+
+#[tokio::test]
 async fn a_url_dependency_installs_and_records_its_version() {
     let base = serve(vec![
         route("/latest", 200, "", b"v1.2.3\n"),
