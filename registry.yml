@@ -773,6 +773,19 @@ programs:
         asset: "{release}/wsl-notify-send_windows_amd64.zip"
         member: "wsl-notify-send.exe"
 
+  # Windows x86_64 only. The exe reads `Reference.xml` and its `.config` beside it, so the whole
+  # zip is kept.
+  nvidia-profile-inspector:
+    description: "NVIDIA driver profile editor: per-game GPU, vsync, fps limit, DLSS"
+    aliases: [nvidiaprofileinspector, npi]
+    repository: https://github.com/Orbmu2k/nvidiaProfileInspector
+    shortcut: true
+    targets:
+      windows-x86_64:
+        asset: "{release}/nvidiaProfileInspector.zip"
+        member: "./"
+        bin: [nvidiaProfileInspector.exe]
+
   # File Pilot ships only from its own website. `/download/latest` redirects to a file named after
   # the newest version.
   file-pilot:
