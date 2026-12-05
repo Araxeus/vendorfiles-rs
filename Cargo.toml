@@ -17,7 +17,7 @@ categories = ["command-line-utilities", "development-tools"]
 [workspace.dependencies]
 # Default features off, so `vendorfiles` decides whether `rar` is in.
 vendorfiles_core = { path = "crates/vendorfiles_core", version = "3.0.0", default-features = false }
-winshim = { path = "crates/winshim", version = "0.1.3" }
+winshim = { path = "crates/winshim", version = "0.1.2" }
 
 anyhow = "1.0.105"
 # `vendor login` copies the one-time code. Text only: `image-data` would pull in the `image` crate.
