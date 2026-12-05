@@ -7,8 +7,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ELEVATION_REQUIRED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
-    TRUE,
+    CloseHandle, ERROR_ELEVATION_REQUIRED, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, TRUE,
 };
 use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
 use windows_sys::Win32::System::Environment::GetCommandLineW;
