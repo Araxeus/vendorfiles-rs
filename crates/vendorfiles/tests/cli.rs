@@ -129,32 +129,12 @@ fn repad_columns(text: &str, column: usize) -> String {
 /// operand into `source@version`; and `list`, `config` and `logout` are commands the reference
 /// never had, so the root help gains lines with nothing to compare against. Usage lines also
 /// list every alias, which widens the root help's first column. `sync`, `update` and `install`
-/// take `--trust`, which the reference never had either.
+/// take `--trust`, which the reference never had either, and `sync` takes names like `update`.
 fn expected_help(name: &str) -> String {
     let reference = fixture(name);
     match name {
         "root" => expected_root_help(&reference),
-        "sync" => reference
-            .replace(
-                "  -f, --force  Force sync
-  -h, --help   display help for command",
-                &format!(
-                    "{:<23}Force sync
-{:<23}{DRY_RUN} syncing does, change nothing
-{:<23}With --dry-run, skip the network
-{:<23}{TRUST}
-{:<23}display help for command",
-                    "  -f, --force",
-                    "  --dry-run",
-                    "  --offline",
-                    "  --trust",
-                    "  -h, --help"
-                ),
-            )
-            .replace("    vendor sync -f
-", "    vendor sync -f
-    vendor sync --dry-run
-"),
+        "sync" => expected_sync_help(&reference),
         "update" => reference
             .replace(
                 "  -p|--pr     Output pull request text for gh action (default: false)
@@ -233,12 +213,35 @@ fn expected_help(name: &str) -> String {
 const TRUST: &str = "Trust this config for this run: run installers, write outside its folder";
 const DRY_RUN: &str = "Print what";
 
+/// The sync help's deltas from the reference.
+fn expected_sync_help(reference: &str) -> String {
+    reference
+        .replace(
+            "  -f, --force  Force sync\n  -h, --help   display help for command",
+            &format!(
+                "{:<23}Force sync\n{:<23}{DRY_RUN} syncing does, change nothing\n{:<23}With --dry-run, skip the network\n{:<23}{TRUST}\n{:<23}display help for command",
+                "  -f, --force", "  --dry-run", "  --offline", "  --trust", "  -h, --help"
+            ),
+        )
+        .replace(
+            "    vendor sync -f\n",
+            "    vendor sync -f\n    vendor sync React Express --force\n    vendor sync --dry-run\n",
+        )
+        .replace(
+            "config file\n\nOptions:\n",
+            "config file\n\nArguments:\n  names                Dependencies to sync (default: all)\n\nOptions:\n",
+        )
+        .replace("Usage: vendor sync|s [options]", "Usage: vendor sync|s [options] [names...]")
+        .replace("Sync all dependencies", "Sync all/selected dependencies")
+}
+
 /// The root help's deltas from the reference.
 ///
 /// The config value is required here, so it is `<…>` rather than the reference's `[…]`.
 fn expected_root_help(reference: &str) -> String {
     repad_columns(
         &reference
+        .replace("  sync|s [options]  ", "  sync|s [options] [names...]  ")
         .replace(
             "  -c, --config [file/folder path]",
             "  -c, --config <file/folder path>",
@@ -582,8 +585,8 @@ fn argument_errors_match_the_reference() {
             "error: option '-c, --config <file/folder path>' argument missing\n",
         ),
         (
-            vec!["sync", "extra"],
-            "error: too many arguments for 'sync'. Expected 0 arguments but got 1.\n",
+            vec!["outdated", "extra"],
+            "error: too many arguments for 'outdated'. Expected 0 arguments but got 1.\n",
         ),
     ] {
         let out = vendor(dir.path(), &args);

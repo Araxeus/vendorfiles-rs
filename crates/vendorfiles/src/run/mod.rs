@@ -250,21 +250,12 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
     match command {
         Command::Trust { dry_run } => trust::remember(session, dry_run).await?,
         Command::Sync {
+            names,
             force,
             dry_run,
             offline,
             ..
-        } => {
-            let options = SyncOptions {
-                force,
-                ..SyncOptions::default()
-            };
-            if dry_run {
-                report_all(session, &options, offline, false).await?;
-            } else {
-                trusting!(session.sync(options.clone()).await)?;
-            }
-        }
+        } => sync(session, names, force, dry_run, offline).await?,
 
         Command::Update {
             names,
@@ -276,6 +267,7 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             let options = SyncOptions {
                 should_update: true,
                 force: false,
+                only: Vec::new(),
                 mode: if no_install {
                     Mode::ConfigOnly
                 } else {
@@ -305,8 +297,8 @@ async fn run_command(session: &mut Session, command: Command) -> Result<()> {
             session
                 .sync(SyncOptions {
                     should_update: true,
-                    force: false,
                     mode: Mode::Outdated,
+                    ..SyncOptions::default()
                 })
                 .await?;
         }
@@ -546,6 +538,27 @@ fn finish_report(session: &Session, plans: &[InstallPlan], offline_update: bool,
     report::print_config_note(plans, &session.workspace.file.display_path());
     report::print_offline_update_note(offline_update);
     report::print_nothing_written();
+}
+
+/// `sync`, or `sync <names>`, or with `dry_run` what it would do.
+async fn sync(
+    session: &mut Session,
+    names: Vec<String>,
+    force: bool,
+    dry_run: bool,
+    offline: bool,
+) -> Result<()> {
+    // Every name is checked before the first one changes anything.
+    let options = SyncOptions {
+        force,
+        only: known_names(session, names)?,
+        ..SyncOptions::default()
+    };
+    if dry_run {
+        report_all(session, &options, offline, false).await
+    } else {
+        Ok(trusting!(session.sync(options.clone()).await)?)
+    }
 }
 
 /// `update <names> --dry-run`.

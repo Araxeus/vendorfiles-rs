@@ -479,8 +479,8 @@ mod tests {
         session
             .sync(SyncOptions {
                 should_update: false,
-                force: false,
                 mode: crate::ops::Mode::Install,
+                ..SyncOptions::default()
             })
             .await
             .unwrap();
