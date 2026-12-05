@@ -2365,7 +2365,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (206)</summary>
+<summary>Programs you can add by name (207)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2573,6 +2573,7 @@ list is out of date.
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |  | Download video and audio from YouTube and many other sites | All |
 | [zellij](https://github.com/zellij-org/zellij) |  | Terminal multiplexer with panes, tabs, layouts and plugins, like tmux | Windows x64, macOS, Linux |
 | [zig](https://ziglang.org/) |  | Zig compiler and toolchain, also a drop-in C and C++ cross compiler | All |
+| [zizmor](https://github.com/zizmorcore/zizmor) |  | Security linter and static analysis for GitHub Actions workflows and CI | Windows x64, macOS, Linux |
 | [zls](https://github.com/zigtools/zls) |  | Zig language server for editor completion, diagnostics and navigation | All |
 | [zoxide](https://github.com/ajeetdsouza/zoxide) |  | Smarter cd that jumps to the directories you use most | All |
 
