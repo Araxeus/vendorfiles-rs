@@ -2859,6 +2859,14 @@ programs:
       windows-x86_64:
         asset: "{release}/winkey-startmenu-disabler-setup.exe"
 
+  showfps:
+    description: "Frame rate counter overlay for games, safe with anti-cheat"
+    repository: https://github.com/Araxeus/showfps
+    shortcut: showfps.exe
+    targets:
+      windows-x86_64:
+        asset: "{release}/showfps.exe"
+
   qbittorrent:
     description: "BitTorrent client with a built-in search engine and no ads"
     repository: https://github.com/qbittorrent/qBittorrent

@@ -2365,7 +2365,7 @@ list is out of date.
 
 <!-- registry -->
 <details>
-<summary>Programs you can add by name (207)</summary>
+<summary>Programs you can add by name (208)</summary>
 
 | Program | Aliases | Description | Platforms |
 | --- | --- | --- | --- |
@@ -2526,6 +2526,7 @@ list is out of date.
 | [shellcheck](https://github.com/koalaman/shellcheck) |  | Linter for bash and sh shell scripts that finds bugs and pitfalls | Windows x64, macOS, Linux |
 | [shfmt](https://github.com/mvdan/sh) |  | Shell script formatter for bash, POSIX sh and mksh | Windows x64, macOS, Linux |
 | [shotcut](https://github.com/mltframework/shotcut) |  | Free video editor with a timeline, filters and wide format support | Windows, Linux x64 (installer on Windows) |
+| [showfps](https://github.com/Araxeus/showfps) |  | Frame rate counter overlay for games, safe with anti-cheat | Windows x64 |
 | [skaffold](https://github.com/GoogleContainerTools/skaffold) |  | Continuous development for Kubernetes: build, push and deploy on change | Windows x64, macOS, Linux |
 | [sops](https://github.com/getsops/sops) |  | Encrypt secrets in YAML, JSON and ENV files with age, PGP or cloud KMS | All |
 | [spotdl](https://github.com/spotDL/spotify-downloader) |  | Download Spotify playlists and songs with album art, via YouTube | Windows x64, macOS arm64, Linux x64 |
