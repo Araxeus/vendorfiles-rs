@@ -31,6 +31,8 @@ pub struct SyncOptions {
     pub force: bool,
     /// What to do with each stale dependency.
     pub mode: Mode,
+    /// The config keys to walk, in any order. Empty walks every dependency.
+    pub only: Vec<String>,
 }
 
 /// A dependency queued for installation, with the decision about whether to look for a
@@ -83,7 +85,11 @@ impl Session {
         } else {
             self.lock_mutation().await?
         };
-        self.progress.begin(self.workspace.dependencies.len());
+        self.progress.begin(if options.only.is_empty() {
+            self.workspace.dependencies.len()
+        } else {
+            options.only.len()
+        });
         let plans = self.plan(&options).inspect_err(|_| self.progress.end())?;
         if plans.is_empty() {
             self.progress.end();
@@ -112,7 +118,8 @@ impl Session {
             .map(|ran| ran.stale);
         self.progress.end();
         let outcome = match outcome {
-            Ok(stale) if options.mode == Mode::Install => {
+            // Pruning is a whole-config pass, so a named sync leaves it to a full one.
+            Ok(stale) if options.mode == Mode::Install && options.only.is_empty() => {
                 self.prune_lockfiles().await.map(|()| stale)
             }
             other => other,
@@ -223,15 +230,20 @@ impl Session {
         Ok(versions)
     }
 
-    /// Validates every dependency and resolves it, in config order, with the options a
-    /// traversal under `options` gives it.
+    /// Validates every dependency `options` selects and resolves it, in config order, with the
+    /// options a traversal under `options` gives it.
     ///
     /// # Errors
     ///
     /// Returns the first invalid entry's error.
     pub(crate) fn plans(&self, options: &SyncOptions) -> Result<Vec<(Dependency, InstallOptions)>> {
         let mut plans = Vec::with_capacity(self.workspace.dependencies.len());
-        for (name, raw) in &self.workspace.dependencies {
+        let selected = self
+            .workspace
+            .dependencies
+            .iter()
+            .filter(|(name, _)| options.only.is_empty() || options.only.contains(name));
+        for (name, raw) in selected {
             let dependency = raw.validate_and_resolve(name)?;
             let install = InstallOptions {
                 should_update: !dependency.locked && options.should_update,

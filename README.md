@@ -2017,7 +2017,7 @@ Ctrl-C.
 | Command | Aliases | What it does |
 | --- | --- | --- |
 | `init [format/path]` | | Create a config file |
-| `sync` | `s` | Download everything the config lists |
+| `sync [names...]` | `s` | Download everything the config lists |
 | `update [names...]` | `upgrade`, `bump`, `up`, `u` | Move dependencies to their latest version |
 | `outdated` | `o` | List dependencies that have a newer version |
 | `install <url/name...>` | `add`, `i`, `a` | Add dependencies |
@@ -2063,7 +2063,12 @@ The new config links the [JSON Schema](#json-schema), so editors can complete an
 
 `vendor sync` downloads every dependency whose files are missing or out of date. `-f`/`--force`
 downloads them again even when they're up to date. `vendor` checks the [lockfile](#lockfile) to see
-what's out of date.
+what's out of date. Name dependencies to sync only those:
+
+```bash
+vendor sync
+vendor sync React Express --force
+```
 
 `--dry-run` lists what each out-of-date dependency would download, where it would go, and what it
 would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets

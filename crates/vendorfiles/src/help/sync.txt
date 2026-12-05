@@ -1,6 +1,9 @@
-Usage: vendor sync|s [options]
+Usage: vendor sync|s [options] [names...]
 
-Sync all dependencies in the config file
+Sync all/selected dependencies in the config file
+
+Arguments:
+  names                Dependencies to sync (default: all)
 
 Options:
   -f, --force          Force sync
@@ -12,5 +15,6 @@ Options:
 Examples:
     vendor sync
     vendor sync -f
+    vendor sync React Express --force
     vendor sync --dry-run
 

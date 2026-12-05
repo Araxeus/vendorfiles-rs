@@ -63,9 +63,10 @@ pub enum Command {
         yes: bool,
     },
 
-    /// Sync all dependencies in the config file.
+    /// Sync all/selected dependencies in the config file.
     #[command(alias = "s", disable_help_flag = true)]
     Sync {
+        names: Vec<String>,
         #[arg(short = 'f', long = "force")]
         force: bool,
         /// Print what syncing would do, without downloading or writing anything.
