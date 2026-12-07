@@ -1,0 +1,174 @@
+name: Size
+
+# Builds the release binary for the pull request and for its base, so a change that grows it shows
+# up before it ships. The PR's token is read-only for Dependabot and forks, so the report goes up
+# as an artifact and the Size comment workflow posts it.
+on:
+  pull_request:
+    paths:
+      - crates/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - vendorfiles.schema.json
+      - registry.schema.json
+      - .cargo/**
+      - .github/workflows/size.yml
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces its run.
+concurrency:
+  group: size-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The same targets and commands as release.yml, so the numbers are the shipped binary's.
+  build:
+    name: Size (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos
+            target: aarch64-apple-darwin
+            cargo: build
+            binary: vendor
+          - os: ubuntu-latest
+            name: linux
+            target: x86_64-unknown-linux-musl
+            cargo: zigbuild
+            binary: vendor
+          - os: windows-latest
+            name: windows
+            target: x86_64-pc-windows-msvc
+            cargo: build
+            binary: vendor.exe
+
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO: ${{ matrix.cargo }}
+      BINARY_NAME: ${{ matrix.binary }}
+
+    steps:
+      # Panic messages keep source paths even with `strip`, so release.yml rewrites the runner's
+      # paths. The same flags here keep the sizes equal to a release. The target folder sits
+      # outside the workspace, so the second checkout keeps it and the PR build reuses the base
+      # build's dependencies.
+      - name: Set up the build environment
+        shell: bash
+        run: |
+          cargo_home=${CARGO_HOME:-$HOME/.cargo}
+          {
+            echo "RUSTFLAGS=--remap-path-prefix=$GITHUB_WORKSPACE=. --remap-path-prefix=$cargo_home=/cargo"
+            echo "CARGO_TARGET_DIR=$RUNNER_TEMP/target"
+            echo "BINARY=$RUNNER_TEMP/target/$TARGET/release/$BINARY_NAME"
+          } >> "$GITHUB_ENV"
+
+      - name: Install zig
+        if: matrix.cargo == 'zigbuild'
+        uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-cache: false
+
+      - name: Install cargo-zigbuild
+        if: matrix.cargo == 'zigbuild'
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-zigbuild@0.24.1
+
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Build the base
+        shell: bash
+        run: |
+          rustup toolchain install && rustup target add "$TARGET"
+          cargo "$CARGO" --release --locked --package vendorfiles --target "$TARGET"
+          echo "BASE_SIZE=$(($(wc -c < "$BINARY")))" >> "$GITHUB_ENV"
+
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the pull request
+        shell: bash
+        run: |
+          rustup toolchain install && rustup target add "$TARGET"
+          cargo "$CARGO" --release --locked --package vendorfiles --target "$TARGET"
+          echo "HEAD_SIZE=$(($(wc -c < "$BINARY")))" >> "$GITHUB_ENV"
+
+      - name: Record the sizes
+        shell: bash
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir size
+          printf '%s\t%s\t%s\t%s\n' "$NAME" "$TARGET" "$BASE_SIZE" "$HEAD_SIZE" > "size/$NAME.tsv"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-${{ matrix.name }}
+          path: size/
+          retention-days: 1
+
+  report:
+    name: Size report
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: size-*
+          path: size/
+          merge-multiple: true
+
+      - name: Write the report
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          mkdir report
+          echo "$PR" > report/pr
+          {
+            echo "## Binary size"
+            echo
+            echo "Release builds of \`${BASE_SHA:0:7}\` (base) and \`${HEAD_SHA:0:7}\` (this PR)."
+            echo
+            echo "| Target | Base | PR | Change |"
+            echo "| --- | ---: | ---: | ---: |"
+            cat size/*.tsv | awk -F'\t' '
+              function human(b,  a) {
+                a = b < 0 ? -b : b
+                return a >= 1048576 ? sprintf("%.2f MiB", b / 1048576) : sprintf("%.1f KiB", b / 1024)
+              }
+              {
+                d = $4 - $3
+                printf "| %s (`%s`) | %s | %s | %s%s (%+.1f%%) |\n",
+                  $1, $2, human($3), human($4), (d > 0 ? "+" : ""), human(d), d * 100 / $3
+              }'
+            echo
+            echo "[CI run]($RUN_URL)"
+          } > report/report.md
+          cat report/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: size-report
+          path: report/
+          retention-days: 1
