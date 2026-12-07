@@ -179,3 +179,8 @@ lto = "thin"
 strip = true
 codegen-units = 1
 panic = "abort"
+
+# aws-lc-sys swaps its large vectorized code for generic code at a size opt-level. Only TLS
+# handshakes slow down, and those are microseconds per connection.
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
