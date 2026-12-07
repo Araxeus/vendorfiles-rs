@@ -132,7 +132,7 @@ jobs:
         run: |
           binary=target/$TARGET/release/vendor
           file "$binary"
-          if readelf --dynamic "$binary" | grep -q NEEDED; then
+          if grep -q NEEDED < <(readelf --dynamic "$binary"); then
             echo "::error::$binary links a shared library, so it carries a glibc floor"
             readelf --dynamic "$binary" | grep NEEDED
             exit 1
