@@ -3355,16 +3355,16 @@ programs:
     repository: https://github.com/balena-io/etcher
     install: { type: exe, scope: user, args: [--silent] }
     targets:
-      windows-x86_64: { asset: "{release}/balenaEtcher-{version}.Setup.exe" }
+      windows-x86_64: { asset: "{release}/Etcher-{version}.Setup.exe" }
       linux-x86_64:
-        asset: "{release}/balenaEtcher-linux-x64-{version}.zip"
-        member: balenaEtcher-linux-x64/
-        bin: [balena-etcher]
+        asset: "{release}/Etcher-linux-x64-{version}.zip"
+        member: Etcher-linux-x64/
+        bin: [etcher]
       macos-x86_64:
-        asset: "{release}/balenaEtcher-darwin-x64-{version}.zip"
-        member: [balenaEtcher.app/]
-        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]
+        asset: "{release}/Etcher-darwin-x64-{version}.zip"
+        member: [Etcher.app/]
+        bin: [Etcher.app/Contents/MacOS/Etcher]
       macos-aarch64:
-        asset: "{release}/balenaEtcher-darwin-arm64-{version}.zip"
-        member: [balenaEtcher.app/]
-        bin: [balenaEtcher.app/Contents/MacOS/balenaEtcher]
+        asset: "{release}/Etcher-darwin-arm64-{version}.zip"
+        member: [Etcher.app/]
+        bin: [Etcher.app/Contents/MacOS/Etcher]
