@@ -556,10 +556,14 @@ impl Session {
             .await
             .ok()
             .filter(|release| release.tag_name == version)?;
+        let (published, date) = release
+            .published_at
+            .map(|at| (at.as_second(), at.to_string()))
+            .unzip();
         Some(ReleaseLink {
             url: release.html_url.to_string(),
-            published: release.published_at.map(|at| at.timestamp()),
-            date: release.published_at.map(|at| at.to_rfc3339()),
+            published,
+            date,
         })
     }
 

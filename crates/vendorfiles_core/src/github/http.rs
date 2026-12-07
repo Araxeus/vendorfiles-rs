@@ -18,6 +18,10 @@ fn install_tls_provider() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // An error here only means a provider was already installed, which is just as good.
+        #[expect(
+            deprecated,
+            reason = "ring lacks post-quantum key exchange; its replacement is aws-lc-rs"
+        )]
         let _ = rustls::crypto::ring::default_provider().install_default();
     });
 }
