@@ -174,13 +174,28 @@ pedantic = { level = "warn", priority = -1 }
 cargo = { level = "warn", priority = -1 }
 nursery = { level = "warn", priority = -1 }
 
+# Optimized for size: `vendor` waits on the network, not the CPU. At `z`, aws-lc-sys also swaps its
+# large vectorized code for generic code, which only slows TLS handshakes by microseconds.
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 strip = true
 codegen-units = 1
 panic = "abort"
 
-# aws-lc-sys swaps its large vectorized code for generic code at a size opt-level. Only TLS
-# handshakes slow down, and those are microseconds per connection.
-[profile.release.package.aws-lc-sys]
-opt-level = "s"
+# The crates that touch every downloaded byte keep full speed: at `z`, SHA-256 runs at half
+# speed and zstd at three quarters.
+[profile.release.package.zlib-rs]
+opt-level = 3
+[profile.release.package.zstd-sys]
+opt-level = 3
+[profile.release.package.lzma-rust2]
+opt-level = 3
+[profile.release.package.libbz2-rs-sys]
+opt-level = 3
+[profile.release.package.brotli-decompressor]
+opt-level = 3
+[profile.release.package.sha2]
+opt-level = 3
+[profile.release.package.crc32fast]
+opt-level = 3
