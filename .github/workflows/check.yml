@@ -131,9 +131,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: x86_64-unknown-linux-musl
 
-      # `unrar` is C++, and `zstd-sys` and `ring` are C. Zig carries a C and C++ toolchain
-      # with musl's libc and libc++, so all three link into one static binary. Ubuntu's
-      # `musl-tools` has no C++ standard library.
+      # `unrar` is C++, and `zstd-sys` and `aws-lc-sys` are C. Zig carries a C and C++
+      # toolchain with musl's libc and libc++, so all three link into one static binary.
+      # Ubuntu's `musl-tools` has no C++ standard library.
       - name: Install zig
         uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:

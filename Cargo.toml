@@ -47,8 +47,7 @@ jsonc-parser = { version = "0.34.2", default-features = false, features = [
 ] }
 # Validates `registry.schema.json` in the tests, so a broken `$ref` or a regression in the
 # `path`-versus-`targets` rule fails the suite rather than only editor completion. Default features
-# off: they resolve remote `$ref`s over HTTPS and pull aws-lc-rs in to do it, and this schema
-# refers to nothing outside itself.
+# off: they resolve remote `$ref`s over HTTPS, and this schema refers to nothing outside itself.
 jsonschema = { version = "0.65.0", default-features = false }
 # Credential storage is `keyring-core` plus exactly one native store per platform, pulled in
 # through `[target.'cfg(target_os = "…")'.dependencies]` in `crates/vendorfiles_core`. Depending on
@@ -108,7 +107,7 @@ octocrab = { version = "0.55.0", default-features = false, features = [
     "follow-redirect",
     "retry",
     "rustls",
-    "rustls-ring",
+    "rustls-aws-lc-rs",
     "timeout",
 ] }
 open = "5.4.5"
@@ -117,17 +116,15 @@ open = "5.4.5"
 # snapshot, rather than cursor arithmetic of our own.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 regex = "1.13.2"
-# `rustls-no-provider` rather than `rustls`: the latter hard-wires the aws-lc-rs provider,
-# which would compile a second crypto backend alongside the `ring` one octocrab uses (and drag
-# in aws-lc-sys's C build). `github::http` installs `ring` as the process default instead.
+# `rustls` uses the aws-lc-rs provider, the one octocrab's `rustls-aws-lc-rs` selects, so the tree
+# has a single crypto backend. It offers post-quantum key exchange, which `ring` lacks.
 reqwest = { version = "0.13.5", default-features = false, features = [
-    "rustls-no-provider",
+    "rustls",
     "http2",
     "system-proxy",
     "gzip",
     "stream",
 ] }
-rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"] }
 # Reads a version out of an HTML page with a CSS selector (`latest.selector`). It parses like a
 # browser, so a selector picks what `document.querySelector` would. Default features off: they
 # build a CLI.
