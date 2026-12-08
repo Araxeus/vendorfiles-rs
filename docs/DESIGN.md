@@ -50,7 +50,7 @@ vendorfiles-rs/
 │   │       │   ├── mod.rs    # GitHubClient: releases (cached), commits, search, downloads
 │   │       │   ├── auth.rs   # token resolution, OAuth device flow
 │   │       │   ├── credentials.rs # the platform's native credential store
-│   │       │   └── http.rs   # the reqwest client + its rustls provider
+│   │       │   └── http.rs   # the reqwest clients
 │   │       └── ops/
 │   │           ├── mod.rs        # Session
 │   │           ├── install.rs    # prepare and commit a dependency
@@ -195,8 +195,8 @@ root against the quota. An anonymous run downloads release assets from `browser_
 which is not metered, and every asset download is checked against the `sha256` digest GitHub
 publishes for it, when there is one.
 
-`reqwest` is built with `rustls-no-provider` and `github::http` installs `ring` as the process
-provider before constructing either HTTP client.
+TLS is rustls with the aws-lc-rs provider, which reqwest's `rustls` feature and octocrab's
+`rustls-aws-lc-rs` both select. It offers post-quantum key exchange (X25519MLKEM768).
 
 The cache stores a `OnceCell` *per key* rather than a value, so the concurrent version-resolution
 pass collapses duplicate lookups into one request instead of racing - the anonymous rate limit

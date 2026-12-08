@@ -1,30 +1,11 @@
 //! The HTTP clients: one for GitHub's JSON API, one for downloading bytes.
-//!
-//! `reqwest` is built with `rustls-no-provider`, so the process has to name a crypto provider
-//! before a client can be created. Doing that here - rather than pulling in reqwest's `rustls`
-//! feature - keeps `ring` as the only crypto backend in the tree; that feature would add
-//! aws-lc-rs alongside the `ring` build octocrab already uses.
 
-use std::sync::Once;
 use std::time::Duration;
 
 use crate::error::{Result, VendorError};
 
 /// Sent on every request; the GitHub API rejects requests without one.
 pub const USER_AGENT: &str = concat!("vendorfiles/", env!("CARGO_PKG_VERSION"));
-
-/// Installs `ring` as the process-wide rustls provider, once.
-fn install_tls_provider() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        // An error here only means a provider was already installed, which is just as good.
-        #[expect(
-            deprecated,
-            reason = "ring lacks post-quantum key exchange; its replacement is aws-lc-rs"
-        )]
-        let _ = rustls::crypto::ring::default_provider().install_default();
-    });
-}
 
 /// How long a connection may take to open.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,7 +45,6 @@ pub fn download_client() -> Result<reqwest::Client> {
 
 /// The settings both clients share: user agent, timeouts and the redirect policy.
 fn builder() -> reqwest::ClientBuilder {
-    install_tls_provider();
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(CONNECT_TIMEOUT)
@@ -90,10 +70,7 @@ mod tests {
     use super::{client, download_client, is_downgrade};
 
     #[test]
-    fn a_client_can_be_built_which_proves_the_tls_provider_is_installed() {
-        // With `rustls-no-provider` and no provider installed, this fails.
-        assert!(client().is_ok());
-        // The provider install must be idempotent.
+    fn both_clients_can_be_built() {
         assert!(client().is_ok());
         assert!(download_client().is_ok());
     }
