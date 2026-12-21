@@ -20,7 +20,7 @@ export default defineConfig({
     starlight({
       title: 'vendorfiles',
       description:
-        'Get the files and tools you need from GitHub, releases and any URL, and keep them pinned and current.',
+        'Download files and programs from GitHub or any other site, at the version you chose, and update them with one command.',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/Araxeus/vendorfiles-rs' },
       ],
