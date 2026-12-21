@@ -62,8 +62,9 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Downloading from other sites](#downloading-from-other-sites)
   - [Locking a dependency](#locking-a-dependency)
   - [Aliases](#aliases)
-  - [Commands inside a folder](#commands-inside-a-folder)
+  - [Linking executables](#linking-executables)
   - [Installers](#installers)
+  - [Fonts](#fonts)
   - [Default options](#default-options)
 - [Commands](#commands)
   - [Options for every command](#options-for-every-command)
@@ -362,7 +363,7 @@ files = ['cooltipz.min.css', 'LICENSE']
 | `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
 | `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
 | `install` | Run the download as an [installer](#installers) or a [Linux package](#linux-packages), or install it as [fonts](#fonts) |
-| `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
+| `bin` | Executables to link at the top of the dependency's folder ([details](#linking-executables)) |
 | `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
 | `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
 | `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
@@ -1570,11 +1571,14 @@ alias = ['k8s', 'kc']
   `kubectl`.
 - Each name and alias belongs to one dependency. A config where two share one doesn't load.
 
-### Commands inside a folder
+### Linking executables
 
-Some programs need their whole folder, like Go with its `bin/`, `lib/` and `src/`. `bin` names
-the files in it to run as commands, and each gets a link at the top of the dependency folder. A
-folder on your `PATH` then holds the commands, not the tree:
+Some programs only work inside their own folder. Go, for example, needs the `lib/` and `src/`
+folders that come with it.
+
+Use the `bin` key to list the executables you want to run. `vendor` keeps the program's folder
+intact and links each executable at the top of the dependency's folder, so that's the only folder
+you need on your `PATH`:
 
 <!-- formats -->
 <details open>
@@ -1644,46 +1648,32 @@ regex = '^go(\d+\.\d+\.\d+)'
 </details>
 <!-- /formats -->
 
-- On Linux and macOS, a link is a relative symlink.
-- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded
-  in it.
-  It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
-  `.bat` and `.ps1` files.
-- `bin` takes one path or a list.
-- A link never replaces a file vendor didn't write.
-- `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
-  back a missing one.
-- A dependency that runs an installer has nothing to link.
-
-[Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
-you and keep the folder in `libexec/<name>/`.
+- `bin` takes one path or a list of paths, relative to the dependency's folder.
+- Links are symlinks on Linux and macOS, and small `.exe` launchers on Windows.
+- On Windows, you can link `.exe`, `.com`, `.cmd`, `.bat` and `.ps1` files.
+- [Registry](#program-registry) programs that need this, like `go` and `neovim`, set `bin` for you.
 
 #### Menu shortcuts
 
-`shortcut` adds a program to your menu: a Start-menu entry in a `vendor` folder on Windows, and a
-`.desktop` entry in `~/.local/share/applications` on Linux. macOS has no menu for a bare program,
-so it gets none.
+Set `shortcut` to add a program to the Start menu on Windows or the applications menu on Linux. It
+does nothing on macOS.
 
-| Value | Shortcuts |
+| `shortcut` value | What you get |
 | --- | --- |
-| `true` | One per `bin` command |
-| `"app/App.exe"` or a list of paths | One per file, named after it |
-| `{ "My App": "app/App.exe" }` | One per name |
+| `true` | A shortcut for each executable in `bin` |
+| `"app/App.exe"`, or a list of paths | A shortcut for each file, named after the file |
+| `{ "My App": "app/App.exe" }` | A shortcut with the name you choose |
 
-Paths are inside the dependency folder. The lockfile records each shortcut, so `vendor update` and
-`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write. One you
-delete stays deleted until `vendor sync --force`. A dependency that runs an installer can't set
-`shortcut`, since the installer makes its own.
+Paths are relative to the dependency's folder. If you delete a shortcut and want it back, run
+`vendor sync --force`.
 
 ### Installers
 
-`install: true` installs a program instead of keeping the download. vendor checks the file to
-see what it is:
+Some programs come as an installer. Set `install: true` to run the installer instead of saving it to
+your vendor folder. This works with Windows setup programs and with
+[Linux packages](#linux-packages).
 
-- On Windows, a setup program runs silently.
-- On Linux, a [`.deb` or `.rpm`](#linux-packages) goes to the package manager.
-
-`files` must name exactly one download, the one to install:
+`files` must name a single download, which is the installer:
 
 <!-- formats -->
 <details open>
@@ -1729,69 +1719,68 @@ install = true
 </details>
 <!-- /formats -->
 
-- `vendor sync` downloads the setup to a temporary folder, runs it, and deletes it.
-- The lockfile records the program's Apps & Features entry instead of files.
-- `vendor update` installs the new release over the old one.
-- `vendor uninstall` runs the program's uninstaller silently.
-- A program you remove from Settings comes back on the next `vendor sync`.
-- A program already installed at the release's version is recorded without running the
-  installer, so no UAC prompt. `vendor sync --force` runs it anyway.
+- Windows installers run silently. You may still see a UAC prompt if the program needs admin rights.
+- `vendor uninstall` runs the program's own uninstaller. If you remove the program from Windows
+  Settings instead, the next `vendor sync` installs it again.
+- If the right version is already installed, `vendor` doesn't run the installer. Use
+  `vendor sync --force` to run it anyway.
 
-Pick programs that don't update themselves. vendor tracks the version it installed, and a
-self-update leaves that record behind.
+> [!TIP]
+> Avoid programs that update themselves. `vendor` only knows about the version it installed, so its
+> record goes out of date.
 
-#### Installer types
+#### Installer options
 
-vendor detects the type from the file:
+To change how an installer runs, set `install` to an object:
 
-| Type | Installers | Silent switches vendor adds |
+```json
+"install": { "scope": "user", "args": ["/NOICONS"] }
+```
+
+| Key | What it does |
+| --- | --- |
+| `scope` | `user` installs for you only, and `machine` for every user. By default, the installer decides |
+| `args` | A list of extra arguments for the installer |
+| `relaunch` | Whether to close the program before installing and reopen it after ([details](#updating-a-running-program)) |
+| `type` | The installer type, if `vendor` detects the wrong one |
+
+`vendor` detects the type from the file and adds the arguments that make it silent:
+
+| Type | Used for | Silent arguments |
 | --- | --- | --- |
 | `nsis` | Nullsoft (NSIS) | `/S` |
 | `inno` | Inno Setup | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
-| `msi` | Windows Installer | `msiexec /i … /qn /norestart` |
-| `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
-| `exe` | anything else | none, so give the switches in `args` |
+| `msi` | Windows Installer | `/qn /norestart` |
+| `msix` | MSIX and AppX packages | None needed |
+| `exe` | Any other installer | None, so add the program's own to `args` |
 
-An `exe` setup often wraps an Inno or NSIS one. vendor spots that when uninstalling and uses the
-matching switches. Otherwise it uses the uninstaller's own quiet command, or warns you it may ask
-questions.
+If `type` is all you need to set, you can write it directly, like `install: inno`.
 
-`install: installer` means the same as `true`. `install` also takes a type, like `inno` or
-`package`, or an object:
+#### Updating a running program
 
-| Key | What it holds |
-| --- | --- |
-| `type` | One of the types above, when detection should not decide |
-| `args` | Extra arguments, passed after the silent switches exactly as written |
-| `scope` | `user` to install for you alone, `machine` for every user. Unset leaves it to the installer |
-| `relaunch` | Whether to close the program if it is running and start it again after. Unset follows `vendorConfig.relaunchPrograms` |
-
-#### While an installer runs
-
-- One that needs admin rights raises the usual UAC prompt, and vendor waits for it.
-- Installers run one at a time, in config order. Other downloads carry on.
-- After 3 minutes, vendor rings the terminal bell, since the installer may be stuck on a window
-  it couldn't hide.
-
-vendor won't install over a running program, because many installers can't replace its files
-yet still report success. Close the program first, or let vendor do it for every installer:
+`vendor` won't install over a program that's running. Close it first, or let `vendor` close and
+reopen programs for you:
 
 ```yml
 vendorConfig:
   relaunchPrograms: true
 ```
 
-vendor then asks the program to quit the way Windows does at shutdown, installs, and starts it
-again. An installer's own `relaunch` overrides this setting. If the program's version hasn't
-changed afterwards, the install fails.
+To choose for a single program, set `relaunch` in its [installer options](#installer-options).
+
+<details>
+<summary>Why did my terminal beep?</summary>
+
+`vendor` rings the terminal bell when an installer has been running for 3 minutes. The installer may
+be waiting for an answer in a window you can't see.
+
+</details>
 
 #### Trusting a config
 
-An installer runs code from the internet, so vendor only runs installers from your own config.
-That's the one `-c` names, or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at.
-
-A config vendor finds by searching, like one in a project you cloned, needs your trust before it
-runs installers or writes outside its own folder. vendor lists what it would do and asks once:
+An installer can run any code on your machine, so `vendor` asks before it runs one from a config
+that came from someone else, like a project you cloned. It also asks before such a config writes
+files outside its own folder:
 
 ```text
 vendor.json writes outside its folder: ~/.local/bin
@@ -1799,51 +1788,53 @@ and runs installers for: gh
 Remember these approvals for this config? [y/N]
 ```
 
-- A yes is remembered on this machine until that list changes, like after a `git pull` adds a
-  path.
-- `vendor trust --dry-run` shows pending approvals. `vendor trust` remembers them without
-  installing the dependencies.
-- `--trust` trusts the config for one run without asking.
-- Without a terminal, or with `--plain`, `--json` or `--pr`, vendor can't ask, so the command
-  fails and names `--trust`.
-- `--dry-run` never asks, and shows what would need trust.
-- Writing outside covers `vendorFolder`, outputs, `singleLockfile` and the lockfile's `savePath`.
-- A lockfile never deletes a file outside its folder unless the config declares that file too.
+- `vendor` remembers your approval, and asks again if the config changes what it needs.
+- `vendor trust` approves a config without installing anything. Add `--dry-run` to see what it needs
+  first.
+- `--trust` approves a config for a single run. Use it in scripts and CI, where `vendor` can't ask.
+
+<details>
+<summary>Which configs need approval?</summary>
+
+A config is trusted automatically if you point to it with `-c`, `VENDOR_CONFIG` or
+`DEFAULT_VENDOR_CONFIG`. A config that `vendor` finds in the current folder needs approval.
+
+`vendor` can't ask when there's no terminal, or when you pass `--plain`, `--json` or `--pr`. The
+command then fails unless you also pass `--trust`.
+
+</details>
+
+<details>
+<summary>What counts as writing outside the folder?</summary>
+
+These settings can point outside the config's folder:
+
+- `vendorFolder`
+- a destination in `files`
+- `singleLockfile`
+- `savePath` in the lockfile
+
+</details>
 
 #### Linux packages
 
-On Linux, `install: true` hands a `.deb` or `.rpm` to the system's package manager instead of
-extracting it, so the package's dependencies and setup scripts get installed too:
+On Linux, `install: true` gives a `.deb` or `.rpm` file to your package manager, which also installs
+the packages it depends on:
 
-| Package | Manager | Installs with | Removes with |
-| --- | --- | --- | --- |
-| `.deb` | apt | `apt-get install -y ./file.deb` | `apt-get remove -y <name>` |
-| `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
+| Package | Package manager |
+| --- | --- |
+| `.deb` | `apt` |
+| `.rpm` | `dnf`, or `zypper` if there's no `dnf` |
 
-- The manager needs root, so vendor runs it through `sudo`, which may ask for your password.
-- The lockfile records the package's name. A package you remove by hand comes back on the next
-  `vendor sync`.
-- `vendor uninstall` only removes packages this workspace installed on this machine.
-- A package already installed at the same version and architecture is recorded without running
-  the manager, and `vendor uninstall` leaves it alone.
-- `install: package` refuses any other file.
-- Registry entries never install packages, since they target an OS, not a distribution. Set
-  `install` in your own config. On a system without the right manager, vendor stops and names
-  the one it needs.
-- Some packages, like Chrome or VS Code, add their own repository, so the system updates them too.
+- `vendor` runs the package manager with `sudo`, so it may ask for your password.
+- `vendor uninstall` leaves a package alone if it was already installed before you added it.
+- [Registry](#program-registry) programs never install packages. To use one, write the entry
+  yourself.
 
 ### Fonts
 
-`install: font` installs a dependency's fonts for you alone, with no admin rights. Its files land
-in a folder named after it inside your font folder, instead of the vendor folder:
-
-| OS | Folder | Then |
-| --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\<name>\` | Each font is listed under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` and loaded, so running programs see it |
-| Linux | `~/.local/share/fonts/<name>/` | `fc-cache` refreshes the font cache |
-| macOS | `~/Library/Fonts/<name>/` | - |
-
-A Nerd Font release holds each font as one archive, so a pattern picks the family you want:
+Set `install: font` to install fonts for your user. You don't need admin rights. This entry installs
+the JetBrains Mono Nerd Font:
 
 <!-- formats -->
 <details open>
@@ -1893,14 +1884,28 @@ install = 'font'
 </details>
 <!-- /formats -->
 
-- `vendor add nerd-font:JetBrainsMono` writes that entry for you. See
-  [Programs with variants](#programs-with-variants).
-- `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
-- `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
-  font's file open.
-- On Windows a `vendorFolder` of the dependency's own still decides where the files go. Linux and
-  macOS read fonts only from their font folder, so there it's an error. A `vendorFolder` in the
-  `default` block doesn't apply to fonts.
+You don't have to write it by hand, because
+[`vendor add nerd-font:JetBrainsMono`](#programs-with-variants) does it for you.
+
+Each dependency gets its own folder inside your font folder:
+
+| OS | Font folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts` |
+| Linux | `~/.local/share/fonts` |
+| macOS | `~/Library/Fonts` |
+
+- `.ttf`, `.otf`, `.ttc` and `.otc` fonts are supported.
+- On Windows, you can set `vendorFolder` on the dependency to use another folder. Linux and macOS
+  only load fonts from the folders above.
+
+<details>
+<summary>Does the default vendorFolder apply to fonts?</summary>
+
+Fonts ignore it. They still go to your font folder, so you can add fonts to a
+[global programs](#global-programs) config.
+
+</details>
 
 ### Default options
 
@@ -2832,7 +2837,7 @@ A binary older than this format can't read a lockfile that holds an archive entr
 `blobs` records the git blob of each repository file a folder or pattern selected, which is what
 lets an update skip the files that did not change.
 
-`bin` records the links a [`bin`](#commands-inside-a-folder) dependency wrote, so an update or
+`bin` records the links a [`bin`](#linking-executables) dependency wrote, so an update or
 uninstall removes them with its files.
 
 `vendor sync` downloads a dependency again when any of these is true:
