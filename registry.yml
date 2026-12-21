@@ -740,11 +740,12 @@ programs:
         as: herdr
 
   # `tmux/tmux` releases ship source alone. The official static builds live in `tmux-builds`,
-  # a bare `tmux` in each archive. Tags like `v3.7c` give `{version}` as `3.7c`.
+  # a bare `tmux` in each archive. A tag like `v3.8a` gives `{version}` as `3.8`,
+  # so the `*` covers the letter.
   tmux:
     description: "Terminal multiplexer with split panes and sessions that outlive detach"
     repository: https://github.com/tmux/tmux-builds
-    asset: "{release}/tmux-{version}-{target}.tar.gz"
+    asset: "{release}/tmux-{version}*-{target}.tar.gz"
     member: "tmux"
     targets:
       macos-x86_64: macos-x86_64
@@ -1972,16 +1973,16 @@ programs:
       linux-aarch64: linux-arm64
 
   # Standalone CPython builds, the ones uv installs. Each release holds every Python line, so
-  # the version is the newest stable one among its asset names, like `3.15.2+20261124`. Each
+  # the version is the newest stable one among its asset names, like `3.15.2+20261124`. They are
+  # read from the checksum list, in ascending order, so the regex takes the last match. Each
   # archive holds a python/ folder, which comes out whole. Run pip as `python3 -m pip`.
   python:
     description: "Python interpreter with pip, the latest stable, as a portable build"
     aliases: [python3, cpython]
     url: https://github.com/astral-sh/python-build-standalone/releases/latest/download
     latest:
-      url: https://api.github.com/repos/astral-sh/python-build-standalone/releases/latest
-      regex: '^cpython-(\d+\.\d+\.\d+\+\d+)-x86_64-pc-windows-msvc-install_only\.tar\.gz$'
-      json: assets/*/name
+      url: https://github.com/astral-sh/python-build-standalone/releases/latest/download/SHA256SUMS
+      regex: '(?s).*cpython-(\d+\.\d+\.\d+\+\d+)-x86_64-pc-windows-msvc-install_only\.tar\.gz'
     asset: "{url}/cpython-{tag}-{target}-install_only.tar.gz"
     member: "python/"
     bin: [bin/python3]
@@ -2024,13 +2025,14 @@ programs:
       linux-aarch64: linux/aarch64
 
   # Windows runs the .msi. Elsewhere this takes the whole toolchain, which is large: 2 GB for
-  # Linux. The regex skips release candidates. No macOS build.
+  # Linux. The regex skips release candidates, and 23.1.8, which has no Windows x64 build. No
+  # macOS build.
   # ci: skip-archive-check
   llvm:
     description: "LLVM and Clang C and C++ toolchain: clang, clangd, lld and clang-format"
     aliases: [clang, clangd, clang-format]
     repository: https://github.com/llvm/llvm-project
-    releaseRegex: '^llvmorg-\d+\.\d+\.\d+$'
+    releaseRegex: '^llvmorg-(?!23\.1\.8$)\d+\.\d+\.\d+$'
     install: installer
     bin:
       - bin/clang
@@ -3342,7 +3344,9 @@ programs:
   mediainfo:
     description: "Inspect video and audio codecs, streams and container metadata"
     url: https://mediaarea.net/download/binary/mediainfo-gui/{version}
-    latest: { url: https://api.github.com/repos/MediaArea/MediaInfo/releases/latest, json: /tag_name }
+    latest:
+      url: https://mediaarea.net/en/MediaInfo/Download/Windows
+      regex: 'MediaInfo_GUI_(\d+(?:\.\d+)+)_Windows_x64\.exe'
     install: installer
     asset: "{url}/MediaInfo_GUI_{version}_Windows_{target}.exe"
     targets:
