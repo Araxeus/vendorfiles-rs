@@ -111,6 +111,11 @@ pub fn convert(source: &[String], links: &Links) -> Result<Converted> {
             continue;
         }
 
+        if let Some(tag) = collapsible(trimmed, links)? {
+            out.lines.push(tag);
+            continue;
+        }
+
         // A paragraph's lines go through together, so a code span can wrap. A table row or a
         // heading stands alone.
         let mut end = at;
@@ -134,7 +139,7 @@ pub fn convert(source: &[String], links: &Links) -> Result<Converted> {
 fn starts_block(line: &str) -> bool {
     let line = line.trim_start();
     line.is_empty()
-        || ["|", "#", "```", ">", "<!--"]
+        || ["|", "#", "```", ">", "<!--", "<details>", "</details>"]
             .iter()
             .any(|start| line.starts_with(start))
         || is_list_item(line)
@@ -147,6 +152,18 @@ fn is_list_item(line: &str) -> bool {
         .iter()
         .any(|bullet| line.starts_with(bullet))
         || (digits > 0 && (line[digits..].starts_with(". ") || line[digits..].starts_with(") ")))
+}
+
+/// A line of a collapsible block, whose tags MDX takes as they are: `<details>`, `</details>`
+/// or a one-line `<summary>`.
+fn collapsible(line: &str, links: &Links) -> Result<Option<String>> {
+    if matches!(line, "<details>" | "</details>") {
+        return Ok(Some(line.to_owned()));
+    }
+    line.strip_prefix("<summary>")
+        .and_then(|rest| rest.strip_suffix("</summary>"))
+        .map(|title| Ok(format!("<summary>{}</summary>", prose(title, links)?)))
+        .transpose()
 }
 
 /// The Starlight aside a GitHub alert line opens, like `> [!NOTE]`.
@@ -534,6 +551,23 @@ mod tests {
                 "Mind `{x}` and \\{y\\}.",
                 "Second line.",
                 ":::"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_collapsible_block_keeps_its_tags() {
+        let source = "<details>\n<summary>Odd {tags}</summary>\n\nUse {x}.\n\n</details>";
+        let out = convert_readme(source).unwrap();
+        assert_eq!(
+            out.lines,
+            [
+                "<details>",
+                "<summary>Odd \\{tags\\}</summary>",
+                "",
+                "Use \\{x\\}.",
+                "",
+                "</details>"
             ]
         );
     }

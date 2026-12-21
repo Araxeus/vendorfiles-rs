@@ -73,7 +73,7 @@ pub const PAGES: &[PageSpec] = &[
         "getting-started/global-programs",
         None,
         Start::Heading("Global programs"),
-        "Use vendor to install programs like rg and fd for your whole machine.",
+        "Install programs like rg and fd for your whole machine.",
     ),
     page(
         "configuration/config-files",
@@ -85,7 +85,7 @@ pub const PAGES: &[PageSpec] = &[
         "configuration/paths",
         None,
         Start::Heading("Output folders and file names"),
-        "Choose where vendored files land, and rename them as they are saved.",
+        "Choose where files are saved, and rename them.",
     ),
     page(
         "configuration/folders-and-globs",
@@ -119,27 +119,27 @@ pub const PAGES: &[PageSpec] = &[
     ),
     page(
         "configuration/bin",
-        Some("Commands inside a folder"),
-        Start::Heading("Commands inside a folder"),
-        "Run a toolchain's commands from the top of its folder, without spreading its tree on PATH.",
+        Some("Linking executables"),
+        Start::Heading("Linking executables"),
+        "Run programs that need their own folder, like Go, and add them to your menu.",
     ),
     page(
         "configuration/installers",
         Some("Installers"),
         Start::Heading("Installers"),
-        "Run a program's Windows installer silently, and uninstall it again, instead of keeping the file.",
+        "Install programs with a Windows installer or a Linux package.",
     ),
     page(
         "configuration/fonts",
         Some("Fonts"),
         Start::Heading("Fonts"),
-        "Install a font for yourself, with no admin rights, and keep it up to date.",
+        "Install fonts for your user, without admin rights.",
     ),
     page(
         "configuration/defaults",
         Some("Defaults"),
         Start::Heading("Default options"),
-        "Set values once for every dependency that doesn't set them itself.",
+        "Set a value once for every dependency.",
     ),
     page(
         "reference/commands",

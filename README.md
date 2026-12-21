@@ -16,33 +16,31 @@
   </a>
 </p>
 
-Get the files and tools you need, and keep them pinned and current. Name what you want from a
-GitHub repository, a release or any URL. `vendor` downloads it, writes a lockfile, and tells you
-when there's something newer.
+`vendor` downloads files and programs from GitHub or any other site, and keeps them up to date. It
+records what it downloaded in a lockfile, and tells you when there's a newer version.
 
-There are two ways to use it:
+You can use it in two ways:
 
-- **In a project.** Pull CSS libraries, scripts, fonts or config files into your repository. Commit
-  the config and the lockfile, and everyone gets the same bytes.
+- **In a project.** Download CSS libraries, scripts, fonts or config files into your repository.
+  Commit the config and the lockfile, and everyone gets the same files.
 - **On your machine.** Install command-line tools and apps by name, like `vendor add rg fd`, on
   Windows, macOS and Linux. See [Global programs](#global-programs).
 
-What it can fetch:
+What it can download:
 
 - Single files, [whole folders and glob patterns](#folders-and-globs) from any repository
-- [Release assets](#release-assets), unpacking only the files you need from zip, tar, 7z and crx
+- [Release assets](#release-assets), and only the files you need from inside zip, tar, 7z and other
   archives
-- Files from [any URL](#downloading-from-other-sites), with the latest version read from a page, a
-  redirect or JSON
-- [Programs by name](#program-registry) from the registry, with no asset names to look up
-- [Windows installers](#installers), run silently and uninstalled later
+- Files from [any website](#downloading-from-other-sites)
+- [Programs by name](#program-registry), without looking up their release files
+- [Installers](#installers), run silently and uninstalled later
 
-How it keeps them current:
+What else it does:
 
-- Track versions by release, by git tag or by commit, or [lock](#locking-a-dependency) one in place
-- Download in parallel, streaming to disk, and reuse unchanged files on update
-- Write the config in TOML, YAML, JSON, JSON5 or `package.json`
-- Install one static binary, with nothing else to set up
+- Follows releases, tags or commits, or [locks](#locking-a-dependency) a version in place
+- Downloads in parallel, and skips files that haven't changed
+- Reads its config from TOML, YAML, JSON, JSON5 or `package.json`
+- Comes as a single binary with nothing else to install
 
 vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/vendorfiles).
 
@@ -62,15 +60,18 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Downloading from other sites](#downloading-from-other-sites)
   - [Locking a dependency](#locking-a-dependency)
   - [Aliases](#aliases)
-  - [Commands inside a folder](#commands-inside-a-folder)
+  - [Linking executables](#linking-executables)
   - [Installers](#installers)
+  - [Fonts](#fonts)
   - [Default options](#default-options)
 - [Commands](#commands)
   - [Options for every command](#options-for-every-command)
+  - [Shared options](#shared-options)
   - [Command list](#command-list)
 - [Program registry](#program-registry)
   - [What gets written](#what-gets-written)
   - [Finding a program](#finding-a-program)
+  - [Programs with variants](#programs-with-variants)
   - [Adding to the registry](#adding-to-the-registry)
   - [Programs you can add by name](#programs-you-can-add-by-name)
 - [Keeping vendorfiles updated](#keeping-vendorfiles-updated)
@@ -108,12 +109,13 @@ curl -fsSL https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/main/install
 irm https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/main/install.ps1 | iex
 ```
 
-On Linux and macOS the script installs to `/usr/local/bin` if that folder is writable, and to
-`~/.local/bin` otherwise. On Windows it installs to `~\.local\bin`.
+| OS | Installs to |
+| --- | --- |
+| Linux and macOS | `/usr/local/bin` if you can write to it, otherwise `~/.local/bin` |
+| Windows | `~\.local\bin` |
 
-The script also sets up [global programs](#global-programs), so `vendor` can install tools for your
-whole machine. It lists every change it makes to your shell or user environment, and it never uses
-`sudo`.
+The script also sets up [global programs](#global-programs), so you can install tools with `vendor`
+right away. It lists every change it makes to your shell or environment, and never uses `sudo`.
 
 ### Other ways to install
 
@@ -121,11 +123,9 @@ whole machine. It lists every change it makes to your shell or user environment,
 
 Download the archive for your platform from the
 [latest release](https://github.com/Araxeus/vendorfiles-rs/releases/latest), and put `vendor`
-(`vendor.exe` on Windows) on your `PATH`. Older versions are on the
-[releases page](https://github.com/Araxeus/vendorfiles-rs/releases).
+(`vendor.exe` on Windows) in a folder on your `PATH`.
 
-The binary needs no system libraries on any platform. The Linux build is statically linked against
-musl, so it runs on any distribution, whatever its glibc version.
+The binary doesn't need any system libraries. The Linux build works on any distribution.
 
 #### With Cargo
 
@@ -135,8 +135,8 @@ vendorfiles is [on crates.io](https://crates.io/crates/vendorfiles):
 cargo install vendorfiles
 ```
 
-It builds RARLAB's `UnRAR` source to read `.rar` files, so it needs a C++ compiler. Add
-`--no-default-features` to build without RAR support.
+You need a C++ compiler, because `vendor` builds RARLAB's UnRAR to read `.rar` files. To build
+without RAR support, add `--no-default-features`.
 
 #### From source
 
@@ -146,14 +146,14 @@ cd vendorfiles-rs
 cargo install --path crates/vendorfiles
 ```
 
-To build without installing, run `cargo build --release`. The binary lands in
+To build without installing, run `cargo build --release`. The binary is saved to
 `target/release/vendor`.
 
 ## Quick start
 
-Create a config file in your project. [`vendor init`](#vendor-init) writes an empty one, or you can
-write it yourself. This one asks for two files from the
-[Coloris](https://github.com/mdbassit/Coloris) repository, at release `v0.17.1`:
+Create a config file in your project. You can write it yourself, or run [`vendor init`](#vendor-init)
+to create an empty one. This config downloads two files from release `v0.17.1` of
+[Coloris](https://github.com/mdbassit/Coloris):
 
 <!-- formats: files -->
 <details open>
@@ -208,15 +208,15 @@ vendor sync
 ```
 
 The files are now in `./vendor/Coloris/`. Later, `vendor outdated` tells you when Coloris has a
-newer release, and `vendor update` moves you to it.
+newer release, and `vendor update` installs it.
 
 ### Global programs
 
-`vendor` can also install programs for your whole machine, like `rg` and `fd`. The
-[install script](#install-script) sets this up for you, or you can do it by hand.
+You can also use `vendor` to install programs for your whole machine, like `rg` and `fd`. The
+[install script](#install-script) sets this up for you. To do it yourself:
 
-1. Create a config file such as `~/vendor.yml`. Setting `vendorFolder` under `default` puts each
-   program straight into `/usr/local/bin`, instead of a folder of its own.
+1. Create a config file, like `~/vendor.yml`. The `default` section saves every program directly in
+   `/usr/local/bin`, instead of in a folder for each one.
 
 <!-- formats: files, yml first -->
 <details open>
@@ -264,22 +264,21 @@ locked = false
 </details>
 <!-- /formats -->
 
-2. Make sure the `vendorFolder` you chose is on your `PATH`.
-3. Set the `DEFAULT_VENDOR_CONFIG` environment variable to `~/vendor.yml`, or to the folder that
-   holds it. `vendor` then finds this config from any folder.
+2. Make sure that folder is on your `PATH`.
+3. Set the `DEFAULT_VENDOR_CONFIG` environment variable to `~/vendor.yml`, or to the folder it's in.
+   `vendor` then uses this config from any folder.
 4. Install some programs:
 
    ```bash
    vendor add vendorfiles rg fd
    ```
 
-`vendor`, `rg` and `fd` are now in `/usr/local/bin`, and `vendor update` upgrades all of them.
+`vendor`, `rg` and `fd` are now in `/usr/local/bin`, and `vendor update` updates all three.
 
 ## Configuration
 
-A config file lists the files you want, grouped into dependencies. Every example in these docs
-comes in JSON, YAML and TOML, and the [`examples/`](./examples/) folder has complete files in each
-format.
+A config file lists what you want to download, grouped into dependencies. Every example here comes
+in JSON, YAML and TOML, and the [`examples/`](./examples/) folder has complete files in each format.
 
 ### Where vendor looks for the config
 
@@ -290,20 +289,17 @@ format.
 3. `vendor.yaml`
 4. `vendor.json`
 5. `vendor.json5`
-6. `package.json`, when it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions`
-   key
+6. `package.json`, if it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions` key
 
-It doesn't search parent folders. To use a config somewhere else, pass `-c <path>` or set
+It doesn't look in parent folders. To use a config from somewhere else, pass `-c <path>` or set
 `VENDOR_CONFIG`.
 
-If no config is found, `vendor` tries `DEFAULT_VENDOR_CONFIG` last. Set it to a config file or a
-folder to give every folder a fallback config. Paths in that config stay relative to the config
-itself, so its dependencies land next to it, not in the folder you ran `vendor` from. An explicit
-`-c` skips the fallback.
+If the current folder has no config, `vendor` uses the one that `DEFAULT_VENDOR_CONFIG` points to.
+Paths in that config are relative to the config, not to the folder you're in.
 
 ### Dependency fields
 
-Each dependency names a repository, a version and the files to take from it:
+Each dependency names a repository, a version, and the files to download:
 
 <!-- formats -->
 <details open>
@@ -351,29 +347,29 @@ files = ['cooltipz.min.css', 'LICENSE']
 </details>
 <!-- /formats -->
 
-| Field | What it holds |
+| Field | What it does |
 | --- | --- |
-| `repository` | The GitHub repository URL. Use `url` instead for anything else |
-| `version` | A release tag like `v1.0.0`, or a commit hash when tracking commits |
-| `files` | The files to download. A path ending in `/` takes a folder, and `*` makes a pattern ([details](#folders-and-globs)) |
-| `vendorFolder` | Where to save this dependency's files ([output folders](#output-folders)) |
-| `hashVersionFile` | Track a file's commits instead of releases ([details](#tracking-commits-instead-of-releases)) |
-| `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
-| `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
-| `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `install` | Run the download as an [installer](#installers) or a [Linux package](#linux-packages), or install it as [fonts](#fonts) |
-| `bin` | Installed files to run as commands from the top of the folder ([details](#commands-inside-a-folder)) |
-| `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
-| `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
-| `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
+| `repository` | The GitHub repository. For other sites, use `url` instead |
+| `version` | A release tag like `v1.0.0`, or a commit hash |
+| `files` | The files to download. Can include [folders and patterns](#folders-and-globs) |
+| `vendorFolder` | Where to save the files ([details](#output-folders)) |
+| `hashVersionFile` | Follow commits instead of releases ([details](#tracking-commits-instead-of-releases)) |
+| `releaseRegex` | Choose which releases to use ([details](#choosing-which-releases-count)) |
+| `locked` | Stop `vendor update` from changing the version ([details](#locking-a-dependency)) |
+| `alias` | Other names for the dependency ([details](#aliases)) |
+| `install` | Run the download as an [installer](#installers) or [Linux package](#linux-packages), or install it as [fonts](#fonts) |
+| `bin` | Executables to link at the top of the dependency's folder ([details](#linking-executables)) |
+| `shortcut` | Add the dependency's programs to your menu ([details](#menu-shortcuts)) |
+| `url` | Download from a site other than GitHub ([details](#downloading-from-other-sites)) |
+| `latest` | Where to find the newest version of a `url` dependency ([details](#finding-the-latest-version)) |
 
-The first three are all most dependencies need.
+Most dependencies only need the first three.
 
 ### Output folders and file names
 
 #### Output folders
 
-Files land in `./vendor/<dependency name>/` by default. To change the base folder, set
+By default, files are saved in `./vendor/<dependency name>/`. To change the base folder, set
 `vendorFolder` under `vendorConfig`:
 
 <!-- formats -->
@@ -411,8 +407,8 @@ vendorFolder = './my-vendors'
 </details>
 <!-- /formats -->
 
-A dependency can also set its own `vendorFolder`. Inside it, `{vendorFolder}` stands for the base
-folder. A dependency with its own folder does **not** get its name added to the path:
+A dependency can set its own `vendorFolder` too. Use `{vendorFolder}` for the base folder. The
+dependency's name isn't added to its own folder, so include it if you want it:
 
 <!-- formats -->
 <details open>
@@ -488,8 +484,7 @@ vendorFolder = '{vendorFolder}' # → ./my-vendors/
 
 #### Renaming files
 
-To save a file under another name or in another folder, write it as an object that maps the source
-path to the destination:
+To save a file under another name or in another folder, map its path to the new one:
 
 <!-- formats -->
 <details open>
@@ -540,22 +535,19 @@ files = ['dist/coloris.min.js', { LICENSE = '../licenses/COLORIS_LICENSE' }]
 </details>
 <!-- /formats -->
 
-An absolute destination is used exactly as written, like an absolute `vendorFolder`.
+- If the new path ends in `/`, the file keeps its name inside that folder. For example,
+  `"LICENSE": "docs/"` saves `docs/LICENSE`.
+- The new path can be absolute.
+- If you rename every file, you can leave out the list:
 
-A destination that ends in `/` is a folder, and the file keeps its name inside it. With
-`"LICENSE": "docs/"`, the file saves as `docs/LICENSE`. The same works for a file taken out of an
-archive.
-
-If every file has a destination, you can leave out the array:
-
-```json
-"files": { "LICENSE": "../licenses/COLORIS_LICENSE" }
-```
+  ```json
+  "files": { "LICENSE": "../licenses/COLORIS_LICENSE" }
+  ```
 
 ### Folders and globs
 
-A `files` path that ends in `/` takes the whole folder. A path with `*` or `?` is a glob pattern,
-and takes every file that matches:
+To download a whole folder, end its path with `/`. To download every file that matches a pattern,
+use `*` or `?` in the path:
 
 <!-- formats -->
 <details open>
@@ -609,68 +601,60 @@ repository = 'https://github.com/anthropics/skills'
 </details>
 <!-- /formats -->
 
-This saves every font under `fonts/`, keeping its subfolders, and each skill's `SKILL.md` as
-`<skill>.md`.
+This example saves:
 
-Folders and globs also work [inside archives](#inside-archives).
+- every file in `canvas-fonts/` to `fonts/`
+- each skill's `SKILL.md` under the skill's name, like `pdf.md`
 
 #### Folders
 
-The folder's contents land in the destination, keeping their own subfolders. Without a
-destination, the folder keeps its own name, so `"skills/canvas-design/canvas-fonts/"` saves to
-`canvas-fonts/`.
+Files keep their subfolders. If you don't choose a destination, the folder keeps its own name, so
+`"skills/canvas-design/canvas-fonts/"` is saved to `canvas-fonts/`.
 
 #### Patterns
-
-Only `*` and `?` make a path a pattern, so paths like `app/[id].tsx` stay literal. Inside a
-pattern, the rest of the glob syntax works too:
 
 | Pattern | Matches |
 | --- | --- |
 | `dist/*` | Files directly in `dist` |
-| `dist/**` | Every file in `dist`, at any depth |
-| `dist/**/*.js` | `.js` files in `dist`, at any depth |
+| `dist/**` | Every file in `dist`, including subfolders |
+| `dist/**/*.js` | Every `.js` file in `dist`, including subfolders |
 | `*.{md,txt}` | `.md` and `.txt` files at the top of the repository |
 | `docs/[ab]*.md` | `.md` files in `docs` that start with `a` or `b` |
 
-- Matching is case sensitive, on `/`-separated paths, on every platform.
-- Dotfiles match like any other file, and `.gitignore` doesn't apply.
-- `\` makes the next character literal, so `a\*b` matches a file named `a*b`.
-- `{version}` and `{tag}` are filled in before matching.
+- Patterns are case-sensitive, even on Windows.
+- Patterns match dotfiles too.
+- You can use `{version}` and `{tag}` in a pattern.
+
+<details>
+<summary>What if a file name contains special characters?</summary>
+
+A path is only a pattern if it contains `*` or `?`, so you can write a path like `app/[id].tsx` as it
+is. In a pattern, put `\` before a special character to match it literally. For example, `a\*b*`
+matches names that start with `a*b`.
+
+</details>
 
 #### Destinations
 
-A destination that ends in `/` keeps each file's path below the pattern's fixed folder. With
-`"dist/**/*.js": "scripts/"`, `dist/utils/a.js` saves as `scripts/utils/a.js`. A pattern with no
-destination, like `"files": ["dist/**/*.js"]`, does the same into the dependency folder.
+To save the matching files in a folder, end the destination with `/`. Files keep the subfolders that
+come after the fixed part of the pattern. For example, `"dist/**/*.js": "scripts/"` saves
+`dist/utils/a.js` as `scripts/utils/a.js`.
 
-Any other destination is a file name, built from these placeholders:
+To rename the files, use these placeholders in the destination:
 
-| Placeholder | For `skills/pdf/a.tar.gz` matched by `skills/**` |
+| Placeholder | Value for `skills/pdf/a.tar.gz`, matched by `skills/**` |
 | --- | --- |
 | `{path}` | `pdf/a.tar.gz` |
 | `{filename}` | `a.tar.gz` |
 | `{stem}` | `a.tar` |
 | `{ext}` | `gz` |
 | `{parent}` | `pdf` |
-| `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
 
-`{ext}` is empty for names like `Makefile` and `.bashrc`.
-
-#### Errors
-
-`vendor` checks the whole selection before it writes anything, and stops when:
-
-- A folder or pattern matches no files.
-- Two files would land on the same destination.
-- A match is a symlink or a submodule.
-- `hashVersionFile` is `true` and the first file is a folder or pattern. Name the file to track
-  instead.
+The [version placeholders](#release-assets) work here too.
 
 #### Inside archives
 
-An archive's members can be folders and patterns too, for release assets and `url` downloads
-alike:
+You can also take folders and patterns out of an archive:
 
 <!-- formats -->
 <details open>
@@ -730,35 +714,39 @@ repository = 'https://github.com/BurntSushi/ripgrep'
 </details>
 <!-- /formats -->
 
-Members follow the same rules as repository paths, and a leading `./` in a tarball's member names
-is ignored. In a list of members, a folder keeps its own name and a pattern keeps paths below its
-fixed folder.
+#### Updating folders
 
-To list its members, `vendor` downloads the whole archive, even a `.zip` it could otherwise read
-in pieces.
+`vendor update` only downloads the files that changed. If you edited a file that didn't change
+upstream, your edit stays. Use `--force` to download everything again.
 
-#### Requests
+<details>
+<summary>How many GitHub requests does a folder use?</summary>
 
-An install lists each repository folder with one GitHub API request, and downloads the files from
-`raw.githubusercontent.com`, which doesn't count against the rate limit. A `sync` with nothing
-changed makes no request at all, because the lockfile records every file a folder or pattern
-matched.
+Listing a folder takes one API request. Downloading its files doesn't count against GitHub's rate
+limit, and `vendor sync` makes no requests when everything is up to date.
 
-An update downloads only the repository files that changed. The lockfile records each file's git
-blob, and a file whose blob, destination and folder are all the same as before stays in place.
-A missing file is downloaded again, and `--force` downloads everything. `vendor` doesn't check
-the content of a kept file, so a local edit to one survives the update.
+</details>
+
+#### Errors
+
+`vendor` stops before writing any files if:
+
+- A folder or pattern doesn't match anything.
+- Two files would be saved to the same path.
+- A matching file is a symlink or a submodule.
+- `hashVersionFile` is `true` and the first item in `files` is a folder or pattern. Set
+  `hashVersionFile` to a file's path instead.
 
 ### Versions and releases
 
-By default, `version` holds a release tag, and `vendor update` moves a dependency to the newest
-release. You can also [track commits](#tracking-commits-instead-of-releases) instead.
+By default, `version` is a release tag, and `vendor update` moves to the newest release. You can also
+[track commits](#tracking-commits-instead-of-releases).
 
 #### Release assets
 
-A file that starts with `{release}/` comes from the release's assets instead of the repository.
-`{version}` in a path expands to the version number in the release tag. That's the first dotted
-run of numbers in the tag, like `1.2.3` or `2.16.60.2`, or the tag with its leading `v`s removed:
+Start a path with `{release}/` to download one of the release's assets instead of a file from the
+repository. Use `{version}` where the asset's name contains the version, so the path still works after
+an update:
 
 <!-- formats -->
 <details open>
@@ -815,37 +803,37 @@ files = [
 </details>
 <!-- /formats -->
 
-`{version}` stays as written in your config, so the same paths keep working after
-`vendor update`. `{tag}` works the same way but expands to the whole tag, like `v0.38.0`.
+These placeholders cover the other ways projects write a version:
 
-`{version:<joiner>}` splits the version into its parts and joins them again with `<joiner>`.
-A part is a run of letters or digits, so `.`, `-` and `_` all separate parts:
-
-| Version | Template | Result |
+| Placeholder | Value for the tag `v1.86.0` | What it does |
 | --- | --- | --- |
-| `10-1-0-26` | `{version:_}` | `10_1_0_26` |
-| `26.06` | `7z{version:}-x64.exe` | `7z2606-x64.exe` |
-| `1.86.0` | `boost_{version:_}.tar.gz` | `boost_1_86_0.tar.gz` |
-| `3.12` | `python{version:}.zip` | `python312.zip` |
+| `{version}` | `1.86.0` | The version number |
+| `{tag}` | `v1.86.0` | The whole tag |
+| `{version:_}` | `1_86_0` | Joins the parts with `_`, or any other text you put after the `:` |
+| `{version:}` | `1860` | Joins the parts with nothing between them |
+| `{version.2}` | `1.86` | Keeps the first two parts, or any other number of them |
 
-`{version.<count>}` keeps the first `<count>` parts, for folders named after a release series:
+If a name contains something else that changes, use `*` or `?` for that part. The pattern must match
+exactly one asset. Choose a name to save it as, since the asset's own name changes:
 
-| Version | Template | Result |
-| --- | --- | --- |
-| `5.3.0` | `Blender{version.2}/blender-{version}.zip` | `Blender5.3/blender-5.3.0.zip` |
-| `3.2.8` | `gimp/v{version.2}/` | `gimp/v3.2/` |
+```json
+"files": { "{release}/WinMerge-*-x64-PerUser-Setup.exe": "WinMerge-Setup.exe" }
+```
 
-An asset name with `*` or `?` is a glob pattern, for projects whose asset names don't follow the
-tag. `{release}/WinMerge-*-x64-PerUser-Setup.exe` finds the setup whatever the version. A
-pattern must match exactly one asset in the release, and vendor stops with the matching names
-when it matches several. Give a pattern a name to save the asset as, like
-`{ "{release}/WinMerge-*-x64-PerUser-Setup.exe": "WinMerge-Setup.exe" }`, or the members to
-extract from it.
+<details>
+<summary>How is the version read from a tag?</summary>
+
+`{version}` is the first group of numbers separated by dots, like `1.2.3` or `2.16.60.2`. If the tag
+has none, it's the whole tag without the `v` at the start.
+
+`{version:_}` and `{version.2}` split the version at every `.`, `-` and `_`.
+
+</details>
 
 #### Extracting files from archives
 
-To take files out of an archive, map the archive to the files you want. A list keeps their names,
-and a map renames them:
+To take files out of an archive, list the ones you want. To rename them, use an object instead of a
+list:
 
 <!-- formats -->
 <details open>
@@ -904,22 +892,28 @@ files = [
 </details>
 <!-- /formats -->
 
-- The supported formats are zip, tar, 7z, rar and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
-  brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
-  detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
-  name marks it. A RAR split into parts isn't supported.
-- A `.deb` or `.rpm` package's members are the files it installs, named from the root without a
-  leading `/`, like `usr/bin/gh`. `vendor` copies them out and runs none of the package's
-  scripts. A program that needs other packages' libraries may not start.
-- Only the files you name are unpacked. Members can also be
-  [folders and patterns](#inside-archives).
-- For a large `.zip`, only those files are downloaded, using HTTP range requests. The rest of the
-  archive never is.
+- You can also extract [folders and patterns](#inside-archives).
+- `vendor` supports zip, tar, 7z, rar, crx, xpi, deb and rpm archives, and files compressed with gzip,
+  xz, bzip2, zstd or brotli.
+- For a large `.zip`, `vendor` only downloads the files you named.
+- Files in a `.deb` or `.rpm` have paths like `usr/bin/gh`. To install the whole package, see
+  [Linux packages](#linux-packages).
+
+<details>
+<summary>Archive format details</summary>
+
+- `vendor` detects the format from the file's contents, so the file extension doesn't matter. Brotli
+  is the exception, and needs a name that ends in `.br`.
+- RAR archives split into several parts aren't supported.
+- To extract a folder or pattern, `vendor` has to download the whole archive.
+- A program extracted from a `.deb` or `.rpm` may not start if it needs libraries from other packages.
+
+</details>
 
 #### Choosing which releases count
 
-`releaseRegex` decides which releases count as the latest. `vendor` tests it against each
-release's tag and title, newest first.
+Some projects publish nightly builds or several programs from one repository. Set `releaseRegex` to
+choose which releases to use. `vendor` picks the newest release whose tag or title matches:
 
 <!-- formats -->
 <details open>
@@ -969,22 +963,19 @@ files = ['{release}/fzf-{version}-linux_amd64.tar.gz']
 </details>
 <!-- /formats -->
 
-These patterns cover the common cases:
+Some useful patterns:
 
-- `"^v\\d+\\.\\d+\\.\\d+$"` accepts plain versions like `v1.2.3` and nothing else.
-- `"^v(?!.*-(?:alpha|beta)).*"` skips alpha and beta pre-releases.
-- `"stable"` accepts any release with "stable" in its title.
-
-Patterns run on [`fancy-regex`](https://docs.rs/fancy-regex), so the lookarounds and
-backreferences a JavaScript pattern may use work too.
+- `"^v\\d+\\.\\d+\\.\\d+$"` only accepts plain versions like `v1.2.3`.
+- `"^v(?!.*-(?:alpha|beta)).*"` skips alpha and beta releases.
+- `"stable"` accepts releases with "stable" in the tag or title.
 
 > [!TIP]
-> In a JSON string, write each backslash twice, like `\\d`.
+> In JSON, write each backslash twice, like `\\d`.
 
 #### Tracking commits instead of releases
 
-To follow a file's latest commit instead of releases, set `hashVersionFile`. `version` then holds a
-commit hash:
+Set `hashVersionFile` to update when a file changes in the repository, instead of when a release comes
+out. `version` is then a commit hash:
 
 <!-- formats -->
 <details open>
@@ -1053,15 +1044,13 @@ files = ['dist/coloris.min.js']
 </details>
 <!-- /formats -->
 
-`hashVersionFile` takes a path or `true`.
-
-- A path tracks that file's latest commit.
-- `true` tracks the first file in `files`.
+- Set it to a path to track that file.
+- Set it to `true` to track the first file in `files`.
 
 ### Downloading from other sites
 
-A dependency that isn't on GitHub sets `url` instead of `repository`. When it downloads just that
-URL, `files` is the name to save it under:
+To download something that isn't on GitHub, set `url` instead of `repository`. Use `latest` to tell
+`vendor` where to find the newest version:
 
 <!-- formats -->
 <details open>
@@ -1115,34 +1104,31 @@ regex = 'v(\d+\.\d+\.\d+)'
 </details>
 <!-- /formats -->
 
-- `files` that names no URL describes the `url` download. A string is the name it's saved under,
-  and a map [extracts files from the archive](#extracting-files-from-archives), taking each member
-  to its name.
-- A URL with a filename can use that filename directly. For example, a Windows Go installer can
-  use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in
-  `/download` needs an explicit output name.
-- To download several URLs, map each one to its name, like
-  `"files": { "{url}/a.exe": "a.exe", "https://cdn.example.com/b.js": "b.js" }`. `{url}` in a
-  file expands to the `url` value.
-- Map a URL to a list to extract members under their own paths, like
-  `"files": { "{url}": ["bin/tool.exe"] }`.
-- `{version}`, `{version.<count>}` and `{version:<joiner>}` work as for releases. `{tag}` is the
-  version exactly as found, like `v1.2.3`.
-- `vendor` never sends your GitHub token to these sites.
+`vendor` never sends your GitHub token to other sites.
+
+#### Choosing the files
+
+| `files` value | What it does |
+| --- | --- |
+| `"tool.exe"` | Saves the `url` download as `tool.exe` |
+| `{ "bin/tool.exe": "tool.exe" }` | Treats the `url` download as an archive, and extracts `bin/tool.exe` as `tool.exe` |
+| `{ "{url}": ["bin/tool.exe"] }` | Extracts `bin/tool.exe` and keeps its path |
+| `"{url}/tool-{version}.msi"` | Adds to the `url`, and keeps the file name from the URL |
+| `{ "{url}/a.exe": "a.exe", "https://example.com/b.js": "b.js" }` | Downloads several URLs |
+
+The [version placeholders](#release-assets) work in `url` and `files`. `{tag}` is the version exactly
+as the site writes it, like `v1.2.3`.
 
 #### Finding the latest version
 
-`latest` says where the latest version comes from. It is a URL, or an object whose `url` is the
-URL and whose `regex`, `selector` or `json` read the version out of the page:
-
-| `latest` URL | The version is |
+| `latest` value | Where the version comes from |
 | --- | --- |
-| A git repository ending in `.git` | Its newest tag |
-| Any other URL | Read from the page it returns |
-| `{url}` | Read from the download itself, like a userscript's `// @version 1.4.2` line. Quote it in YAML |
-| Not set | `version` as written. Without one, the dependency installs once and `--force` downloads it again |
+| A URL ending in `.git` | The repository's newest tag |
+| Any other URL | The [page](#reading-the-version-from-a-page) or [JSON](#reading-the-version-from-json) at that URL |
+| `"{url}"` | The downloaded file itself, like a userscript with a `// @version 1.4.2` line |
+| Not set | The `version` in your config, so `vendor update` never changes it |
 
-A git repository works on any host that serves git over HTTPS, like Codeberg or GitLab:
+The `.git` option works with any host, like Codeberg or GitLab:
 
 <!-- formats -->
 <details open>
@@ -1191,55 +1177,55 @@ latest = 'https://codeberg.org/forgejo/forgejo.git'
 </details>
 <!-- /formats -->
 
-- Tags compare by number, so `v1.10.0` beats `v1.9.0`. `_` separates numbers too, as in
-  `curl-8_10_0`. A dotted version beats a bare build number or date like `r1234` or
-  `20240101`, but not a bare major like `v263` beside `v262.1`.
-- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `latest.regex` matches
-  them. Scoped tags like `@astrojs/react@4.0.0` hold a `/`, so they never count.
-- A tag is a prerelease, and is skipped, when its numbers are followed by a `-` (`v2.0.0-rc.1`),
-  by `rc`, `cr`, `alpha`, `beta`, `pre` or `dev` (`go1.25rc1`), or by `a`, `b` or `m` and a digit
-  (`v3.14.0a1`). Date tags like `2024-01-15` are skipped too.
-- A `-` and digits alone, like ImageMagick's `7.1.1-41`, is a patch level when most tags look like
-  that. It's a prerelease when plain releases outnumber it, or when releases often share its
-  numbers, like npm's `v1.0.1-0` beside `v1.0.1`.
-- With `latest.regex`, only the tags it matches count, prereleases included. A stable release
-  still beats a prerelease of the same version.
-- A repository with several tag schemes needs a `latest.regex` to say which one is current.
-  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"regex": "^go"`.
+`vendor` picks the highest version and skips prereleases. If a repository has several kinds of tags,
+set `regex` to choose the right ones. Go's repository has old tags like `release.r60.3` next to
+`go1.25.0`, so it needs:
+
+```json
+"latest": { "url": "https://github.com/golang/go.git", "regex": "^go" }
+```
+
+<details>
+<summary>How are tags compared?</summary>
+
+- Tags are compared by number, so `v1.10.0` is newer than `v1.9.0`. Underscores work like dots, as in
+  `curl-8_10_0`.
+- Tags like `v2.0.0-rc.1`, `go1.25rc1` and `v3.14.0a1` are prereleases. They're skipped unless `regex`
+  matches them, and a stable release of the same version still wins.
+- Tags like `7.1.1-41` can be patches or prereleases. `vendor` decides from the repository's other
+  tags.
+- Dates like `2024-01-15` are skipped. A version with dots wins over a plain build number or date,
+  like `r1234` or `20240101`.
+- Tags with an `@`, like `plugin-legacy@6.1.0`, only count if `regex` matches them. Tags with a `/`
+  never count.
+
+</details>
 
 #### Reading the version from a page
 
-A page can answer with just the version, like `v1.2.3`. For anything bigger, `latest.selector` and
-`latest.regex` pick the version out:
+If the page contains only the version, set `latest` to its URL. Otherwise, set `selector`, `regex` or
+both to find the version:
 
-| `selector` | `regex` | `vendor` reads |
-| --- | --- | --- |
-| - | - | The whole response, which must be just the version |
-| - | Set | The URL after redirects, then the page |
-| Set | - | The text of the first element the selector matches |
-| Set | Set | That element's text, then its HTML |
+| You set | Where `vendor` looks |
+| --- | --- |
+| `regex` | The URL after any redirects, then the page |
+| `selector` | The text of the first matching element |
+| Both | The matching element's text, then its HTML |
 
-- `regex` takes its first capture group, or the whole match when it has none.
-- A version holds letters, digits and `.`, `_`, `+`, `-` or `@`, with at least one digit unless
-  it's a full 40-character commit hash. Anything else, like a path or a JSON body, is refused.
-- `selector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
-  the version in your browser, choose **Inspect**, then **Copy selector**.
-- End the selector with `::attr(name)` to read an attribute instead of the text. A VS Code
-  extension's manifest holds `<Identity Version="6.3.5" />`, so `Identity::attr(Version)` gives
-  `6.3.5`. This is Scrapy's syntax rather than CSS, so add it after copying a selector.
-- The example above follows `/download/latest` to a file named after the version. The
-  [File Pilot starlog](https://filepilot.tech/starlog) works too. Its `.starlog-version` element
-  reads `Beta v0.8.5`, so `"selector": ".starlog-version"` with the same `regex`
-  gives `0.8.5`.
-- Searching the element's HTML finds a version kept in an attribute, like
-  `<a href="/download/v1.2.3">`.
-- `vendor` reads the HTML the server sends. A version that JavaScript fills in later isn't there.
+- `regex` returns its first capture group, or the whole match if it has none.
+- `selector` is a CSS selector, like `#latest` or `.release h2`. To get one, right-click the version
+  in your browser and choose **Inspect**, then right-click the highlighted element and choose
+  **Copy selector**.
+- To read an attribute, add `::attr(name)` to the selector. For example, `Identity::attr(Version)`
+  reads `6.3.5` from `<Identity Version="6.3.5" />`.
+
+> [!NOTE]
+> `vendor` doesn't run JavaScript, so it can't see a version that a script adds to the page.
 
 #### Reading the version from JSON
 
-An API that answers in JSON takes `latest.json`, a
-[JSON pointer](https://datatracker.ietf.org/doc/html/rfc6901) to the value that holds the version.
-NuGet lists every version of a package:
+If the URL returns JSON, set `json` to the path of the version. This example reads a list of versions
+from NuGet:
 
 <!-- formats -->
 <details open>
@@ -1296,25 +1282,24 @@ json = 'versions'
 </details>
 <!-- /formats -->
 
-- `data/0/version` reads `data[0].version`. A leading `/`, as the standard writes it, is optional.
-  An empty pointer, `""`, is the whole answer.
-- A string or number there is the version, or what `regex` searches.
-- A list holds versions, and the latest stable one wins. Versions compare like
-  [tags](#finding-the-latest-version), and with `regex` only the versions it matches count.
-- A capture group in `regex` takes the version out of each entry it matches. A GitHub
-  release lists asset names like `cpython-3.15.2+20261124-…tar.gz`, so `assets/*/name` with
-  `cpython-(\d+\.\d+\.\d+\+\d+)-…` ranks the `3.15.2+20261124` part of each.
-- A `*` segment matches every entry of a list or object. Go's `https://go.dev/dl/?mode=json` is a
-  list of releases, so `*/version` ranks the `version` of each.
-- `json` and `selector` can't both be set.
+| `json` value | What it reads |
+| --- | --- |
+| `data/0/version` | A single value, `data[0].version` |
+| `versions` | The newest version in a list |
+| `*/version` | The newest `version` among all the items in a list or object |
+| `""` | The whole response |
 
-#### Reading other values from the page
+Add `regex` if the version is only part of the value. For example, `assets/*/name` reads file names
+like `cpython-3.15.2+20261124-….tar.gz`, and a `regex` with a capture group takes the version out of
+each.
 
-Some download URLs hold more than the version, like a year folder or a rebuild number. Values
-read beside the version fill placeholders of their own names in `url` and in file URLs.
+#### Filling in the rest of the URL
 
-A named group in `latest.regex` is one such value. sqlite's download page lists each file with its
-version and SHA3 hash, so one regex gives all three. A group named `version` is the version:
+Some download URLs contain more than the version, like a year or a build number. You can read those
+values from the page too, and use them as placeholders in the URL.
+
+With `regex`, name a group to create a placeholder. Here `(?<path>…)` fills in `{path}`, and
+`(?<version>…)` sets the version:
 
 <!-- formats -->
 <details open>
@@ -1372,9 +1357,7 @@ regex = 'PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip)
 </details>
 <!-- /formats -->
 
-`latest.find` reads values by name, each with its own `regex`, `selector` or `json`. A lookup
-without a `url` reads the `latest` page, so GIMP's version list gives the installer's file name
-and digest in one request:
+With JSON or selectors, use `find`. Each value has a name and its own `json`, `selector` or `regex`:
 
 <!-- formats -->
 <details open>
@@ -1446,17 +1429,22 @@ json = 'STABLE/0/windows/0/sha256'
 </details>
 <!-- /formats -->
 
-- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version and the
-  values found before it, like `https://download.blender.org/release/Blender{version.2}/`.
-- `regex` takes the group named `value`, its first group, or the whole match. When it matches more
-  than once, the match with the highest numbers wins, so `-setup-2.exe` beats `-setup-1.exe`.
-  Every run of digits counts, so pin the rest of the name in the pattern.
-- Values fill URLs only, never the names files are saved under. Each is one line, with no spaces
-  or `..`. A value nothing uses is dropped, and one a URL uses but the page lacks fails the lookup.
-- A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
-  match is deleted and the install fails.
-- The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value
-  at the same version, like a rebuilt installer, counts as an update.
+- A value named `sha256`, `sha512` or `sha3_256` is used as a checksum. The install fails if the
+  download doesn't match it.
+- `find` reads from the `latest` page. To read from another page, give the value its own `url`.
+- These placeholders only work in URLs. You can't use them in the names files are saved as.
+
+<details>
+<summary>More about these values</summary>
+
+- If a `regex` in `find` matches several times, the match with the highest numbers wins. For example,
+  `-setup-2.exe` wins over `-setup-1.exe`.
+- The `url` of a value in `find` can use `{url}`, the version placeholders and any value above it.
+- A value can't contain spaces or `..`.
+- If a value changes but the version doesn't, like for a rebuilt installer, `vendor update` downloads
+  it again.
+
+</details>
 
 ### Locking a dependency
 
@@ -1510,12 +1498,12 @@ locked = true
 </details>
 <!-- /formats -->
 
-`vendor update` skips a locked dependency, and `vendor outdated` leaves it out. `vendor sync` still
-downloads its files if they're missing.
+`vendor update` and `vendor outdated` skip a locked dependency. `vendor sync` still downloads its
+files if they're missing.
 
 ### Aliases
 
-`alias` gives a dependency other names. It takes one name or a list:
+Use `alias` to give a dependency other names. It takes one name or a list:
 
 <!-- formats -->
 <details open>
@@ -1566,15 +1554,17 @@ alias = ['k8s', 'kc']
 </details>
 <!-- /formats -->
 
-- An alias works wherever a command takes a dependency name, so `vendor update k8s` updates
-  `kubectl`.
-- Each name and alias belongs to one dependency. A config where two share one doesn't load.
+- You can use an alias in any command, so `vendor update k8s` updates `kubectl`.
+- Two dependencies can't share a name or an alias.
 
-### Commands inside a folder
+### Linking executables
 
-Some programs need their whole folder, like Go with its `bin/`, `lib/` and `src/`. `bin` names
-the files in it to run as commands, and each gets a link at the top of the dependency folder. A
-folder on your `PATH` then holds the commands, not the tree:
+Some programs only work inside their own folder. Go, for example, needs the `lib/` and `src/`
+folders that come with it.
+
+Use the `bin` key to list the executables you want to run. `vendor` keeps the program's folder
+intact and links each executable at the top of the dependency's folder, so that's the only folder
+you need on your `PATH`:
 
 <!-- formats -->
 <details open>
@@ -1644,46 +1634,32 @@ regex = '^go(\d+\.\d+\.\d+)'
 </details>
 <!-- /formats -->
 
-- On Linux and macOS, a link is a relative symlink.
-- On Windows, a link is a small `go.exe` launcher with the relative path to the program embedded
-  in it.
-  It works from cmd, PowerShell, Git Bash and other programs, and runs `.exe`, `.com`, `.cmd`,
-  `.bat` and `.ps1` files.
-- `bin` takes one path or a list.
-- A link never replaces a file vendor didn't write.
-- `vendor update` and `vendor uninstall` remove the links with the files, and `vendor sync` puts
-  back a missing one.
-- A dependency that runs an installer has nothing to link.
-
-[Registry](#program-registry) programs that need their folder, like go and neovim, set `bin` for
-you and keep the folder in `libexec/<name>/`.
+- `bin` takes one path or a list of paths, relative to the dependency's folder.
+- Links are symlinks on Linux and macOS, and small `.exe` launchers on Windows.
+- On Windows, you can link `.exe`, `.com`, `.cmd`, `.bat` and `.ps1` files.
+- [Registry](#program-registry) programs that need this, like `go` and `neovim`, set `bin` for you.
 
 #### Menu shortcuts
 
-`shortcut` adds a program to your menu: a Start-menu entry in a `vendor` folder on Windows, and a
-`.desktop` entry in `~/.local/share/applications` on Linux. macOS has no menu for a bare program,
-so it gets none.
+Set `shortcut` to add a program to the Start menu on Windows or the applications menu on Linux. It
+does nothing on macOS.
 
-| Value | Shortcuts |
+| `shortcut` value | What you get |
 | --- | --- |
-| `true` | One per `bin` command |
-| `"app/App.exe"` or a list of paths | One per file, named after it |
-| `{ "My App": "app/App.exe" }` | One per name |
+| `true` | A shortcut for each executable in `bin` |
+| `"app/App.exe"`, or a list of paths | A shortcut for each file, named after the file |
+| `{ "My App": "app/App.exe" }` | A shortcut with the name you choose |
 
-Paths are inside the dependency folder. The lockfile records each shortcut, so `vendor update` and
-`vendor uninstall` remove them, and a shortcut never replaces a file vendor didn't write. One you
-delete stays deleted until `vendor sync --force`. A dependency that runs an installer can't set
-`shortcut`, since the installer makes its own.
+Paths are relative to the dependency's folder. If you delete a shortcut and want it back, run
+`vendor sync --force`.
 
 ### Installers
 
-`install: true` installs a program instead of keeping the download. vendor checks the file to
-see what it is:
+Some programs come as an installer. Set `install: true` to run the installer instead of saving it to
+your vendor folder. This works with Windows setup programs and with
+[Linux packages](#linux-packages).
 
-- On Windows, a setup program runs silently.
-- On Linux, a [`.deb` or `.rpm`](#linux-packages) goes to the package manager.
-
-`files` must name exactly one download, the one to install:
+`files` must name a single download, which is the installer:
 
 <!-- formats -->
 <details open>
@@ -1729,69 +1705,68 @@ install = true
 </details>
 <!-- /formats -->
 
-- `vendor sync` downloads the setup to a temporary folder, runs it, and deletes it.
-- The lockfile records the program's Apps & Features entry instead of files.
-- `vendor update` installs the new release over the old one.
-- `vendor uninstall` runs the program's uninstaller silently.
-- A program you remove from Settings comes back on the next `vendor sync`.
-- A program already installed at the release's version is recorded without running the
-  installer, so no UAC prompt. `vendor sync --force` runs it anyway.
+- Windows installers run silently. You may still see a UAC prompt if the program needs admin rights.
+- `vendor uninstall` runs the program's own uninstaller. If you remove the program from Windows
+  Settings instead, the next `vendor sync` installs it again.
+- If the right version is already installed, `vendor` doesn't run the installer. Use
+  `vendor sync --force` to run it anyway.
 
-Pick programs that don't update themselves. vendor tracks the version it installed, and a
-self-update leaves that record behind.
+> [!TIP]
+> Avoid programs that update themselves. `vendor` only knows about the version it installed, so its
+> record goes out of date.
 
-#### Installer types
+#### Installer options
 
-vendor detects the type from the file:
+To change how an installer runs, set `install` to an object:
 
-| Type | Installers | Silent switches vendor adds |
+```json
+"install": { "scope": "user", "args": ["/NOICONS"] }
+```
+
+| Key | What it does |
+| --- | --- |
+| `scope` | `user` installs for you only, and `machine` for every user. By default, the installer decides |
+| `args` | A list of extra arguments for the installer |
+| `relaunch` | Whether to close the program before installing and reopen it after ([details](#updating-a-running-program)) |
+| `type` | The installer type, if `vendor` detects the wrong one |
+
+`vendor` detects the type from the file and adds the arguments that make it silent:
+
+| Type | Used for | Silent arguments |
 | --- | --- | --- |
 | `nsis` | Nullsoft (NSIS) | `/S` |
 | `inno` | Inno Setup | `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-` |
-| `msi` | Windows Installer | `msiexec /i … /qn /norestart` |
-| `msix` | MSIX and AppX packages | none, installed with `Add-AppxPackage` |
-| `exe` | anything else | none, so give the switches in `args` |
+| `msi` | Windows Installer | `/qn /norestart` |
+| `msix` | MSIX and AppX packages | None needed |
+| `exe` | Any other installer | None, so add the program's own to `args` |
 
-An `exe` setup often wraps an Inno or NSIS one. vendor spots that when uninstalling and uses the
-matching switches. Otherwise it uses the uninstaller's own quiet command, or warns you it may ask
-questions.
+If `type` is all you need to set, you can write it directly, like `install: inno`.
 
-`install: installer` means the same as `true`. `install` also takes a type, like `inno` or
-`package`, or an object:
+#### Updating a running program
 
-| Key | What it holds |
-| --- | --- |
-| `type` | One of the types above, when detection should not decide |
-| `args` | Extra arguments, passed after the silent switches exactly as written |
-| `scope` | `user` to install for you alone, `machine` for every user. Unset leaves it to the installer |
-| `relaunch` | Whether to close the program if it is running and start it again after. Unset follows `vendorConfig.relaunchPrograms` |
-
-#### While an installer runs
-
-- One that needs admin rights raises the usual UAC prompt, and vendor waits for it.
-- Installers run one at a time, in config order. Other downloads carry on.
-- After 3 minutes, vendor rings the terminal bell, since the installer may be stuck on a window
-  it couldn't hide.
-
-vendor won't install over a running program, because many installers can't replace its files
-yet still report success. Close the program first, or let vendor do it for every installer:
+`vendor` won't install over a program that's running. Close it first, or let `vendor` close and
+reopen programs for you:
 
 ```yml
 vendorConfig:
   relaunchPrograms: true
 ```
 
-vendor then asks the program to quit the way Windows does at shutdown, installs, and starts it
-again. An installer's own `relaunch` overrides this setting. If the program's version hasn't
-changed afterwards, the install fails.
+To choose for a single program, set `relaunch` in its [installer options](#installer-options).
+
+<details>
+<summary>Why did my terminal beep?</summary>
+
+`vendor` rings the terminal bell when an installer has been running for 3 minutes. The installer may
+be waiting for an answer in a window you can't see.
+
+</details>
 
 #### Trusting a config
 
-An installer runs code from the internet, so vendor only runs installers from your own config.
-That's the one `-c` names, or the one `VENDOR_CONFIG` or `DEFAULT_VENDOR_CONFIG` points at.
-
-A config vendor finds by searching, like one in a project you cloned, needs your trust before it
-runs installers or writes outside its own folder. vendor lists what it would do and asks once:
+An installer can run any code on your machine, so `vendor` asks before it runs one from a config
+that came from someone else, like a project you cloned. It also asks before such a config writes
+files outside its own folder:
 
 ```text
 vendor.json writes outside its folder: ~/.local/bin
@@ -1799,51 +1774,53 @@ and runs installers for: gh
 Remember these approvals for this config? [y/N]
 ```
 
-- A yes is remembered on this machine until that list changes, like after a `git pull` adds a
-  path.
-- `vendor trust --dry-run` shows pending approvals. `vendor trust` remembers them without
-  installing the dependencies.
-- `--trust` trusts the config for one run without asking.
-- Without a terminal, or with `--plain`, `--json` or `--pr`, vendor can't ask, so the command
-  fails and names `--trust`.
-- `--dry-run` never asks, and shows what would need trust.
-- Writing outside covers `vendorFolder`, outputs, `singleLockfile` and the lockfile's `savePath`.
-- A lockfile never deletes a file outside its folder unless the config declares that file too.
+- `vendor` remembers your approval, and asks again if the config changes what it needs.
+- `vendor trust` approves a config without installing anything. Add `--dry-run` to see what it needs
+  first.
+- `--trust` approves a config for a single run. Use it in scripts and CI, where `vendor` can't ask.
+
+<details>
+<summary>Which configs need approval?</summary>
+
+A config is trusted automatically if you point to it with `-c`, `VENDOR_CONFIG` or
+`DEFAULT_VENDOR_CONFIG`. A config that `vendor` finds in the current folder needs approval.
+
+`vendor` can't ask when there's no terminal, or when you pass `--plain`, `--json` or `--pr`. The
+command then fails unless you also pass `--trust`.
+
+</details>
+
+<details>
+<summary>What counts as writing outside the folder?</summary>
+
+These settings can point outside the config's folder:
+
+- `vendorFolder`
+- a destination in `files`
+- `singleLockfile`
+- `savePath` in the lockfile
+
+</details>
 
 #### Linux packages
 
-On Linux, `install: true` hands a `.deb` or `.rpm` to the system's package manager instead of
-extracting it, so the package's dependencies and setup scripts get installed too:
+On Linux, `install: true` gives a `.deb` or `.rpm` file to your package manager, which also installs
+the packages it depends on:
 
-| Package | Manager | Installs with | Removes with |
-| --- | --- | --- | --- |
-| `.deb` | apt | `apt-get install -y ./file.deb` | `apt-get remove -y <name>` |
-| `.rpm` | dnf, then zypper | `dnf install -y ./file.rpm` | `dnf remove -y <name>` |
+| Package | Package manager |
+| --- | --- |
+| `.deb` | `apt` |
+| `.rpm` | `dnf`, or `zypper` if there's no `dnf` |
 
-- The manager needs root, so vendor runs it through `sudo`, which may ask for your password.
-- The lockfile records the package's name. A package you remove by hand comes back on the next
-  `vendor sync`.
-- `vendor uninstall` only removes packages this workspace installed on this machine.
-- A package already installed at the same version and architecture is recorded without running
-  the manager, and `vendor uninstall` leaves it alone.
-- `install: package` refuses any other file.
-- Registry entries never install packages, since they target an OS, not a distribution. Set
-  `install` in your own config. On a system without the right manager, vendor stops and names
-  the one it needs.
-- Some packages, like Chrome or VS Code, add their own repository, so the system updates them too.
+- `vendor` runs the package manager with `sudo`, so it may ask for your password.
+- `vendor uninstall` leaves a package alone if it was already installed before you added it.
+- [Registry](#program-registry) programs never install packages. To use one, write the entry
+  yourself.
 
 ### Fonts
 
-`install: font` installs a dependency's fonts for you alone, with no admin rights. Its files land
-in a folder named after it inside your font folder, instead of the vendor folder:
-
-| OS | Folder | Then |
-| --- | --- | --- |
-| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts\<name>\` | Each font is listed under `HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts` and loaded, so running programs see it |
-| Linux | `~/.local/share/fonts/<name>/` | `fc-cache` refreshes the font cache |
-| macOS | `~/Library/Fonts/<name>/` | - |
-
-A Nerd Font release holds each font as one archive, so a pattern picks the family you want:
+Set `install: font` to install fonts for your user. You don't need admin rights. This entry installs
+the JetBrains Mono Nerd Font:
 
 <!-- formats -->
 <details open>
@@ -1893,20 +1870,33 @@ install = 'font'
 </details>
 <!-- /formats -->
 
-- `vendor add nerd-font:JetBrainsMono` writes that entry for you. See
-  [Programs with variants](#programs-with-variants).
-- `.ttf`, `.otf`, `.ttc` and `.otc` files are fonts. Other files, like a license, stay beside them.
-- `vendor update` and `vendor uninstall` unload the old fonts first, since Windows keeps a loaded
-  font's file open.
-- On Windows a `vendorFolder` of the dependency's own still decides where the files go. Linux and
-  macOS read fonts only from their font folder, so there it's an error. A `vendorFolder` in the
-  `default` block doesn't apply to fonts.
+You don't have to write it by hand, because
+[`vendor add nerd-font:JetBrainsMono`](#programs-with-variants) does it for you.
+
+Each dependency gets its own folder inside your font folder:
+
+| OS | Font folder |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Microsoft\Windows\Fonts` |
+| Linux | `~/.local/share/fonts` |
+| macOS | `~/Library/Fonts` |
+
+- `.ttf`, `.otf`, `.ttc` and `.otc` fonts are supported.
+- On Windows, you can set `vendorFolder` on the dependency to use another folder. Linux and macOS
+  only load fonts from the folders above.
+
+<details>
+<summary>Does the default vendorFolder apply to fonts?</summary>
+
+Fonts ignore it. They still go to your font folder, so you can add fonts to a
+[global programs](#global-programs) config.
+
+</details>
 
 ### Default options
 
-A `default` object sets values for every dependency that doesn't set them itself.
-`defaultVendorOptions` is another name for the same object. In this example both dependencies come
-from one repository and track commits:
+Use `default` to set a value for every dependency at once. A dependency's own value wins. In this
+example, both dependencies come from the same repository and follow commits:
 
 <!-- formats -->
 <details open>
@@ -1982,35 +1972,40 @@ version = 'afde2592a6254be7c14ccac520cb608bd1adbaf9'
 </details>
 <!-- /formats -->
 
-- `install` works here too, like `install: font` for a config that holds only fonts. A
-  dependency sets `install: false` to opt out.
-- `alias`, `bin` and `shortcut` name one dependency's own things, so `default` can't hold them.
+- `defaultVendorOptions` is another name for `default`.
+- You can set `install` here too, like `install: font` in a config of fonts. To leave one dependency
+  out, set `install: false` on it.
+- `alias`, `bin` and `shortcut` can't go in `default`, because each dependency needs its own.
 
 ## Commands
 
-Every command has short aliases, like `vendor s` for `vendor sync`. Run `vendor help <command>` to
-see a command's options in your terminal.
+Every command has short aliases, like `vendor s` for `vendor sync`. Run `vendor help <command>` to see
+a command's options.
 
 ### Options for every command
 
-These go before or after the command name.
+You can put these before or after the command name.
 
 | Option | What it does |
 | --- | --- |
 | `-c, --config <file/folder path>` | Use this config file, or the config in this folder |
-| `-p, --plain` | Print plain lines instead of the live display, and ask no questions |
+| `-p, --plain` | Print plain lines instead of the live display, and use default answers instead of asking |
 | `-v, --version` | Print the version |
 | `-h, --help` | Print help |
 
-`VENDOR_CONFIG` sets the config path too, and `DEFAULT_VENDOR_CONFIG` is the fallback when no config
-is found. [Where vendor looks for the config](#where-vendor-looks-for-the-config) has the details.
+- `VENDOR_CONFIG` sets the config path too. See
+  [Where vendor looks for the config](#where-vendor-looks-for-the-config).
+- Set `NO_COLOR` to turn off colors.
+- `vendor` exits with `0` when the command works, `1` when it fails, and `130` when you press Ctrl-C.
 
-`--plain` also skips the questions `vendor` would otherwise ask, like whether to create a config,
-and takes the default answer instead. Set `NO_COLOR` to print without colours. Links to
-repositories and releases only appear when the output goes to a terminal.
+### Shared options
 
-`vendor` exits with `0` when the command worked, `1` when it failed, and `130` when you stop it with
-Ctrl-C.
+| Option | Commands | What it does |
+| --- | --- | --- |
+| `--dry-run` | `sync`, `update`, `install`, `uninstall`, `trust` | Show what the command would download, write and delete, and change nothing |
+| `--offline` | `sync`, `update`, `install`, with `--dry-run` | Don't use the network. Versions come from the config, and sizes aren't shown |
+| `--trust` | `sync`, `update`, `install` | Let a config from someone else run installers and write outside its folder, for this run ([details](#trusting-a-config)) |
+| `--json` | `update`, `outdated` | Print the version changes as [JSON](#vendor-outdated) |
 
 ### Command list
 
@@ -2025,6 +2020,7 @@ Ctrl-C.
 | `uninstall <names...>` | `remove`, `delete`, `del`, `rm` | Delete dependencies and their files |
 | `list` | `ls` | Print the dependencies in the config |
 | `config [edit]` | `cfg` | Print the config file's path, or open it in an editor |
+| `trust` | | Approve a config that came from someone else |
 | `login [token]` | `auth` | Log in to GitHub, or check the login |
 | `logout` | | Delete the saved GitHub token |
 | `completions <shell>` | | Print a shell completion script |
@@ -2034,19 +2030,18 @@ Ctrl-C.
 
 ### `vendor init`
 
-`vendor init` creates a config file in the current folder. It asks which format to use and where
-dependencies go, with an answer already filled in for each. `-y` takes those answers without
-asking, and so does a run where nobody is at the terminal.
+`vendor init` creates a config file in the current folder. It asks which format to use and where to
+save dependencies. `-y` uses the default answers without asking.
 
-The defaults suit the project:
+The defaults depend on your project:
 
-- A Rust or Python project (`Cargo.toml`, `pyproject.toml`) gets `vendor.toml`. Anything else gets
+- Rust and Python projects (`Cargo.toml`, `pyproject.toml`) get `vendor.toml`. Other projects get
   `vendor.yml`.
-- A Go, PHP or Ruby project (`go.mod`, `composer.json`, `Gemfile`) already uses `./vendor`, so
-  dependencies go to `./vendorfiles` instead.
+- Go, PHP and Ruby projects (`go.mod`, `composer.json`, `Gemfile`) already use `./vendor`, so
+  dependencies go in `./vendorfiles` instead.
 
-Name a format, a config file or a folder to skip the format question. `package.json` adds the
-vendor keys to the existing file. `--folder` sets where dependencies go.
+To skip the format question, name a format, a file or a folder. `package.json` adds the config to your
+existing file. `--folder` sets where dependencies go.
 
 ```bash
 vendor init
@@ -2055,73 +2050,49 @@ vendor init package.json
 vendor init tools --folder ./bin -y
 ```
 
-The new config links the [JSON Schema](#json-schema), so editors can complete and check it.
+The new config links to the [JSON Schema](#json-schema), so your editor can check it.
 
 ---
 
 ### `vendor sync`
 
-`vendor sync` downloads every dependency whose files are missing or out of date. `-f`/`--force`
-downloads them again even when they're up to date. `vendor` checks the [lockfile](#lockfile) to see
-what's out of date. Name dependencies to sync only those:
+`vendor sync` downloads every dependency that's missing or out of date, based on the
+[lockfile](#lockfile). Name dependencies to sync only those. `-f`/`--force` downloads them again even
+if they're up to date.
 
 ```bash
 vendor sync
 vendor sync React Express --force
 ```
 
-`--dry-run` lists what each out-of-date dependency would download, where it would go, and what it
-would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
-show as written in the config, without sizes.
-
-`--trust` trusts a config that isn't your own for this run, so it may run
-[installers](#installers) and write outside its folder.
-
 ---
 
 ### `vendor update`
 
-`vendor update` installs the latest version of every dependency. Name dependencies to update only
-those:
+`vendor update` moves every dependency to its latest version, except [locked](#locking-a-dependency)
+ones. Name dependencies to update only those. If a name is wrong, nothing is updated.
 
 ```bash
 vendor update
 vendor update React Express
 ```
 
-`vendor update` checks every name before it changes anything, so a typo stops the whole run.
+| Option | What it does |
+| --- | --- |
+| `--no-install` | Write the new versions to the config, but don't download or install anything. The next `vendor sync` installs them |
+| `--pr` | Print a Markdown summary of the changes, to use as a pull request description |
+| `--json` | Print the changes as JSON, in the same format as [`vendor outdated --json`](#vendor-outdated) |
 
-`--pr` prints a Markdown summary of the changes, ready to use as a pull request description in your
-own workflow. With names, it summarises only those dependencies. For a ready-made workflow, see
-the [GitHub Action](#github-action). [Locked](#locking-a-dependency) dependencies are skipped.
-
-`--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
-installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
-lockfile and installs the new versions. A program that updated itself is already at the new
-version, so that sync records it and runs no installer.
-
-With `--dry-run`, `--no-install` lists only the versions it would write.
-
-`--json` prints the version changes as JSON instead of the usual output, in the shape
-[`vendor outdated --json`](#vendor-outdated) uses. If the update fails partway, the JSON lists the
-changes already written and the error.
-
-`--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
-With `--offline` it can't look for newer versions, so it shows the configured ones.
-
-`--trust` trusts a config that isn't your own for this run, so it may run
-[installers](#installers) and write outside its folder.
+To open those pull requests automatically, see the [GitHub Action](#github-action).
 
 ---
 
 ### `vendor outdated`
 
-`vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
-version links to its release page and shows how long ago it came out. Human output also lists
-entries that need syncing locally, even when their configured version is current.
+`vendor outdated` lists the dependencies that have a newer version. For a GitHub release, it links to
+the release and shows how long ago it came out. It also lists dependencies whose files need syncing.
 
-`--json` prints them as JSON instead, for scripts and CI. `changes` lists only dependencies whose
-config version is behind, and is empty when none are:
+`--json` prints the list as JSON, for scripts and CI. `changes` is empty when everything is up to date:
 
 ```json
 {
@@ -2138,48 +2109,26 @@ config version is behind, and is empty when none are:
 }
 ```
 
-- `source` is the repository, or for a [`url` dependency](#downloading-from-other-sites) the `url`
-  as the config writes it, with its `{version}` placeholder.
-- `from` is `null` when the config had no version yet.
+- `source` is the repository, or the `url` as written in the config.
+- `from` is `null` if the config had no version.
 - `releaseUrl` and `publishedAt` are `null` when the version doesn't come from a GitHub release.
-- When the run fails, the JSON still lists the changes made before the failure, adds an `error`
-  with the message, and `vendor` exits with `1`.
+- If `vendor update --json` fails partway, the JSON lists the changes made so far and adds an `error`.
 
 ---
 
 ### `vendor install`
 
-`vendor install`, or its alias `vendor add`, adds dependencies to the config. Each source can be any
-of these:
+`vendor install`, or `vendor add`, adds dependencies to the config and downloads them. A source can be:
 
-| Source | Looks like |
+| Source | Example |
 | --- | --- |
 | A [program name from the registry](#program-registry) | `rg` |
 | A repository URL | `https://github.com/th-ch/youtube-music` |
 | `owner/repo` | `Araxeus/vendorfiles` |
 | A repository name to search GitHub for | `React` |
 
-A registry program needs no file list. For any other source, list the files with `-f`. Pin any
-source to a version with `source@version`, like `vendor add fd@v10.2.0`.
-
-`--dry-run` resolves the version and lists each download with its size, the files it writes, and
-any files from an earlier install that it would delete. That costs the one GitHub lookup a real
-install starts with. `--offline` skips it, and uses the pinned or configured version. It also reads
-only the cached program registry and never searches GitHub, so a name the registry doesn't know has
-to be written as `owner/repo`.
-
-When the folder has no config, `vendor install` offers to create one first, as
-[`vendor init`](#vendor-init) would.
-
-| Option | What it does |
-| --- | --- |
-| `-f, --files <files...>` | The files to download. A registry program needs none. |
-| `-n, --name [name]` | The name to give the dependency in the config |
-| `--refresh` | Re-check the program registry rather than trusting the cached copy |
-| `--dry-run` | Print the entry and what installing it would do, and change nothing |
-| `--offline` | With `--dry-run`, skip the network |
-| `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--trust`. |
-| `--trust` | Trust a config that isn't your own for this run, so it may run [installers](#installers) and write outside its folder |
+Registry programs know their files. For any other source, list the files with `-f`. To pin a version,
+add it after `@`, like `vendor add fd@v10.2.0`.
 
 ```bash
 vendor add rg fd
@@ -2187,38 +2136,45 @@ vendor add Araxeus/vendorfiles@v1.0.0 -f README.md LICENSE
 vendor i https://github.com/th-ch/youtube-music -f "{release}/YouTube-Music-{version}.exe"
 ```
 
+| Option | What it does |
+| --- | --- |
+| `-f, --files <files...>` | The files to download |
+| `-n, --name [name]` | The dependency's name in the config |
+| `--refresh` | Check the registry for changes instead of using the cached copy |
+| `--list` | List the programs you can add by name, like `vendor search` |
+
+- If the folder has no config, `vendor install` offers to create one.
+- With `--dry-run --offline`, `vendor` only uses the cached registry and doesn't search GitHub, so
+  write other sources as `owner/repo`.
+
 ---
 
 ### `vendor search`
 
-`vendor search` finds programs you can add by name. [Finding a program](#finding-a-program) shows how
-the search works. `--refresh` checks the registry for changes first.
+`vendor search` finds programs you can add by name. See [Finding a program](#finding-a-program).
+`--refresh` checks the registry for changes first.
 
 ---
 
 ### `vendor uninstall`
 
-`vendor uninstall` deletes a dependency's files and removes it from the config and the lockfile.
-It checks every name before it removes anything.
-For an [installer](#installers), it runs the program's uninstaller instead. `--keep` only removes
-it from the config and the lockfile, and leaves its files or program in place.
-
-`--dry-run` lists the files it would delete, the program it would uninstall and the shortcuts it
-would remove, and changes nothing.
+`vendor uninstall` deletes a dependency's files and removes it from the config and the lockfile. For an
+[installer](#installers), it runs the program's uninstaller instead. `--keep` only removes it from the
+config and the lockfile, and leaves its files or program in place.
 
 ---
 
 ### `vendor list`
 
-`vendor list` prints the dependencies in the config. `vendor config list` does the same. When the
-config has an [installer](#installers), a `TYPE` column marks which dependencies run one.
+`vendor list` prints the dependencies in the config. If any run an [installer](#installers), a `TYPE`
+column shows which ones.
 
 ---
 
 ### `vendor config`
 
-`vendor config` prints the path of the config file it found. `vendor config edit` opens that file in
-the editor you name, or in `$EDITOR`, or in your system's default editor:
+`vendor config` prints the path of the config file. `vendor config edit` opens it in the editor you
+name, in `$EDITOR`, or in your system's default editor:
 
 ```bash
 vendor cfg edit "code --wait"
@@ -2226,22 +2182,25 @@ vendor cfg edit "code --wait"
 
 ---
 
+### `vendor trust`
+
+`vendor trust` approves a config that came from someone else, so it can run installers and write
+outside its folder. It doesn't install anything. `--dry-run` shows what needs approval. See
+[Trusting a config](#trusting-a-config).
+
+---
+
 ### `vendor login` and `vendor logout`
 
-`vendor login` saves a GitHub token. With no token given, it logs you in through your browser. That
-needs a terminal, so in CI pass the token or set `GITHUB_TOKEN` instead.
-`vendor auth status` shows which token is in use, whether GitHub accepts it, and how many requests
-are left. It exits with `1` when there is no token or GitHub rejects it.
-
-`vendor logout` deletes the saved token. [Authentication](#authentication) covers all three in detail.
+`vendor login` saves a GitHub token, and `vendor logout` deletes it. `vendor auth status` checks the
+token. See [Authentication](#authentication).
 
 ---
 
 ### `vendor completions`
 
-`vendor completions <shell>` prints a completion script for `bash`, `elvish`, `fish`, `powershell`
-or `zsh`. The bash and zsh scripts also complete program names after `vendor add`, as the registry
-stood when you made the script.
+`vendor completions <shell>` prints a completion script for `bash`, `elvish`, `fish`, `powershell` or
+`zsh`. In bash and zsh, it also completes program names after `vendor add`.
 
 Save the script where your shell loads it:
 
@@ -2254,20 +2213,20 @@ vendor completions powershell >> $PROFILE
 
 ## Program registry
 
-The program registry is a list of programs `vendor` knows by name. For those, you don't have to
-look up the repository or work out what its release assets are called:
+The program registry is a list of programs `vendor` can install by name, so you don't have to look up
+the repository or its release files:
 
 ```bash
 vendor add fd          # or fdfind, or fd-find
-vendor add rg          # keys the entry `ripgrep`, its canonical name
+vendor add rg          # saved as ripgrep
 vendor add rg fd       # both at once
 vendor add fd@v10.2.0  # pin a version
 ```
 
 ### What gets written
 
-`vendor add` writes an ordinary config entry. Nothing in it depends on the registry, so it keeps
-working whatever happens to the registry later:
+`vendor add` writes a normal config entry, with the release file for your platform. The entry doesn't
+depend on the registry:
 
 <!-- formats -->
 <details open>
@@ -2323,15 +2282,10 @@ files = [
 </details>
 <!-- /formats -->
 
-`vendor add` picks the asset for your platform. `{version}` stays as written, so `vendor update`
-keeps working afterwards.
-
 ### Finding a program
 
-`vendor search` lists every program the registry knows, and `vendor add --list` does the same. Add
-words to narrow the list. Each word has to match a program's name, an alias, a word in its
-description, or its repository. Name matches come first. A program that runs an
-[installer](#installers) is marked `(installer)`.
+`vendor search` lists every program in the registry. Add words to filter the list by name, alias,
+description or repository. Programs that run an [installer](#installers) are marked `(installer)`.
 
 ```bash
 vendor search          # everything
@@ -2339,32 +2293,28 @@ vendor search disk     # dua, duf, dust, gdu, wiztree and more
 vendor search git      # git, gh, git-cliff, git-lfs, lazygit and more
 ```
 
-If you mistype a name the registry nearly knows, `vendor` suggests the right one before it searches
-GitHub. `vendor add ripgreb` asks whether you meant `ripgrep`.
+If you misspell a name, `vendor` suggests the right one. For example, `vendor add ripgreb` asks if you
+meant `ripgrep`.
 
-Every program the registry knows is listed under
-[Programs you can add by name](#programs-you-can-add-by-name).
+The full list is under [Programs you can add by name](#programs-you-can-add-by-name).
 
 ### Programs with variants
 
-Some programs ship many variants from one release, like Nerd Fonts with one archive per font.
-Name the variant after a `:`, and a flavor after a `/` when the program lists flavors:
+Some programs come in many variants, like Nerd Fonts, which has one archive per font. Add the variant
+after a `:`, and a flavor after a `/` if the program has them:
 
 ```sh
 vendor add nerd-font:JetBrainsMono
 vendor add nerd-font:FiraCode/Mono
 ```
 
-Each variant joins the same config entry, so `nerd-font` holds both fonts. `vendor remove
-nerd-font:FiraCode/Mono` takes one out and leaves the rest, and `vendor remove nerd-font` takes
-them all.
+Both fonts are added to the same `nerd-font` entry. `vendor remove nerd-font:FiraCode/Mono` removes
+one, and `vendor remove nerd-font` removes them all.
 
 ### Adding to the registry
 
-Anyone can add a program with a pull request. The
-[registry guide](./docs/add_to_registry.md) walks through writing and testing an entry. After
-changing `registry.yml`, run `cargo xtask readme` to regenerate the program list. CI fails while the
-list is out of date.
+Anyone can add a program with a pull request. The [registry guide](./docs/add_to_registry.md) explains
+how to write and test an entry.
 
 ### Programs you can add by name
 
@@ -2589,14 +2539,13 @@ list is out of date.
 
 ## Keeping vendorfiles updated
 
-`vendor` can keep itself up to date. Add it like any other program:
+`vendor` can update itself. Add it like any other program:
 
 ```bash
 vendor add vendorfiles
 ```
 
-That writes an entry for your platform's release asset, set to install next to the running `vendor`
-binary:
+This adds an entry for your platform that saves `vendor` in the folder it's running from:
 
 <!-- formats -->
 <details open>
@@ -2651,14 +2600,14 @@ vendorFolder = 'C:/tools/bin'
 </details>
 <!-- /formats -->
 
-From then on, `vendor update` upgrades `vendor` along with everything else, and safely replaces the
-running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves the binary in place.
+`vendor update` then updates `vendor` along with everything else. `vendor uninstall vendorfiles-rs`
+stops tracking it, but leaves the binary in place.
 
 ## GitHub Action
 
-[vendorfiles-action](https://github.com/Araxeus/vendorfiles-action) runs `vendor` on a schedule and
-opens a pull request when a dependency has a newer version. It downloads the `vendor` binary itself,
-so the workflow needs no install step:
+[vendorfiles-action](https://github.com/Araxeus/vendorfiles-action) runs `vendor` on a schedule, and
+opens a pull request when a dependency has a newer version. You don't need to install `vendor` in the
+workflow:
 
 ```yml
 name: Update vendors
@@ -2680,49 +2629,45 @@ jobs:
       - uses: Araxeus/vendorfiles-action@v2
 ```
 
-| `mode`             | What it does                                                         |
-| ------------------ | -------------------------------------------------------------------- |
-| `update` (default) | Updates every dependency and commits the new files                   |
-| `bump`             | Writes the new versions to the config and downloads nothing          |
-| `check`            | Lists outdated dependencies, and can fail the job when there are any |
-| `verify`           | Checks that every file the config lists can be downloaded            |
+| `mode` | What it does |
+| --- | --- |
+| `update` (default) | Updates every dependency and commits the new files |
+| `bump` | Writes the new versions to the config, without downloading anything |
+| `check` | Lists outdated dependencies, and can fail the job if there are any |
+| `verify` | Checks that every file in the config can be downloaded |
 
-`bump` suits a config of programs for your own machine. After you merge its pull request,
-`vendor sync` installs the new versions. The action's README lists every input, like `grouping` for
-one pull request per dependency, `names` and `ignore`, and `auto-merge`.
+Use `bump` for a config of programs on your own machine. After you merge its pull request, run
+`vendor sync` to install the new versions. The action's README lists the other inputs.
 
 ## Using vendor from an AI agent
 
-The repository ships a skill that teaches coding agents like Claude Code to use `vendor`. It covers
-finding the config, adding programs and files, the commands, and global programs. To install it
-for Claude Code:
+`vendor-skill` teaches coding agents like Claude Code how to use `vendor`. To install it for Claude
+Code:
 
 ```bash
 vendor add vendor-skill
 ```
 
-It lands in `~/.claude/skills/vendor/`, wherever your other dependencies go, and `vendor update`
-keeps it current, since its entry tracks the file's commits.
+It's saved in `~/.claude/skills/vendor/`, and `vendor update` keeps it up to date.
 
 ## Authentication
 
-Without a token, GitHub allows 60 API requests an hour, so `vendor` warns when it runs without one.
-Log in to raise the limit.
+Without a token, GitHub allows 60 API requests an hour. Log in to raise the limit.
 
 ### Where the token comes from
 
-`vendor` uses the first token it finds, in this order:
+`vendor` uses the first token it finds:
 
 1. The `GITHUB_TOKEN` environment variable
-2. The token `vendor login` saved in your system's credential store
-3. No token, with the anonymous limit
+2. The token saved by `vendor login`
+3. No token
 
-`login`, `logout` and `auth status` need no config file, so they work from any folder.
+`login`, `logout` and `auth status` work in any folder, even without a config.
 
 ### Logging in
 
-`vendor login` saves a token. Paste one with `vendor login <token>`, or run `vendor login` alone to
-log in through GitHub's device flow in your browser:
+Run `vendor login` to log in through your browser, or `vendor login <token>` to save a token you
+already have:
 
 ```text
 $ vendor login
@@ -2731,14 +2676,13 @@ Press Enter to open https://github.com/login/device in your browser...
 SUCCESS: Logged in successfully
 ```
 
-`vendor logout` deletes the saved token. If something would still log you in, it tells you. That
-can be a `GITHUB_TOKEN` in the environment, or a token the npm CLI saved in its own keyring entry.
-`vendor` leaves that entry alone, because it belongs to npm.
+`vendor logout` deletes the saved token. It warns you if something else would still log you in, like
+`GITHUB_TOKEN`.
 
 ### Checking your login
 
-`vendor auth status` shows which token a run would use, and asks GitHub whether it still works. It
-prints the account name, the requests left this hour, and the token's expiry date if it has one:
+`vendor auth status` shows which token `vendor` uses, your account, how many requests you have left
+this hour, and when the token expires:
 
 ```text
 $ vendor auth status
@@ -2746,38 +2690,25 @@ SUCCESS: Logged in to GitHub as octocat with the token from the credential store
 INFO: 4990 of 5000 API requests left this hour (resets in 42 min)
 ```
 
-It exits with `1` when there is no token or GitHub rejects it, so CI can run it as a check before
-anything else.
+It exits with `1` if there's no token or GitHub rejects it, so you can use it as a check in CI.
 
 ### Where the token is stored
 
-`vendor` has each platform's credential store built in, so there is no system library to install:
+`vendor` saves the token in your system's credential store:
 
-| Platform                 | Store                                                | Keeps the token  |
-| ------------------------ | ---------------------------------------------------- | ---------------- |
-| Windows                  | Credential Manager (`windows-native-keyring-store`)  | until deleted    |
-| macOS                    | login Keychain (`apple-native-keyring-store`)        | until deleted    |
-| Linux                    | Secret Service (`zbus-secret-service-keyring-store`) | until deleted    |
-| Linux, no keyring daemon | kernel keyutils (`linux-keyutils-keyring-store`)     | **until reboot** |
-| anything else            | none, so use `GITHUB_TOKEN`                          | -                |
+| Platform | Store | Keeps the token |
+| --- | --- | --- |
+| Windows | Credential Manager | Until you delete it |
+| macOS | Keychain | Until you delete it |
+| Linux | Secret Service, like gnome-keyring or KWallet | Until you delete it |
+| Linux without Secret Service | Kernel keyring | **Until you reboot** |
+| Other | None, so use `GITHUB_TOKEN` | - |
 
-On Linux, `vendor` tries the Secret Service first, so the token lasts wherever a keyring daemon runs,
-like gnome-keyring, KWallet or KeePassXC. Headless machines, minimal containers and WSL usually have
-no daemon. There `vendor` falls back to the kernel keyutils store. It always works, but it keeps
-secrets in kernel memory, so they're gone after a reboot.
+Servers, containers and WSL often have no Secret Service. `vendor login` warns you when it can only
+use the kernel keyring. To keep your token after a reboot, either:
 
-When `vendor login` lands on that fallback, it warns you, so the next boot doesn't quietly log you
-out:
-
-```text
-WARNING: this system's credential store keeps secrets in kernel memory, so the token will be gone after a reboot
-```
-
-You can keep the token across reboots in two ways.
-
-- Run a Secret Service daemon. Installing `gnome-keyring` is usually enough. On a headless machine
-  it needs unlocking, as [this note](https://docs.rs/zbus-secret-service-keyring-store) explains.
-- Set `GITHUB_TOKEN` from your shell profile or your CI secrets.
+- install `gnome-keyring` ([headless setup](https://docs.rs/zbus-secret-service-keyring-store)), or
+- set `GITHUB_TOKEN` in your shell profile.
 
 ## Lockfile
 
@@ -2796,12 +2727,16 @@ You can keep the token across reboots in two ways.
 }
 ```
 
-Under `files`, each key is a path from your config, with `{version}` left as written. Each value is
-the file that landed on disk. A [`url` dependency](#downloading-from-other-sites) records its `url`
-where a GitHub one records `repository`.
+Under `files`, each key is a path from your config, and each value is where the file was saved. A
+[`url` dependency](#downloading-from-other-sites) records `url` instead of `repository`.
 
-A [folder or pattern](#folders-and-globs) records each file it matched, by its path in the
-repository. Inside an archive, each declared member maps to the members it matched:
+`vendor sync` downloads a dependency again if its version changed, a file is missing, or its `files` or
+`bin` changed.
+
+<details>
+<summary>Folders, patterns and other fields</summary>
+
+A [folder or pattern](#folders-and-globs) records each file it matched:
 
 ```json
 "files": {
@@ -2812,8 +2747,8 @@ repository. Inside an archive, each declared member maps to the members it match
 }
 ```
 
-When the matched members share one folder and land in another, as a folder's files do, they're
-written once as `from`, `to` and a list of paths relative to both:
+When the matched files all come from one folder and go to another, they're written once with `from`,
+`to` and a list of paths. Versions of `vendor` older than this format can't read it.
 
 ```json
 "files": {
@@ -2827,32 +2762,24 @@ written once as `from`, `to` and a list of paths relative to both:
 }
 ```
 
-A binary older than this format can't read a lockfile that holds an archive entry like this one.
+- `blobs` records a git hash for each file a folder or pattern matched, so updates can skip files
+  that didn't change.
+- `bin` records the links made by [`bin`](#linking-executables).
 
-`blobs` records the git blob of each repository file a folder or pattern selected, which is what
-lets an update skip the files that did not change.
-
-`bin` records the links a [`bin`](#commands-inside-a-folder) dependency wrote, so an update or
-uninstall removes them with its files.
-
-`vendor sync` downloads a dependency again when any of these is true:
-
-- Its version changed.
-- A recorded file or link is missing.
-- Its `files` or `bin` list changed.
+</details>
 
 ### One lockfile for everything
 
-Set `vendorConfig.singleLockfile` to keep every dependency in one `vendor-lock.json` instead.
+Set `vendorConfig.singleLockfile` to keep every dependency in one `vendor-lock.json`:
 
 - `true` puts it next to the config file.
-- A string names the folder for it, relative to the config file or absolute. `{vendorFolder}` in
-  the string expands to the base vendor folder.
+- A path puts it in that folder. Relative paths start from the config file, and `{vendorFolder}` is
+  the base vendor folder.
 
 ## JSON Schema
 
-[`vendorfiles.schema.json`](./vendorfiles.schema.json) describes the config format. Point your
-config at it, and your editor can check and autocomplete it as you type:
+[`vendorfiles.schema.json`](./vendorfiles.schema.json) describes the config format. Link your config
+to it, and your editor can check and autocomplete it:
 
 <!-- formats -->
 <details open>
@@ -2895,10 +2822,10 @@ vendorDependencies:
 
 ## Differences from the TypeScript version
 
-Configs and lockfiles work with both versions, except
-[`url` dependencies](#downloading-from-other-sites), which only this version reads. This version looks up versions and downloads files in
-parallel, which is where most of the speedup comes from. These timings compare the two on a config
-with 8 dependencies, against `vendorfiles@1.4.2`:
+Configs and lockfiles work with both versions, except [`url` dependencies](#downloading-from-other-sites),
+which only this version supports. This version is faster, mostly because it looks up versions and
+downloads files in parallel. These timings use a config with 8 dependencies, against
+`vendorfiles@1.4.2`:
 
 |                                 | TypeScript | Rust   |
 | ------------------------------- | ---------- | ------ |
@@ -2911,8 +2838,8 @@ with 8 dependencies, against `vendorfiles@1.4.2`:
 
 ### Checks
 
-`cargo xtask ci` runs every check CI runs. That's `cargo check`, rustfmt, clippy and the tests, in
-that order, and it stops at the first failure.
+`cargo xtask ci` runs the same checks as CI: `cargo check`, rustfmt, clippy and the tests. It stops at
+the first failure.
 
 ```bash
 cargo xtask ci
@@ -2927,40 +2854,41 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
-The lint groups live in `[workspace.lints]`, so a bare `cargo clippy` applies the same lints as CI.
-The flags above are what CI spells out, and you don't need them locally.
+The lints are set in `[workspace.lints]`, so a plain `cargo clippy` checks the same lints as CI.
 
 ### Workspace layout
 
-| Crate                     | What it holds |
-| ------------------------- | ------------- |
-| `crates/vendorfiles_core` | The library: config, lockfile, GitHub client, archive handling and operations. It returns typed errors through `thiserror` and never exits the process. |
-| `crates/vendorfiles`      | The `vendor` binary, with Commander-compatible help and errors, and `anyhow` at the boundary. |
-| `xtask`                   | Repository automation, run as `cargo xtask <command>` |
+| Crate | What it holds |
+| --- | --- |
+| `crates/vendorfiles_core` | The library: config, lockfile, GitHub client, archives and operations. It returns typed errors with `thiserror`, and never exits the process |
+| `crates/vendorfiles` | The `vendor` binary. Its help and errors match the TypeScript version, and it uses `anyhow` |
+| `crates/winshim` | The Windows launcher that [`bin`](#linking-executables) links to |
+| `xtask` | Repository automation, run as `cargo xtask <command>` |
 
-See [`docs/DESIGN.md`](./docs/DESIGN.md) for the module layout, the ownership model and the full
-parity contract.
+[`docs/DESIGN.md`](./docs/DESIGN.md) explains the module layout, the ownership model and how this
+version stays compatible with the TypeScript one.
 
 ### Automation
 
-| Command               | What it does |
-| --------------------- | ------------ |
-| `cargo xtask ci`      | Runs the four checks above |
-| `cargo xtask readme`  | Regenerates the YAML and TOML versions of the README's examples, and its list of programs. `--check` fails instead of writing. |
-| `cargo xtask site`    | Writes the docs site's pages from this README |
+| Command | What it does |
+| --- | --- |
+| `cargo xtask ci` | Runs the four checks above |
+| `cargo xtask readme` | Writes the YAML and TOML versions of the README's examples, and its list of programs. `--check` fails instead of writing |
+| `cargo xtask site` | Writes the docs site's pages from this README |
 | `cargo xtask release` | Makes a release |
 
-`cargo xtask release` checks that `main` is clean and in sync with `origin`, and asks for the new
-version. It then updates the manifests and the README, formats, runs `cargo xtask ci` and a
-dry-run `cargo publish`, commits and tags. It asks whether to push the commit and the tag, and
-`--push` answers yes ahead of time. The tag starts the release workflow, which builds the binaries
-into a draft GitHub release and, once approved, publishes the crates to crates.io.
+`cargo xtask release` checks that `main` is clean and matches `origin`, and asks for the new version.
+It then updates the manifests and the README, runs `cargo xtask ci` and a dry-run `cargo publish`, and
+commits and tags. It asks before pushing, and `--push` answers yes in advance.
+
+Pushing the tag starts the release workflow. It builds the binaries into a draft GitHub release, and
+publishes the crates to crates.io once you approve it.
 
 ### Docs site
 
 The [docs site](https://araxeus.github.io/vendorfiles-rs/) is built from this README and
-[`docs/add_to_registry.md`](./docs/add_to_registry.md), so edit those files, not the site's pages. The
-home page is the one exception, written by hand in `site/src/home.mdx`.
+[`docs/add_to_registry.md`](./docs/add_to_registry.md), so edit those files instead of the site's
+pages. The home page is the exception. It's written by hand in `site/src/home.mdx`.
 
 To preview the site, install [Bun](https://bun.sh) and run:
 
@@ -2970,9 +2898,9 @@ bun install
 bun run dev
 ```
 
-`bun run dev` writes the pages first. After you edit the README, `bun run gen` writes them again. A
-new `##` section in the README needs a page in `xtask/src/site/pages.rs`, and the build names any
-section that has none.
+`bun run dev` writes the pages first. After you edit the README, run `bun run gen` to write them
+again. A new `##` section in the README needs a page in `xtask/src/site/pages.rs`, and the build
+tells you if one is missing.
 
 ## License
 
