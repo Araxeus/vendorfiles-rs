@@ -555,8 +555,8 @@ If every file has a destination, you can leave out the array:
 
 ### Folders and globs
 
-A `files` path that ends in `/` takes the whole folder. A path with `*` or `?` is a glob pattern,
-and takes every file that matches:
+To download a whole folder, end its path with `/`. To download every file that matches a pattern,
+use `*` or `?` in the path:
 
 <!-- formats -->
 <details open>
@@ -610,68 +610,60 @@ repository = 'https://github.com/anthropics/skills'
 </details>
 <!-- /formats -->
 
-This saves every font under `fonts/`, keeping its subfolders, and each skill's `SKILL.md` as
-`<skill>.md`.
+This example saves:
 
-Folders and globs also work [inside archives](#inside-archives).
+- every file in `canvas-fonts/` to `fonts/`
+- each skill's `SKILL.md` under the skill's name, like `pdf.md`
 
 #### Folders
 
-The folder's contents land in the destination, keeping their own subfolders. Without a
-destination, the folder keeps its own name, so `"skills/canvas-design/canvas-fonts/"` saves to
-`canvas-fonts/`.
+Files keep their subfolders. If you don't choose a destination, the folder keeps its own name, so
+`"skills/canvas-design/canvas-fonts/"` is saved to `canvas-fonts/`.
 
 #### Patterns
-
-Only `*` and `?` make a path a pattern, so paths like `app/[id].tsx` stay literal. Inside a
-pattern, the rest of the glob syntax works too:
 
 | Pattern | Matches |
 | --- | --- |
 | `dist/*` | Files directly in `dist` |
-| `dist/**` | Every file in `dist`, at any depth |
-| `dist/**/*.js` | `.js` files in `dist`, at any depth |
+| `dist/**` | Every file in `dist`, including subfolders |
+| `dist/**/*.js` | Every `.js` file in `dist`, including subfolders |
 | `*.{md,txt}` | `.md` and `.txt` files at the top of the repository |
 | `docs/[ab]*.md` | `.md` files in `docs` that start with `a` or `b` |
 
-- Matching is case sensitive, on `/`-separated paths, on every platform.
-- Dotfiles match like any other file, and `.gitignore` doesn't apply.
-- `\` makes the next character literal, so `a\*b` matches a file named `a*b`.
-- `{version}` and `{tag}` are filled in before matching.
+- Patterns are case-sensitive, even on Windows.
+- Patterns match dotfiles too.
+- You can use `{version}` and `{tag}` in a pattern.
+
+<details>
+<summary>What if a file name contains special characters?</summary>
+
+A path is only a pattern if it contains `*` or `?`, so you can write a path like `app/[id].tsx` as it
+is. In a pattern, put `\` before a special character to match it literally. For example, `a\*b*`
+matches names that start with `a*b`.
+
+</details>
 
 #### Destinations
 
-A destination that ends in `/` keeps each file's path below the pattern's fixed folder. With
-`"dist/**/*.js": "scripts/"`, `dist/utils/a.js` saves as `scripts/utils/a.js`. A pattern with no
-destination, like `"files": ["dist/**/*.js"]`, does the same into the dependency folder.
+To save the matching files in a folder, end the destination with `/`. Files keep the subfolders that
+come after the fixed part of the pattern. For example, `"dist/**/*.js": "scripts/"` saves
+`dist/utils/a.js` as `scripts/utils/a.js`.
 
-Any other destination is a file name, built from these placeholders:
+To rename the files, use these placeholders in the destination:
 
-| Placeholder | For `skills/pdf/a.tar.gz` matched by `skills/**` |
+| Placeholder | Value for `skills/pdf/a.tar.gz`, matched by `skills/**` |
 | --- | --- |
 | `{path}` | `pdf/a.tar.gz` |
 | `{filename}` | `a.tar.gz` |
 | `{stem}` | `a.tar` |
 | `{ext}` | `gz` |
 | `{parent}` | `pdf` |
-| `{version}`, `{version.<count>}`, `{version:<joiner>}`, `{tag}` | The version, as for [release assets](#release-assets) |
 
-`{ext}` is empty for names like `Makefile` and `.bashrc`.
-
-#### Errors
-
-`vendor` checks the whole selection before it writes anything, and stops when:
-
-- A folder or pattern matches no files.
-- Two files would land on the same destination.
-- A match is a symlink or a submodule.
-- `hashVersionFile` is `true` and the first file is a folder or pattern. Name the file to track
-  instead.
+The [version placeholders](#release-assets) work here too.
 
 #### Inside archives
 
-An archive's members can be folders and patterns too, for release assets and `url` downloads
-alike:
+You can also take folders and patterns out of an archive:
 
 <!-- formats -->
 <details open>
@@ -731,35 +723,39 @@ repository = 'https://github.com/BurntSushi/ripgrep'
 </details>
 <!-- /formats -->
 
-Members follow the same rules as repository paths, and a leading `./` in a tarball's member names
-is ignored. In a list of members, a folder keeps its own name and a pattern keeps paths below its
-fixed folder.
+#### Updating folders
 
-To list its members, `vendor` downloads the whole archive, even a `.zip` it could otherwise read
-in pieces.
+`vendor update` only downloads the files that changed. If you edited a file that didn't change
+upstream, your edit stays. Use `--force` to download everything again.
 
-#### Requests
+<details>
+<summary>How many GitHub requests does a folder use?</summary>
 
-An install lists each repository folder with one GitHub API request, and downloads the files from
-`raw.githubusercontent.com`, which doesn't count against the rate limit. A `sync` with nothing
-changed makes no request at all, because the lockfile records every file a folder or pattern
-matched.
+Listing a folder takes one API request. Downloading its files doesn't count against GitHub's rate
+limit, and `vendor sync` makes no requests when everything is up to date.
 
-An update downloads only the repository files that changed. The lockfile records each file's git
-blob, and a file whose blob, destination and folder are all the same as before stays in place.
-A missing file is downloaded again, and `--force` downloads everything. `vendor` doesn't check
-the content of a kept file, so a local edit to one survives the update.
+</details>
+
+#### Errors
+
+`vendor` stops before writing any files if:
+
+- A folder or pattern doesn't match anything.
+- Two files would be saved to the same path.
+- A matching file is a symlink or a submodule.
+- `hashVersionFile` is `true` and the first item in `files` is a folder or pattern. Set
+  `hashVersionFile` to a file's path instead.
 
 ### Versions and releases
 
-By default, `version` holds a release tag, and `vendor update` moves a dependency to the newest
-release. You can also [track commits](#tracking-commits-instead-of-releases) instead.
+By default, `version` is a release tag, and `vendor update` moves to the newest release. You can also
+[track commits](#tracking-commits-instead-of-releases).
 
 #### Release assets
 
-A file that starts with `{release}/` comes from the release's assets instead of the repository.
-`{version}` in a path expands to the version number in the release tag. That's the first dotted
-run of numbers in the tag, like `1.2.3` or `2.16.60.2`, or the tag with its leading `v`s removed:
+Start a path with `{release}/` to download one of the release's assets instead of a file from the
+repository. Use `{version}` where the asset's name contains the version, so the path still works after
+an update:
 
 <!-- formats -->
 <details open>
@@ -816,37 +812,37 @@ files = [
 </details>
 <!-- /formats -->
 
-`{version}` stays as written in your config, so the same paths keep working after
-`vendor update`. `{tag}` works the same way but expands to the whole tag, like `v0.38.0`.
+These placeholders cover the other ways projects write a version:
 
-`{version:<joiner>}` splits the version into its parts and joins them again with `<joiner>`.
-A part is a run of letters or digits, so `.`, `-` and `_` all separate parts:
-
-| Version | Template | Result |
+| Placeholder | Value for the tag `v1.86.0` | What it does |
 | --- | --- | --- |
-| `10-1-0-26` | `{version:_}` | `10_1_0_26` |
-| `26.06` | `7z{version:}-x64.exe` | `7z2606-x64.exe` |
-| `1.86.0` | `boost_{version:_}.tar.gz` | `boost_1_86_0.tar.gz` |
-| `3.12` | `python{version:}.zip` | `python312.zip` |
+| `{version}` | `1.86.0` | The version number |
+| `{tag}` | `v1.86.0` | The whole tag |
+| `{version:_}` | `1_86_0` | Joins the parts with `_`, or any other text you put after the `:` |
+| `{version:}` | `1860` | Joins the parts with nothing between them |
+| `{version.2}` | `1.86` | Keeps the first two parts, or any other number of them |
 
-`{version.<count>}` keeps the first `<count>` parts, for folders named after a release series:
+If a name contains something else that changes, use `*` or `?` for that part. The pattern must match
+exactly one asset. Choose a name to save it as, since the asset's own name changes:
 
-| Version | Template | Result |
-| --- | --- | --- |
-| `5.3.0` | `Blender{version.2}/blender-{version}.zip` | `Blender5.3/blender-5.3.0.zip` |
-| `3.2.8` | `gimp/v{version.2}/` | `gimp/v3.2/` |
+```json
+"files": { "{release}/WinMerge-*-x64-PerUser-Setup.exe": "WinMerge-Setup.exe" }
+```
 
-An asset name with `*` or `?` is a glob pattern, for projects whose asset names don't follow the
-tag. `{release}/WinMerge-*-x64-PerUser-Setup.exe` finds the setup whatever the version. A
-pattern must match exactly one asset in the release, and vendor stops with the matching names
-when it matches several. Give a pattern a name to save the asset as, like
-`{ "{release}/WinMerge-*-x64-PerUser-Setup.exe": "WinMerge-Setup.exe" }`, or the members to
-extract from it.
+<details>
+<summary>How is the version read from a tag?</summary>
+
+`{version}` is the first group of numbers separated by dots, like `1.2.3` or `2.16.60.2`. If the tag
+has none, it's the whole tag without the `v` at the start.
+
+`{version:_}` and `{version.2}` split the version at every `.`, `-` and `_`.
+
+</details>
 
 #### Extracting files from archives
 
-To take files out of an archive, map the archive to the files you want. A list keeps their names,
-and a map renames them:
+To take files out of an archive, list the ones you want. To rename them, use an object instead of a
+list:
 
 <!-- formats -->
 <details open>
@@ -905,22 +901,28 @@ files = [
 </details>
 <!-- /formats -->
 
-- The supported formats are zip, tar, 7z, rar and `.crx`/`.xpi`, plus gzip, xz, bzip2, zstd and
-  brotli, each alone or around a tar (`.tar.gz`, `.tar.bz2`, `.tar.zst` and so on). `vendor`
-  detects the format from the file's contents, not its name. Brotli has no signature, so a `.br`
-  name marks it. A RAR split into parts isn't supported.
-- A `.deb` or `.rpm` package's members are the files it installs, named from the root without a
-  leading `/`, like `usr/bin/gh`. `vendor` copies them out and runs none of the package's
-  scripts. A program that needs other packages' libraries may not start.
-- Only the files you name are unpacked. Members can also be
-  [folders and patterns](#inside-archives).
-- For a large `.zip`, only those files are downloaded, using HTTP range requests. The rest of the
-  archive never is.
+- You can also extract [folders and patterns](#inside-archives).
+- `vendor` supports zip, tar, 7z, rar, crx, xpi, deb and rpm archives, and files compressed with gzip,
+  xz, bzip2, zstd or brotli.
+- For a large `.zip`, `vendor` only downloads the files you named.
+- Files in a `.deb` or `.rpm` have paths like `usr/bin/gh`. To install the whole package, see
+  [Linux packages](#linux-packages).
+
+<details>
+<summary>Archive format details</summary>
+
+- `vendor` detects the format from the file's contents, so the file extension doesn't matter. Brotli
+  is the exception, and needs a name that ends in `.br`.
+- RAR archives split into several parts aren't supported.
+- To extract a folder or pattern, `vendor` has to download the whole archive.
+- A program extracted from a `.deb` or `.rpm` may not start if it needs libraries from other packages.
+
+</details>
 
 #### Choosing which releases count
 
-`releaseRegex` decides which releases count as the latest. `vendor` tests it against each
-release's tag and title, newest first.
+Some projects publish nightly builds or several programs from one repository. Set `releaseRegex` to
+choose which releases to use. `vendor` picks the newest release whose tag or title matches:
 
 <!-- formats -->
 <details open>
@@ -970,22 +972,19 @@ files = ['{release}/fzf-{version}-linux_amd64.tar.gz']
 </details>
 <!-- /formats -->
 
-These patterns cover the common cases:
+Some useful patterns:
 
-- `"^v\\d+\\.\\d+\\.\\d+$"` accepts plain versions like `v1.2.3` and nothing else.
-- `"^v(?!.*-(?:alpha|beta)).*"` skips alpha and beta pre-releases.
-- `"stable"` accepts any release with "stable" in its title.
-
-Patterns run on [`fancy-regex`](https://docs.rs/fancy-regex), so the lookarounds and
-backreferences a JavaScript pattern may use work too.
+- `"^v\\d+\\.\\d+\\.\\d+$"` only accepts plain versions like `v1.2.3`.
+- `"^v(?!.*-(?:alpha|beta)).*"` skips alpha and beta releases.
+- `"stable"` accepts releases with "stable" in the tag or title.
 
 > [!TIP]
-> In a JSON string, write each backslash twice, like `\\d`.
+> In JSON, write each backslash twice, like `\\d`.
 
 #### Tracking commits instead of releases
 
-To follow a file's latest commit instead of releases, set `hashVersionFile`. `version` then holds a
-commit hash:
+Set `hashVersionFile` to update when a file changes in the repository, instead of when a release comes
+out. `version` is then a commit hash:
 
 <!-- formats -->
 <details open>
@@ -1054,15 +1053,13 @@ files = ['dist/coloris.min.js']
 </details>
 <!-- /formats -->
 
-`hashVersionFile` takes a path or `true`.
-
-- A path tracks that file's latest commit.
-- `true` tracks the first file in `files`.
+- Set it to a path to track that file.
+- Set it to `true` to track the first file in `files`.
 
 ### Downloading from other sites
 
-A dependency that isn't on GitHub sets `url` instead of `repository`. When it downloads just that
-URL, `files` is the name to save it under:
+To download something that isn't on GitHub, set `url` instead of `repository`. Use `latest` to tell
+`vendor` where to find the newest version:
 
 <!-- formats -->
 <details open>
@@ -1116,34 +1113,31 @@ regex = 'v(\d+\.\d+\.\d+)'
 </details>
 <!-- /formats -->
 
-- `files` that names no URL describes the `url` download. A string is the name it's saved under,
-  and a map [extracts files from the archive](#extracting-files-from-archives), taking each member
-  to its name.
-- A URL with a filename can use that filename directly. For example, a Windows Go installer can
-  use `files: "{url}/go{version}.windows-amd64.msi"` with `install: true`. A URL ending in
-  `/download` needs an explicit output name.
-- To download several URLs, map each one to its name, like
-  `"files": { "{url}/a.exe": "a.exe", "https://cdn.example.com/b.js": "b.js" }`. `{url}` in a
-  file expands to the `url` value.
-- Map a URL to a list to extract members under their own paths, like
-  `"files": { "{url}": ["bin/tool.exe"] }`.
-- `{version}`, `{version.<count>}` and `{version:<joiner>}` work as for releases. `{tag}` is the
-  version exactly as found, like `v1.2.3`.
-- `vendor` never sends your GitHub token to these sites.
+`vendor` never sends your GitHub token to other sites.
+
+#### Choosing the files
+
+| `files` value | What it does |
+| --- | --- |
+| `"tool.exe"` | Saves the `url` download as `tool.exe` |
+| `{ "bin/tool.exe": "tool.exe" }` | Treats the `url` download as an archive, and extracts `bin/tool.exe` as `tool.exe` |
+| `{ "{url}": ["bin/tool.exe"] }` | Extracts `bin/tool.exe` and keeps its path |
+| `"{url}/tool-{version}.msi"` | Adds to the `url`, and keeps the file name from the URL |
+| `{ "{url}/a.exe": "a.exe", "https://example.com/b.js": "b.js" }` | Downloads several URLs |
+
+The [version placeholders](#release-assets) work in `url` and `files`. `{tag}` is the version exactly
+as the site writes it, like `v1.2.3`.
 
 #### Finding the latest version
 
-`latest` says where the latest version comes from. It is a URL, or an object whose `url` is the
-URL and whose `regex`, `selector` or `json` read the version out of the page:
-
-| `latest` URL | The version is |
+| `latest` value | Where the version comes from |
 | --- | --- |
-| A git repository ending in `.git` | Its newest tag |
-| Any other URL | Read from the page it returns |
-| `{url}` | Read from the download itself, like a userscript's `// @version 1.4.2` line. Quote it in YAML |
-| Not set | `version` as written. Without one, the dependency installs once and `--force` downloads it again |
+| A URL ending in `.git` | The repository's newest tag |
+| Any other URL | The [page](#reading-the-version-from-a-page) or [JSON](#reading-the-version-from-json) at that URL |
+| `"{url}"` | The downloaded file itself, like a userscript with a `// @version 1.4.2` line |
+| Not set | The `version` in your config, so `vendor update` never changes it |
 
-A git repository works on any host that serves git over HTTPS, like Codeberg or GitLab:
+The `.git` option works with any host, like Codeberg or GitLab:
 
 <!-- formats -->
 <details open>
@@ -1192,55 +1186,55 @@ latest = 'https://codeberg.org/forgejo/forgejo.git'
 </details>
 <!-- /formats -->
 
-- Tags compare by number, so `v1.10.0` beats `v1.9.0`. `_` separates numbers too, as in
-  `curl-8_10_0`. A dotted version beats a bare build number or date like `r1234` or
-  `20240101`, but not a bare major like `v263` beside `v262.1`.
-- Tags with `@`, like a monorepo's `plugin-legacy@6.1.0`, count only when `latest.regex` matches
-  them. Scoped tags like `@astrojs/react@4.0.0` hold a `/`, so they never count.
-- A tag is a prerelease, and is skipped, when its numbers are followed by a `-` (`v2.0.0-rc.1`),
-  by `rc`, `cr`, `alpha`, `beta`, `pre` or `dev` (`go1.25rc1`), or by `a`, `b` or `m` and a digit
-  (`v3.14.0a1`). Date tags like `2024-01-15` are skipped too.
-- A `-` and digits alone, like ImageMagick's `7.1.1-41`, is a patch level when most tags look like
-  that. It's a prerelease when plain releases outnumber it, or when releases often share its
-  numbers, like npm's `v1.0.1-0` beside `v1.0.1`.
-- With `latest.regex`, only the tags it matches count, prereleases included. A stable release
-  still beats a prerelease of the same version.
-- A repository with several tag schemes needs a `latest.regex` to say which one is current.
-  golang/go keeps old `release.r60.3` tags beside `go1.25.0`, so it takes `"regex": "^go"`.
+`vendor` picks the highest version and skips prereleases. If a repository has several kinds of tags,
+set `regex` to choose the right ones. Go's repository has old tags like `release.r60.3` next to
+`go1.25.0`, so it needs:
+
+```json
+"latest": { "url": "https://github.com/golang/go.git", "regex": "^go" }
+```
+
+<details>
+<summary>How are tags compared?</summary>
+
+- Tags are compared by number, so `v1.10.0` is newer than `v1.9.0`. Underscores work like dots, as in
+  `curl-8_10_0`.
+- Tags like `v2.0.0-rc.1`, `go1.25rc1` and `v3.14.0a1` are prereleases. They're skipped unless `regex`
+  matches them, and a stable release of the same version still wins.
+- Tags like `7.1.1-41` can be patches or prereleases. `vendor` decides from the repository's other
+  tags.
+- Dates like `2024-01-15` are skipped. A version with dots wins over a plain build number or date,
+  like `r1234` or `20240101`.
+- Tags with an `@`, like `plugin-legacy@6.1.0`, only count if `regex` matches them. Tags with a `/`
+  never count.
+
+</details>
 
 #### Reading the version from a page
 
-A page can answer with just the version, like `v1.2.3`. For anything bigger, `latest.selector` and
-`latest.regex` pick the version out:
+If the page contains only the version, set `latest` to its URL. Otherwise, set `selector`, `regex` or
+both to find the version:
 
-| `selector` | `regex` | `vendor` reads |
-| --- | --- | --- |
-| - | - | The whole response, which must be just the version |
-| - | Set | The URL after redirects, then the page |
-| Set | - | The text of the first element the selector matches |
-| Set | Set | That element's text, then its HTML |
+| You set | Where `vendor` looks |
+| --- | --- |
+| `regex` | The URL after any redirects, then the page |
+| `selector` | The text of the first matching element |
+| Both | The matching element's text, then its HTML |
 
-- `regex` takes its first capture group, or the whole match when it has none.
-- A version holds letters, digits and `.`, `_`, `+`, `-` or `@`, with at least one digit unless
-  it's a full 40-character commit hash. Anything else, like a path or a JSON body, is refused.
-- `selector` takes a CSS selector, like `#latest` or `.release h2`. To get one, right-click
-  the version in your browser, choose **Inspect**, then **Copy selector**.
-- End the selector with `::attr(name)` to read an attribute instead of the text. A VS Code
-  extension's manifest holds `<Identity Version="6.3.5" />`, so `Identity::attr(Version)` gives
-  `6.3.5`. This is Scrapy's syntax rather than CSS, so add it after copying a selector.
-- The example above follows `/download/latest` to a file named after the version. The
-  [File Pilot starlog](https://filepilot.tech/starlog) works too. Its `.starlog-version` element
-  reads `Beta v0.8.5`, so `"selector": ".starlog-version"` with the same `regex`
-  gives `0.8.5`.
-- Searching the element's HTML finds a version kept in an attribute, like
-  `<a href="/download/v1.2.3">`.
-- `vendor` reads the HTML the server sends. A version that JavaScript fills in later isn't there.
+- `regex` returns its first capture group, or the whole match if it has none.
+- `selector` is a CSS selector, like `#latest` or `.release h2`. To get one, right-click the version
+  in your browser and choose **Inspect**, then right-click the highlighted element and choose
+  **Copy selector**.
+- To read an attribute, add `::attr(name)` to the selector. For example, `Identity::attr(Version)`
+  reads `6.3.5` from `<Identity Version="6.3.5" />`.
+
+> [!NOTE]
+> `vendor` doesn't run JavaScript, so it can't see a version that a script adds to the page.
 
 #### Reading the version from JSON
 
-An API that answers in JSON takes `latest.json`, a
-[JSON pointer](https://datatracker.ietf.org/doc/html/rfc6901) to the value that holds the version.
-NuGet lists every version of a package:
+If the URL returns JSON, set `json` to the path of the version. This example reads a list of versions
+from NuGet:
 
 <!-- formats -->
 <details open>
@@ -1297,25 +1291,24 @@ json = 'versions'
 </details>
 <!-- /formats -->
 
-- `data/0/version` reads `data[0].version`. A leading `/`, as the standard writes it, is optional.
-  An empty pointer, `""`, is the whole answer.
-- A string or number there is the version, or what `regex` searches.
-- A list holds versions, and the latest stable one wins. Versions compare like
-  [tags](#finding-the-latest-version), and with `regex` only the versions it matches count.
-- A capture group in `regex` takes the version out of each entry it matches. A GitHub
-  release lists asset names like `cpython-3.15.2+20261124-…tar.gz`, so `assets/*/name` with
-  `cpython-(\d+\.\d+\.\d+\+\d+)-…` ranks the `3.15.2+20261124` part of each.
-- A `*` segment matches every entry of a list or object. Go's `https://go.dev/dl/?mode=json` is a
-  list of releases, so `*/version` ranks the `version` of each.
-- `json` and `selector` can't both be set.
+| `json` value | What it reads |
+| --- | --- |
+| `data/0/version` | A single value, `data[0].version` |
+| `versions` | The newest version in a list |
+| `*/version` | The newest `version` among all the items in a list or object |
+| `""` | The whole response |
 
-#### Reading other values from the page
+Add `regex` if the version is only part of the value. For example, `assets/*/name` reads file names
+like `cpython-3.15.2+20261124-….tar.gz`, and a `regex` with a capture group takes the version out of
+each.
 
-Some download URLs hold more than the version, like a year folder or a rebuild number. Values
-read beside the version fill placeholders of their own names in `url` and in file URLs.
+#### Filling in the rest of the URL
 
-A named group in `latest.regex` is one such value. sqlite's download page lists each file with its
-version and SHA3 hash, so one regex gives all three. A group named `version` is the version:
+Some download URLs contain more than the version, like a year or a build number. You can read those
+values from the page too, and use them as placeholders in the URL.
+
+With `regex`, name a group to create a placeholder. Here `(?<path>…)` fills in `{path}`, and
+`(?<version>…)` sets the version:
 
 <!-- formats -->
 <details open>
@@ -1373,9 +1366,7 @@ regex = 'PRODUCT,(?<version>[\d.]+),(?<path>\d{4}/sqlite-tools-win-x64-\d+\.zip)
 </details>
 <!-- /formats -->
 
-`latest.find` reads values by name, each with its own `regex`, `selector` or `json`. A lookup
-without a `url` reads the `latest` page, so GIMP's version list gives the installer's file name
-and digest in one request:
+With JSON or selectors, use `find`. Each value has a name and its own `json`, `selector` or `regex`:
 
 <!-- formats -->
 <details open>
@@ -1447,17 +1438,22 @@ json = 'STABLE/0/windows/0/sha256'
 </details>
 <!-- /formats -->
 
-- A lookup with a `url` fetches that page instead. Its URL takes `{url}`, the version and the
-  values found before it, like `https://download.blender.org/release/Blender{version.2}/`.
-- `regex` takes the group named `value`, its first group, or the whole match. When it matches more
-  than once, the match with the highest numbers wins, so `-setup-2.exe` beats `-setup-1.exe`.
-  Every run of digits counts, so pin the rest of the name in the pattern.
-- Values fill URLs only, never the names files are saved under. Each is one line, with no spaces
-  or `..`. A value nothing uses is dropped, and one a URL uses but the page lacks fails the lookup.
-- A value named `sha256`, `sha512` or `sha3_256` checks the `url` download. A file that doesn't
-  match is deleted and the install fails.
-- The lockfile keeps the values, so `vendor sync` at the recorded version asks nothing. A new value
-  at the same version, like a rebuilt installer, counts as an update.
+- A value named `sha256`, `sha512` or `sha3_256` is used as a checksum. The install fails if the
+  download doesn't match it.
+- `find` reads from the `latest` page. To read from another page, give the value its own `url`.
+- These placeholders only work in URLs. You can't use them in the names files are saved as.
+
+<details>
+<summary>More about these values</summary>
+
+- If a `regex` in `find` matches several times, the match with the highest numbers wins. For example,
+  `-setup-2.exe` wins over `-setup-1.exe`.
+- The `url` of a value in `find` can use `{url}`, the version placeholders and any value above it.
+- A value can't contain spaces or `..`.
+- If a value changes but the version doesn't, like for a rebuilt installer, `vendor update` downloads
+  it again.
+
+</details>
 
 ### Locking a dependency
 
