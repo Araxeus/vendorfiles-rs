@@ -64,24 +64,12 @@ fn write_shim(folder: &Path, name: &str, target: &str) -> std::io::Result<()> {
 | --- | --- |
 | `CONSOLE`, `GUI` | The bytes of the two launchers |
 | `shim_for(head)` | The right launcher for a program, from the program's first bytes |
-| `target_file(target)` | The contents of a [legacy `.shim` file](#legacy-launchers) |
+| `target_file(target)` | The contents of a `.shim` file, for launchers without an embedded path |
 | `runs(path)` | Whether a launcher can run a file, from its extension |
 | `is_shim(bytes)` | Whether a file is a winshim launcher, from any version |
 | `opens_windows(head)` | Whether a program opens windows instead of a console |
 
 The library builds on any platform, so a tool running on Linux can write launchers for Windows.
-
-## Legacy launchers
-
-A launcher without an embedded path reads the `.shim` file next to it. The file holds one line, the
-path to the program. A relative path starts from the launcher's folder, so a folder of launchers keeps
-working when you move it. Spaces around the path are ignored.
-
-```text
-go\bin\go.exe
-```
-
-Scoop's `.shim` files use a different format, `path = "..."`, which winshim can't read.
 
 ## Size and the prebuilt launchers
 
