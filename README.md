@@ -16,33 +16,31 @@
   </a>
 </p>
 
-Get the files and tools you need, and keep them pinned and current. Name what you want from a
-GitHub repository, a release or any URL. `vendor` downloads it, writes a lockfile, and tells you
-when there's something newer.
+`vendor` downloads files and programs from GitHub or any other site, and keeps them up to date. It
+records what it downloaded in a lockfile, and tells you when there's a newer version.
 
-There are two ways to use it:
+You can use it in two ways:
 
-- **In a project.** Pull CSS libraries, scripts, fonts or config files into your repository. Commit
-  the config and the lockfile, and everyone gets the same bytes.
+- **In a project.** Download CSS libraries, scripts, fonts or config files into your repository.
+  Commit the config and the lockfile, and everyone gets the same files.
 - **On your machine.** Install command-line tools and apps by name, like `vendor add rg fd`, on
   Windows, macOS and Linux. See [Global programs](#global-programs).
 
-What it can fetch:
+What it can download:
 
 - Single files, [whole folders and glob patterns](#folders-and-globs) from any repository
-- [Release assets](#release-assets), unpacking only the files you need from zip, tar, 7z and crx
+- [Release assets](#release-assets), and only the files you need from inside zip, tar, 7z and other
   archives
-- Files from [any URL](#downloading-from-other-sites), with the latest version read from a page, a
-  redirect or JSON
-- [Programs by name](#program-registry) from the registry, with no asset names to look up
-- [Windows installers](#installers), run silently and uninstalled later
+- Files from [any website](#downloading-from-other-sites)
+- [Programs by name](#program-registry), without looking up their release files
+- [Installers](#installers), run silently and uninstalled later
 
-How it keeps them current:
+What else it does:
 
-- Track versions by release, by git tag or by commit, or [lock](#locking-a-dependency) one in place
-- Download in parallel, streaming to disk, and reuse unchanged files on update
-- Write the config in TOML, YAML, JSON, JSON5 or `package.json`
-- Install one static binary, with nothing else to set up
+- Follows releases, tags or commits, or [locks](#locking-a-dependency) a version in place
+- Downloads in parallel, and skips files that haven't changed
+- Reads its config from TOML, YAML, JSON, JSON5 or `package.json`
+- Comes as a single binary with nothing else to install
 
 vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/vendorfiles).
 
@@ -109,12 +107,13 @@ curl -fsSL https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/main/install
 irm https://raw.githubusercontent.com/Araxeus/vendorfiles-rs/main/install.ps1 | iex
 ```
 
-On Linux and macOS the script installs to `/usr/local/bin` if that folder is writable, and to
-`~/.local/bin` otherwise. On Windows it installs to `~\.local\bin`.
+| OS | Installs to |
+| --- | --- |
+| Linux and macOS | `/usr/local/bin` if you can write to it, otherwise `~/.local/bin` |
+| Windows | `~\.local\bin` |
 
-The script also sets up [global programs](#global-programs), so `vendor` can install tools for your
-whole machine. It lists every change it makes to your shell or user environment, and it never uses
-`sudo`.
+The script also sets up [global programs](#global-programs), so you can install tools with `vendor`
+right away. It lists every change it makes to your shell or environment, and never uses `sudo`.
 
 ### Other ways to install
 
@@ -122,11 +121,9 @@ whole machine. It lists every change it makes to your shell or user environment,
 
 Download the archive for your platform from the
 [latest release](https://github.com/Araxeus/vendorfiles-rs/releases/latest), and put `vendor`
-(`vendor.exe` on Windows) on your `PATH`. Older versions are on the
-[releases page](https://github.com/Araxeus/vendorfiles-rs/releases).
+(`vendor.exe` on Windows) in a folder on your `PATH`.
 
-The binary needs no system libraries on any platform. The Linux build is statically linked against
-musl, so it runs on any distribution, whatever its glibc version.
+The binary doesn't need any system libraries. The Linux build works on any distribution.
 
 #### With Cargo
 
@@ -136,8 +133,8 @@ vendorfiles is [on crates.io](https://crates.io/crates/vendorfiles):
 cargo install vendorfiles
 ```
 
-It builds RARLAB's `UnRAR` source to read `.rar` files, so it needs a C++ compiler. Add
-`--no-default-features` to build without RAR support.
+You need a C++ compiler, because `vendor` builds RARLAB's UnRAR to read `.rar` files. To build
+without RAR support, add `--no-default-features`.
 
 #### From source
 
@@ -147,14 +144,14 @@ cd vendorfiles-rs
 cargo install --path crates/vendorfiles
 ```
 
-To build without installing, run `cargo build --release`. The binary lands in
+To build without installing, run `cargo build --release`. The binary is saved to
 `target/release/vendor`.
 
 ## Quick start
 
-Create a config file in your project. [`vendor init`](#vendor-init) writes an empty one, or you can
-write it yourself. This one asks for two files from the
-[Coloris](https://github.com/mdbassit/Coloris) repository, at release `v0.17.1`:
+Create a config file in your project. You can write it yourself, or run [`vendor init`](#vendor-init)
+to create an empty one. This config downloads two files from release `v0.17.1` of
+[Coloris](https://github.com/mdbassit/Coloris):
 
 <!-- formats: files -->
 <details open>
@@ -209,15 +206,15 @@ vendor sync
 ```
 
 The files are now in `./vendor/Coloris/`. Later, `vendor outdated` tells you when Coloris has a
-newer release, and `vendor update` moves you to it.
+newer release, and `vendor update` installs it.
 
 ### Global programs
 
-`vendor` can also install programs for your whole machine, like `rg` and `fd`. The
-[install script](#install-script) sets this up for you, or you can do it by hand.
+You can also use `vendor` to install programs for your whole machine, like `rg` and `fd`. The
+[install script](#install-script) sets this up for you. To do it yourself:
 
-1. Create a config file such as `~/vendor.yml`. Setting `vendorFolder` under `default` puts each
-   program straight into `/usr/local/bin`, instead of a folder of its own.
+1. Create a config file, like `~/vendor.yml`. The `default` section saves every program directly in
+   `/usr/local/bin`, instead of in a folder for each one.
 
 <!-- formats: files, yml first -->
 <details open>
@@ -265,22 +262,21 @@ locked = false
 </details>
 <!-- /formats -->
 
-2. Make sure the `vendorFolder` you chose is on your `PATH`.
-3. Set the `DEFAULT_VENDOR_CONFIG` environment variable to `~/vendor.yml`, or to the folder that
-   holds it. `vendor` then finds this config from any folder.
+2. Make sure that folder is on your `PATH`.
+3. Set the `DEFAULT_VENDOR_CONFIG` environment variable to `~/vendor.yml`, or to the folder it's in.
+   `vendor` then uses this config from any folder.
 4. Install some programs:
 
    ```bash
    vendor add vendorfiles rg fd
    ```
 
-`vendor`, `rg` and `fd` are now in `/usr/local/bin`, and `vendor update` upgrades all of them.
+`vendor`, `rg` and `fd` are now in `/usr/local/bin`, and `vendor update` updates all three.
 
 ## Configuration
 
-A config file lists the files you want, grouped into dependencies. Every example in these docs
-comes in JSON, YAML and TOML, and the [`examples/`](./examples/) folder has complete files in each
-format.
+A config file lists what you want to download, grouped into dependencies. Every example here comes
+in JSON, YAML and TOML, and the [`examples/`](./examples/) folder has complete files in each format.
 
 ### Where vendor looks for the config
 
@@ -291,20 +287,17 @@ format.
 3. `vendor.yaml`
 4. `vendor.json`
 5. `vendor.json5`
-6. `package.json`, when it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions`
-   key
+6. `package.json`, if it has a `vendorConfig`, `vendorDependencies` or `defaultVendorOptions` key
 
-It doesn't search parent folders. To use a config somewhere else, pass `-c <path>` or set
+It doesn't look in parent folders. To use a config from somewhere else, pass `-c <path>` or set
 `VENDOR_CONFIG`.
 
-If no config is found, `vendor` tries `DEFAULT_VENDOR_CONFIG` last. Set it to a config file or a
-folder to give every folder a fallback config. Paths in that config stay relative to the config
-itself, so its dependencies land next to it, not in the folder you ran `vendor` from. An explicit
-`-c` skips the fallback.
+If the current folder has no config, `vendor` uses the one that `DEFAULT_VENDOR_CONFIG` points to.
+Paths in that config are relative to the config, not to the folder you're in.
 
 ### Dependency fields
 
-Each dependency names a repository, a version and the files to take from it:
+Each dependency names a repository, a version, and the files to download:
 
 <!-- formats -->
 <details open>
@@ -352,29 +345,29 @@ files = ['cooltipz.min.css', 'LICENSE']
 </details>
 <!-- /formats -->
 
-| Field | What it holds |
+| Field | What it does |
 | --- | --- |
-| `repository` | The GitHub repository URL. Use `url` instead for anything else |
-| `version` | A release tag like `v1.0.0`, or a commit hash when tracking commits |
-| `files` | The files to download. A path ending in `/` takes a folder, and `*` makes a pattern ([details](#folders-and-globs)) |
-| `vendorFolder` | Where to save this dependency's files ([output folders](#output-folders)) |
-| `hashVersionFile` | Track a file's commits instead of releases ([details](#tracking-commits-instead-of-releases)) |
-| `releaseRegex` | Which releases count when looking for the latest ([details](#choosing-which-releases-count)) |
-| `locked` | Keep `vendor update` away from this dependency ([details](#locking-a-dependency)) |
-| `alias` | Other names for the dependency, usable in any command ([details](#aliases)) |
-| `install` | Run the download as an [installer](#installers) or a [Linux package](#linux-packages), or install it as [fonts](#fonts) |
+| `repository` | The GitHub repository. For other sites, use `url` instead |
+| `version` | A release tag like `v1.0.0`, or a commit hash |
+| `files` | The files to download. Can include [folders and patterns](#folders-and-globs) |
+| `vendorFolder` | Where to save the files ([details](#output-folders)) |
+| `hashVersionFile` | Follow commits instead of releases ([details](#tracking-commits-instead-of-releases)) |
+| `releaseRegex` | Choose which releases to use ([details](#choosing-which-releases-count)) |
+| `locked` | Stop `vendor update` from changing the version ([details](#locking-a-dependency)) |
+| `alias` | Other names for the dependency ([details](#aliases)) |
+| `install` | Run the download as an [installer](#installers) or [Linux package](#linux-packages), or install it as [fonts](#fonts) |
 | `bin` | Executables to link at the top of the dependency's folder ([details](#linking-executables)) |
-| `shortcut` | Menu shortcuts to the dependency's programs ([details](#menu-shortcuts)) |
-| `url` | Where a dependency that isn't on GitHub downloads from ([details](#downloading-from-other-sites)) |
-| `latest` | `url` dependencies only. Where the latest version comes from, and how to read it ([details](#finding-the-latest-version)) |
+| `shortcut` | Add the dependency's programs to your menu ([details](#menu-shortcuts)) |
+| `url` | Download from a site other than GitHub ([details](#downloading-from-other-sites)) |
+| `latest` | Where to find the newest version of a `url` dependency ([details](#finding-the-latest-version)) |
 
-The first three are all most dependencies need.
+Most dependencies only need the first three.
 
 ### Output folders and file names
 
 #### Output folders
 
-Files land in `./vendor/<dependency name>/` by default. To change the base folder, set
+By default, files are saved in `./vendor/<dependency name>/`. To change the base folder, set
 `vendorFolder` under `vendorConfig`:
 
 <!-- formats -->
@@ -412,8 +405,8 @@ vendorFolder = './my-vendors'
 </details>
 <!-- /formats -->
 
-A dependency can also set its own `vendorFolder`. Inside it, `{vendorFolder}` stands for the base
-folder. A dependency with its own folder does **not** get its name added to the path:
+A dependency can set its own `vendorFolder` too. Use `{vendorFolder}` for the base folder. The
+dependency's name isn't added to its own folder, so include it if you want it:
 
 <!-- formats -->
 <details open>
@@ -489,8 +482,7 @@ vendorFolder = '{vendorFolder}' # → ./my-vendors/
 
 #### Renaming files
 
-To save a file under another name or in another folder, write it as an object that maps the source
-path to the destination:
+To save a file under another name or in another folder, map its path to the new one:
 
 <!-- formats -->
 <details open>
@@ -541,17 +533,14 @@ files = ['dist/coloris.min.js', { LICENSE = '../licenses/COLORIS_LICENSE' }]
 </details>
 <!-- /formats -->
 
-An absolute destination is used exactly as written, like an absolute `vendorFolder`.
+- If the new path ends in `/`, the file keeps its name inside that folder. For example,
+  `"LICENSE": "docs/"` saves `docs/LICENSE`.
+- The new path can be absolute.
+- If you rename every file, you can leave out the list:
 
-A destination that ends in `/` is a folder, and the file keeps its name inside it. With
-`"LICENSE": "docs/"`, the file saves as `docs/LICENSE`. The same works for a file taken out of an
-archive.
-
-If every file has a destination, you can leave out the array:
-
-```json
-"files": { "LICENSE": "../licenses/COLORIS_LICENSE" }
-```
+  ```json
+  "files": { "LICENSE": "../licenses/COLORIS_LICENSE" }
+  ```
 
 ### Folders and globs
 
@@ -1507,12 +1496,12 @@ locked = true
 </details>
 <!-- /formats -->
 
-`vendor update` skips a locked dependency, and `vendor outdated` leaves it out. `vendor sync` still
-downloads its files if they're missing.
+`vendor update` and `vendor outdated` skip a locked dependency. `vendor sync` still downloads its
+files if they're missing.
 
 ### Aliases
 
-`alias` gives a dependency other names. It takes one name or a list:
+Use `alias` to give a dependency other names. It takes one name or a list:
 
 <!-- formats -->
 <details open>
@@ -1563,9 +1552,8 @@ alias = ['k8s', 'kc']
 </details>
 <!-- /formats -->
 
-- An alias works wherever a command takes a dependency name, so `vendor update k8s` updates
-  `kubectl`.
-- Each name and alias belongs to one dependency. A config where two share one doesn't load.
+- You can use an alias in any command, so `vendor update k8s` updates `kubectl`.
+- Two dependencies can't share a name or an alias.
 
 ### Linking executables
 
@@ -1905,9 +1893,8 @@ Fonts ignore it. They still go to your font folder, so you can add fonts to a
 
 ### Default options
 
-A `default` object sets values for every dependency that doesn't set them itself.
-`defaultVendorOptions` is another name for the same object. In this example both dependencies come
-from one repository and track commits:
+Use `default` to set a value for every dependency at once. A dependency's own value wins. In this
+example, both dependencies come from the same repository and follow commits:
 
 <!-- formats -->
 <details open>
@@ -1983,9 +1970,10 @@ version = 'afde2592a6254be7c14ccac520cb608bd1adbaf9'
 </details>
 <!-- /formats -->
 
-- `install` works here too, like `install: font` for a config that holds only fonts. A
-  dependency sets `install: false` to opt out.
-- `alias`, `bin` and `shortcut` name one dependency's own things, so `default` can't hold them.
+- `defaultVendorOptions` is another name for `default`.
+- You can set `install` here too, like `install: font` in a config of fonts. To leave one dependency
+  out, set `install: false` on it.
+- `alias`, `bin` and `shortcut` can't go in `default`, because each dependency needs its own.
 
 ## Commands
 

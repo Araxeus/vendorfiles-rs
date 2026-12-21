@@ -73,7 +73,7 @@ pub const PAGES: &[PageSpec] = &[
         "getting-started/global-programs",
         None,
         Start::Heading("Global programs"),
-        "Use vendor to install programs like rg and fd for your whole machine.",
+        "Install programs like rg and fd for your whole machine.",
     ),
     page(
         "configuration/config-files",
@@ -85,7 +85,7 @@ pub const PAGES: &[PageSpec] = &[
         "configuration/paths",
         None,
         Start::Heading("Output folders and file names"),
-        "Choose where vendored files land, and rename them as they are saved.",
+        "Choose where files are saved, and rename them.",
     ),
     page(
         "configuration/folders-and-globs",
@@ -139,7 +139,7 @@ pub const PAGES: &[PageSpec] = &[
         "configuration/defaults",
         Some("Defaults"),
         Start::Heading("Default options"),
-        "Set values once for every dependency that doesn't set them itself.",
+        "Set a value once for every dependency.",
     ),
     page(
         "reference/commands",

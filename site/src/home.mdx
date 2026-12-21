@@ -3,7 +3,7 @@ title: vendorfiles
 template: splash
 hero:
   title: Get the files and tools you need. <em>Keep them pinned and current.</em>
-  tagline: Name what you want from a GitHub repo, a release or any URL. vendor downloads it, writes a lockfile, and tells you when there's something newer.
+  tagline: Download files and programs from GitHub or any other site. vendor records each version in a lockfile, and tells you when there's a newer one.
   actions:
     - text: Get started
       link: /vendorfiles-rs/getting-started/quick-start/
@@ -21,7 +21,7 @@ import { Icon } from '@astrojs/starlight/components';
 <div class="ways not-content">
   <article class="way">
     <h3><span class="ico"><Icon name="document" size="1.15rem" /></span>In a project</h3>
-    <p>Pull CSS libraries, scripts, fonts or configs into your repo. Commit the config and lockfile, and everyone gets the same bytes.</p>
+    <p>Download CSS libraries, scripts, fonts or config files into your repository. Commit the config and lockfile, and everyone gets the same files.</p>
     <ul>
       <li>Single files, whole folders or glob patterns</li>
       <li>Pinned to a release, a tag or a commit</li>
@@ -31,11 +31,11 @@ import { Icon } from '@astrojs/starlight/components';
   </article>
   <article class="way">
     <h3><span class="ico"><Icon name="laptop" size="1.15rem" /></span>On your machine</h3>
-    <p>Install command-line tools and apps by name, on Windows, macOS and Linux. One config file lists everything you installed.</p>
+    <p>Install command-line tools and apps by name, on Windows, macOS and Linux. One config file lists everything you've installed.</p>
     <ul>
-      <li><code>vendor add rg fd</code>, with no asset names to look up</li>
+      <li><code>vendor add rg fd</code>, without looking up release files</li>
       <li>Installers, Linux packages, fonts and menu shortcuts</li>
-      <li><code>vendor outdated</code> across every program at once</li>
+      <li><code>vendor outdated</code> checks every program at once</li>
     </ul>
     <a class="more" href="/vendorfiles-rs/getting-started/global-programs/">Global programs guide →</a>
   </article>
@@ -50,23 +50,23 @@ import { Icon } from '@astrojs/starlight/components';
   </a>
   <a class="feat" href="/vendorfiles-rs/configuration/versions/">
     <span class="ico"><Icon name="cloud-download" size="1.15rem" /></span>
-    <span><b>Release assets and archives</b>Name an asset once with <code>{'{version}'}</code>, and take only the files you need from zip, tar, 7z, rar, deb or rpm.</span>
+    <span><b>Release assets and archives</b>Write an asset's name once with <code>{'{version}'}</code>, and extract only the files you need from zip, tar, 7z, rar, deb or rpm.</span>
   </a>
   <a class="feat" href="/vendorfiles-rs/configuration/other-sites/">
     <span class="ico"><Icon name="external" size="1.15rem" /></span>
-    <span><b>Any URL</b>Download from any site, read its latest version from a page or JSON, and check its checksum.</span>
+    <span><b>Any URL</b>Download from any site, find its latest version on a page or in JSON, and check the download's checksum.</span>
   </a>
   <a class="feat" href="/vendorfiles-rs/getting-started/program-registry/">
     <span class="ico"><Icon name="magnifier" size="1.15rem" /></span>
-    <span><b>Programs by name</b>The registry knows each tool's assets on every platform, and <code>vendor search</code> finds them.</span>
+    <span><b>Programs by name</b>Add over 200 tools by name on every platform, and find them with <code>vendor search</code>.</span>
   </a>
   <a class="feat" href="/vendorfiles-rs/configuration/installers/">
     <span class="ico"><Icon name="window" size="1.15rem" /></span>
-    <span><b>Installs, not just downloads</b>Run setups silently, install <code>.deb</code> and <code>.rpm</code> packages and fonts, and add menu shortcuts.</span>
+    <span><b>Installers, packages and fonts</b>Run setup programs silently, install <code>.deb</code> and <code>.rpm</code> packages and fonts, and add menu shortcuts.</span>
   </a>
   <a class="feat" href="/vendorfiles-rs/reference/lockfile/">
     <span class="ico"><Icon name="rocket" size="1.15rem" /></span>
-    <span><b>Fast, incremental updates</b>Downloads run in parallel and stream to disk, and updates reuse files that didn't change.</span>
+    <span><b>Fast updates</b>Downloads run in parallel, and updates skip files that didn't change.</span>
   </a>
 </div>
 
