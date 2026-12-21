@@ -1,14 +1,14 @@
 # Adding to the registry
 
-The registry is the list of programs that `vendor add <name>` knows by name. It lives in
+The registry is the list of programs you can install with `vendor add <name>`. It's in
 [`registry.yml`](../registry.yml) at the root of this repository.
 
-To add a program, open a pull request with a new entry. Once it is merged, `vendor add <name>`
-works for everyone. No new release of vendorfiles is needed.
+To add a program, open a pull request with a new entry. Once it's merged, `vendor add <name>` works for
+everyone, without a new release of vendorfiles.
 
 ## A basic entry
 
-Most programs need only a few lines. This is the entry for `fd`:
+Most programs only need a few lines. This is the entry for `fd`:
 
 ```yaml
   fd:
@@ -23,33 +23,33 @@ Most programs need only a few lines. This is the entry for `fd`:
       linux-x86_64: x86_64-unknown-linux-gnu
 ```
 
-| Field | What it holds |
+| Field | What it does |
 | --- | --- |
-| `description` | One short line on what the program does |
-| `aliases` | Other names `vendor add` accepts for the program |
+| `description` | Says what the program does, in one short line |
+| `aliases` | Other names `vendor add` accepts |
 | `repository` | The program's GitHub repository |
 | `asset` | The release asset to download |
-| `member` | The file to take out of that asset |
-| `targets` | The hosts the program supports, each mapped to its `{target}` |
+| `member` | The file to extract from the asset |
+| `targets` | The platforms the program supports, each with its `{target}` value |
 
-`vendor search` matches the words in `description`, so use the words someone would search for.
-The `gdu` entry says "disk usage", which is how `vendor search disk` finds it.
+`vendor search` matches the words in `description`, so use the words people search for. The `gdu`
+entry says "disk usage", so `vendor search disk` finds it.
 
-Three placeholders fill in the host's details:
+These placeholders change for each platform:
 
 | Placeholder | Becomes |
 | --- | --- |
-| `{target}` | The value the host maps to in `targets`, like `x86_64-pc-windows-msvc` |
-| `{ext}` | `.zip` on Windows and `.tar.gz` elsewhere |
-| `{exe}` | `.exe` on Windows and nothing elsewhere |
+| `{target}` | The platform's value in `targets`, like `x86_64-pc-windows-msvc` |
+| `{ext}` | `.zip` on Windows, and `.tar.gz` elsewhere |
+| `{exe}` | `.exe` on Windows, and nothing elsewhere |
 
-If a project's asset names don't follow one pattern, give each host its own `asset` and `member`
-instead. The `ox`, `herdr` and `programz` entries below do this.
+If a project's asset names don't follow one pattern, give each platform its own `asset` and `member`,
+like the `ox`, `herdr` and `programz` entries below.
 
 ## Programs that ship a bare binary
 
-Some projects publish the executable itself instead of an archive. Leave `member` out for these.
-Use `as` when the file's name is not the command you would type.
+Some projects publish the executable itself instead of an archive. Leave out `member` for these. If the
+file's name isn't the command you'd type, rename it with `as`.
 
 ```yaml
   ox:
@@ -62,17 +62,15 @@ Use `as` when the file's name is not the command you would type.
         as: "ox"
 ```
 
-A Linux AppImage is one of these. It is a single executable that carries its own files, so vendor
-saves it like any other binary and marks it executable. Name it with `as`, since its file name
-carries the version.
+A Linux AppImage works the same way. `vendor` saves it and marks it as executable. Name it with `as`,
+because its file name includes the version.
 
 ## Programs that need more than one file
 
-Some executables can't run alone. Give `member` a list, and every path in it keeps its folders
-instead of being flattened to a file name.
+Some programs need other files next to them. Give `member` a list, and each file keeps its folders.
 
-`herdr.exe` is one of these. It loads the `conpty/` folder shipped next to it, and that folder
-holds two builds of `OpenConsole.exe`. Without their folders, the two would overwrite each other.
+For example, `herdr.exe` loads files from the `conpty/` folder next to it. That folder has two
+`OpenConsole.exe` files, in different subfolders. Without their folders, one would overwrite the other.
 
 ```yaml
   herdr:
@@ -92,9 +90,9 @@ holds two builds of `OpenConsole.exe`. Without their folders, the two would over
 
 ## Programs that need a whole folder
 
-A toolchain or editor can need thousands of files beside its executable. End `member` with `/` to
-take a whole folder, and list its commands in `bin`. The folder then lands in `libexec/<name>/`,
-and each command gets a link at the top of your vendor folder:
+Toolchains and editors can need thousands of files next to the executable. End `member` with `/` to
+take a whole folder, and list the executables in `bin`. The folder is saved in `libexec/<name>/`, and
+each executable is linked at the top of your vendor folder:
 
 ```yaml
   helix:
@@ -106,38 +104,36 @@ and each command gets a link at the top of your vendor folder:
         member: "helix-{version}-x86_64-windows/"
 ```
 
-- `bin` paths are relative to the folder `member` takes. `{exe}` adds `.exe` on Windows, where a
-  command may also be a `.cmd`, `.bat` or `.ps1`.
-- A host whose tree is laid out differently sets its own `bin`, which replaces the program's, as
-  `python.exe` on Windows does beside `bin/python3` elsewhere.
-- Leave `bin` out for a folder that holds only a few files to run, like OpenSSH's. Its files land
-  at the top of the vendor folder, so the archive's versioned folder drops out, as it does for one
+- `bin` paths are relative to the folder that `member` takes.
+- `{exe}` adds `.exe` on Windows. On Windows, an executable can also be a `.cmd`, `.bat` or `.ps1`
   file.
-- `./` takes every file in the archive, for one that has no top folder.
-- A `*` or `?` takes every file that matches, like `"*.dll"`.
-- In a list, a folder or pattern keeps its path from the archive root.
-- In a map, a folder or pattern goes to a destination that ends in `/`, like `"include/": "include/"`.
+- A platform with a different layout can set its own `bin`, which replaces the program's. Python does
+  this, because it has `python.exe` on Windows and `bin/python3` elsewhere.
+- For a folder with only a few files to run, like OpenSSH's, leave out `bin`. The files are saved
+  directly in the vendor folder.
 
-`vendor update` replaces the folder's files, and deletes the ones the new release no longer has.
+You can also take part of an archive:
 
-An entry with `install: installer` runs it on Windows hosts only. Other hosts keep their files, so
-one entry can run go's `.msi` on Windows and take go's folder, with `bin`, everywhere else.
+- `./` takes every file, for an archive with no top folder.
+- `*` and `?` take the files that match, like `"*.dll"`.
+- In a list, folders and patterns keep their paths from the archive root.
+- In a map, folders and patterns go to a destination that ends in `/`, like `"include/": "include/"`.
 
-`install: font` installs the files as fonts on every host. `shortcut` adds a menu entry, as in a
-config. Its paths are the files the entry writes, inside the tree for a `bin` entry, and `{exe}`
-works in them. `install: package` stays out of the registry, since a target names no
-distribution.
+## Installers, fonts and shortcuts
 
-CI downloads each entry's archive to check its members. For an archive too large to fetch on every
-run, put `# ci: skip-archive-check` on its own line just above the program's name. CI still checks
-that its assets exist.
+- `install: installer` only runs the installer on Windows. Other platforms keep the files, so one entry
+  can run Go's `.msi` on Windows, and use Go's folder with `bin` everywhere else.
+- `install: font` installs the files as fonts on every platform.
+- `shortcut` works the same as in a config. Its paths are files the entry saves, inside the folder for a
+  `bin` entry, and `{exe}` works in them.
+- `install: package` isn't allowed, because an entry can't know which Linux distribution it runs on.
 
 ## Renaming files and using several assets
 
-Give `member` a map to choose where each file goes. That's how a file buried deep in the archive
-arrives under the name you want.
+To choose where each file goes, give `member` a map. For example, you can take a file from deep inside
+the archive and save it under a new name.
 
-When a release splits what one host needs across several assets, list them under that host.
+If a release splits one platform's files across several assets, list each asset under that platform.
 
 ```yaml
   programz:
@@ -151,18 +147,14 @@ When a release splits what one host needs across several assets, list them under
         - asset: "{release}/programz-extra.dll"
 ```
 
-A few rules apply to `member` and `as`:
+- Paths are relative to the archive root, on both sides of a map. A path that leads out of the archive
+  is refused.
+- `as` renames a single downloaded file, so you can't use it with a `member` list or map.
+- A single `member` is saved under its file name, without the archive's folders.
 
-- Every path is relative to the archive root, on both sides of a map. A path that climbs out of
-  the archive is refused.
-- `as` renames one downloaded file. It is refused next to a `member` list or map, because those
-  name several files.
-- A single `member` lands under its file name, so the archive's versioned folder doesn't end up in
-  your vendor folder.
-
-An `asset` with `*` or `?` is a glob pattern, for projects whose asset names don't follow the tag.
-It must match exactly one asset, and CI fails when it matches several. A pattern with no `member`
-needs `as`, because the name it matches changes every release:
+If an asset's name changes in ways `{version}` can't cover, use `*` or `?` in `asset`. The pattern
+must match exactly one asset. Without a `member`, it needs `as`, because the matching name changes with
+every release:
 
 ```yaml
       windows-x86_64:
@@ -172,8 +164,8 @@ needs `as`, because the name it matches changes every release:
 
 ## Repositories with more than one kind of release
 
-Some repositories publish releases for several programs. `releaseRegex` says which tags belong to
-yours. The Bitwarden SDK repository, for example, tags its CLI releases `bws-v1.2.3`:
+Some repositories publish releases for several programs. Use `releaseRegex` to choose your program's
+tags. For example, the Bitwarden SDK repository tags its CLI releases `bws-v1.2.3`:
 
 ```yaml
   bitwarden-secrets-cli:
@@ -188,8 +180,8 @@ yours. The Bitwarden SDK repository, for example, tags its CLI releases `bws-v1.
 
 ## Files from the repository itself
 
-To vendor a file from the repository instead of a release asset, use `path`. With
-`hashVersionFile: true` the file is tracked by commit, so it needs no `targets`.
+To download a file from the repository instead of a release asset, use `path`. With
+`hashVersionFile: true`, it follows the file's commits, so it doesn't need `targets`.
 
 ```yaml
   some-theme:
@@ -198,8 +190,8 @@ To vendor a file from the repository instead of a release asset, use `path`. Wit
     hashVersionFile: true      # track the file by commit; no `targets` needed
 ```
 
-A file that works in one place only, like an agent skill, names that place with `vendorFolder`. It
-must be a folder under the home folder, and needs `version: 3`:
+A file that only works in one place, like an agent skill, sets `vendorFolder` to that place. The folder
+must be inside the home folder, and `registry.yml` must be at `version: 3`:
 
 ```yaml
   vendor-skill:
@@ -211,8 +203,8 @@ must be a folder under the home folder, and needs `version: 3`:
 
 ## Programs that aren't on GitHub releases
 
-A program that ships from its own site sets `url` instead of `repository`, and `latest` for
-where its latest version comes from. Its assets are URLs, usually `{url}` or `{url}/...`:
+For a program that's downloaded from its own site, set `url` instead of `repository`, and set `latest`
+to where its newest version is found. Its assets are URLs, usually `{url}` or `{url}/...`:
 
 ```yaml
   filepilot:
@@ -223,22 +215,23 @@ where its latest version comes from. Its assets are URLs, usually `{url}` or `{u
       windows-x86_64: { asset: "{url}", as: FPilot.exe }
 ```
 
-- `latest` can be a page, a URL that redirects to a versioned file, or a `.git` repository
-  whose newest tag is the version.
-- `latest.regex`, `latest.selector` and `latest.json` pick the version out of a page. The
-  README section "Downloading from other sites" explains each.
-- A `url` program takes no `path`, `releaseRegex`, `hashVersionFile` or `{release}/` assets.
-- The first `url` program raises `version` at the top of `registry.yml` to `3`. Older builds then
-  say to update instead of failing on a key they don't know.
+- `latest` can be a page, a URL that redirects to a file with the version in its name, or a `.git`
+  repository whose newest tag is the version.
+- `latest.regex`, `latest.selector` and `latest.json` find the version on a page. The README section
+  "Downloading from other sites" explains each one.
+- A `url` program can't use `path`, `releaseRegex`, `hashVersionFile` or `{release}/` assets.
+- The first `url` program changes `version` at the top of `registry.yml` to `3`. Older versions of
+  `vendor` then ask you to update, instead of failing on a key they don't know.
 
-CI checks it the same way as a GitHub program: it looks the version up through `latest`, then
-requests every host's asset.
+CI checks these programs too. It finds the version through `latest`, then requests every platform's
+asset.
 
 ## Programs with variants
 
-A project that ships one archive per variant, like a font per archive, gets one entry instead of
-one per variant. `variants` names an example, and `{variant}` stands for whatever the user types
-after `name:`. `flavors` maps the part after `/` to `{flavor}`, with `""` for a bare variant:
+Some projects ship one archive per variant, like one per font. They get a single entry instead of one
+for each variant. In `variants`, `example` names one variant, and `{variant}` is replaced by whatever
+the user types after `name:`. `flavors` maps the part after `/` to `{flavor}`, with `""` for no
+flavor:
 
 ```yaml
   nerd-font:
@@ -252,17 +245,16 @@ after `name:`. `flavors` maps the part after `/` to `{flavor}`, with `""` for a 
     install: font
 ```
 
-`vendor add nerd-font:JetBrainsMono/Mono` then fetches `JetBrainsMono.tar.xz` and takes
-`JetBrainsMonoNerdFontMono-*.ttf`. A variant needs `version: 3`.
+`vendor add nerd-font:JetBrainsMono/Mono` then downloads `JetBrainsMono.tar.xz` and extracts
+`JetBrainsMonoNerdFontMono-*.ttf`. Variants need `registry.yml` to be at `version: 3`.
 
 ## Testing your entry
 
-[`registry.schema.json`](../registry.schema.json) describes the format, and `registry.yml` points
-at it. An editor with YAML language-server support therefore flags a wrong field or a malformed
-host key as you type, before CI and before the pull request.
+[`registry.schema.json`](../registry.schema.json) describes the format, and `registry.yml` links to it.
+If your editor supports the YAML language server, it flags a wrong field as you type.
 
-Then try the entry. `--dry-run` shows what `vendor add` would put in your config. It doesn't
-contact GitHub or touch a file, so it's the quickest check:
+Then try the entry. `--dry-run` shows what `vendor add` would write to your config, without downloading
+or writing anything:
 
 ```bash
 VENDOR_REGISTRY=./registry.yml vendor add <name> --dry-run
@@ -294,7 +286,7 @@ When the entry looks right, install it for real:
 VENDOR_REGISTRY=./registry.yml vendor add <name>
 ```
 
-Last, regenerate the README's list of programs. CI fails while the list is out of date.
+Last, update the README's list of programs. CI fails if the list is out of date.
 
 ```bash
 cargo xtask readme
@@ -304,20 +296,22 @@ cargo xtask readme
 
 | When | What runs |
 | --- | --- |
-| Every pull request | The file must parse, each entry must resolve for every host it lists, and anything with a `member` must be an archive the extractor can open. |
-| A pull request that changes `registry.yml` | The checks also query GitHub. The asset each entry names must exist for every host it claims, and its members are downloaded and checked on one platform. |
-| Every week | The same checks run again, because a project can rename its assets without anyone touching this repository. |
+| Every pull request | The file must be valid, every entry must work for each platform it lists, and every asset with a `member` must be an archive `vendor` can open |
+| A pull request that changes `registry.yml` | CI also checks on GitHub that every asset exists for every platform, and downloads the archives to check their members on one platform |
+| Every week | The same checks run again, because a project can rename its assets at any time |
 
-Members are checked on one platform only, because checking all of them would mean downloading
-every asset. If an entry's layout differs between platforms, check it by hand. `microsoft/edit`
-and `sinelaw/fresh` both nest their binary on one platform and not on another.
+CI checks members on one platform only, because checking every platform would mean downloading every
+asset. If an archive is laid out differently on another platform, check it yourself. `microsoft/edit`
+and `sinelaw/fresh` both put their binary in a subfolder on one platform only.
+
+If an archive is too large to download on every run, put `# ci: skip-archive-check` on its own line,
+just above the program's name. CI still checks that its assets exist.
 
 ## How vendor uses the registry
 
-- `install`/`add`, `search` and `completions` read the registry. `sync` and `update` never do.
-- The registry is cached for a day, so most installs make no request for it. After a day,
-  `vendor` asks whether it changed. `--refresh` forces that check.
-- If the registry can't be reached, `vendor` says so and goes on with its normal GitHub search.
-  Being offline only costs you the short names.
-- An entry can only say what to fetch. The format has no `vendorFolder`, and unknown keys are
-  refused, so a registry can never change where files are written on your machine.
+- `install`, `search` and `completions` read the registry. `sync` and `update` never do.
+- The registry is cached for a day, so most installs don't download it. `--refresh` checks for changes
+  sooner.
+- If `vendor` can't reach the registry, it says so and searches GitHub instead.
+- An entry can only choose where files are saved with `vendorFolder`, and only inside your home folder.
+  Unknown keys are refused.
