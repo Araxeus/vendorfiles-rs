@@ -66,10 +66,12 @@ vendorfiles-rs is a Rust rewrite of [vendorfiles](https://github.com/Araxeus/ven
   - [Default options](#default-options)
 - [Commands](#commands)
   - [Options for every command](#options-for-every-command)
+  - [Shared options](#shared-options)
   - [Command list](#command-list)
 - [Program registry](#program-registry)
   - [What gets written](#what-gets-written)
   - [Finding a program](#finding-a-program)
+  - [Programs with variants](#programs-with-variants)
   - [Adding to the registry](#adding-to-the-registry)
   - [Programs you can add by name](#programs-you-can-add-by-name)
 - [Keeping vendorfiles updated](#keeping-vendorfiles-updated)
@@ -1977,29 +1979,33 @@ version = 'afde2592a6254be7c14ccac520cb608bd1adbaf9'
 
 ## Commands
 
-Every command has short aliases, like `vendor s` for `vendor sync`. Run `vendor help <command>` to
-see a command's options in your terminal.
+Every command has short aliases, like `vendor s` for `vendor sync`. Run `vendor help <command>` to see
+a command's options.
 
 ### Options for every command
 
-These go before or after the command name.
+You can put these before or after the command name.
 
 | Option | What it does |
 | --- | --- |
 | `-c, --config <file/folder path>` | Use this config file, or the config in this folder |
-| `-p, --plain` | Print plain lines instead of the live display, and ask no questions |
+| `-p, --plain` | Print plain lines instead of the live display, and use default answers instead of asking |
 | `-v, --version` | Print the version |
 | `-h, --help` | Print help |
 
-`VENDOR_CONFIG` sets the config path too, and `DEFAULT_VENDOR_CONFIG` is the fallback when no config
-is found. [Where vendor looks for the config](#where-vendor-looks-for-the-config) has the details.
+- `VENDOR_CONFIG` sets the config path too. See
+  [Where vendor looks for the config](#where-vendor-looks-for-the-config).
+- Set `NO_COLOR` to turn off colors.
+- `vendor` exits with `0` when the command works, `1` when it fails, and `130` when you press Ctrl-C.
 
-`--plain` also skips the questions `vendor` would otherwise ask, like whether to create a config,
-and takes the default answer instead. Set `NO_COLOR` to print without colours. Links to
-repositories and releases only appear when the output goes to a terminal.
+### Shared options
 
-`vendor` exits with `0` when the command worked, `1` when it failed, and `130` when you stop it with
-Ctrl-C.
+| Option | Commands | What it does |
+| --- | --- | --- |
+| `--dry-run` | `sync`, `update`, `install`, `uninstall`, `trust` | Show what the command would download, write and delete, and change nothing |
+| `--offline` | `sync`, `update`, `install`, with `--dry-run` | Don't use the network. Versions come from the config, and sizes aren't shown |
+| `--trust` | `sync`, `update`, `install` | Let a config from someone else run installers and write outside its folder, for this run ([details](#trusting-a-config)) |
+| `--json` | `update`, `outdated` | Print the version changes as [JSON](#vendor-outdated) |
 
 ### Command list
 
@@ -2014,6 +2020,7 @@ Ctrl-C.
 | `uninstall <names...>` | `remove`, `delete`, `del`, `rm` | Delete dependencies and their files |
 | `list` | `ls` | Print the dependencies in the config |
 | `config [edit]` | `cfg` | Print the config file's path, or open it in an editor |
+| `trust` | | Approve a config that came from someone else |
 | `login [token]` | `auth` | Log in to GitHub, or check the login |
 | `logout` | | Delete the saved GitHub token |
 | `completions <shell>` | | Print a shell completion script |
@@ -2023,19 +2030,18 @@ Ctrl-C.
 
 ### `vendor init`
 
-`vendor init` creates a config file in the current folder. It asks which format to use and where
-dependencies go, with an answer already filled in for each. `-y` takes those answers without
-asking, and so does a run where nobody is at the terminal.
+`vendor init` creates a config file in the current folder. It asks which format to use and where to
+save dependencies. `-y` uses the default answers without asking.
 
-The defaults suit the project:
+The defaults depend on your project:
 
-- A Rust or Python project (`Cargo.toml`, `pyproject.toml`) gets `vendor.toml`. Anything else gets
+- Rust and Python projects (`Cargo.toml`, `pyproject.toml`) get `vendor.toml`. Other projects get
   `vendor.yml`.
-- A Go, PHP or Ruby project (`go.mod`, `composer.json`, `Gemfile`) already uses `./vendor`, so
-  dependencies go to `./vendorfiles` instead.
+- Go, PHP and Ruby projects (`go.mod`, `composer.json`, `Gemfile`) already use `./vendor`, so
+  dependencies go in `./vendorfiles` instead.
 
-Name a format, a config file or a folder to skip the format question. `package.json` adds the
-vendor keys to the existing file. `--folder` sets where dependencies go.
+To skip the format question, name a format, a file or a folder. `package.json` adds the config to your
+existing file. `--folder` sets where dependencies go.
 
 ```bash
 vendor init
@@ -2044,73 +2050,49 @@ vendor init package.json
 vendor init tools --folder ./bin -y
 ```
 
-The new config links the [JSON Schema](#json-schema), so editors can complete and check it.
+The new config links to the [JSON Schema](#json-schema), so your editor can check it.
 
 ---
 
 ### `vendor sync`
 
-`vendor sync` downloads every dependency whose files are missing or out of date. `-f`/`--force`
-downloads them again even when they're up to date. `vendor` checks the [lockfile](#lockfile) to see
-what's out of date. Name dependencies to sync only those:
+`vendor sync` downloads every dependency that's missing or out of date, based on the
+[lockfile](#lockfile). Name dependencies to sync only those. `-f`/`--force` downloads them again even
+if they're up to date.
 
 ```bash
 vendor sync
 vendor sync React Express --force
 ```
 
-`--dry-run` lists what each out-of-date dependency would download, where it would go, and what it
-would delete, then changes nothing. `--offline` makes it ask the network nothing, so release assets
-show as written in the config, without sizes.
-
-`--trust` trusts a config that isn't your own for this run, so it may run
-[installers](#installers) and write outside its folder.
-
 ---
 
 ### `vendor update`
 
-`vendor update` installs the latest version of every dependency. Name dependencies to update only
-those:
+`vendor update` moves every dependency to its latest version, except [locked](#locking-a-dependency)
+ones. Name dependencies to update only those. If a name is wrong, nothing is updated.
 
 ```bash
 vendor update
 vendor update React Express
 ```
 
-`vendor update` checks every name before it changes anything, so a typo stops the whole run.
+| Option | What it does |
+| --- | --- |
+| `--no-install` | Write the new versions to the config, but don't download or install anything. The next `vendor sync` installs them |
+| `--pr` | Print a Markdown summary of the changes, to use as a pull request description |
+| `--json` | Print the changes as JSON, in the same format as [`vendor outdated --json`](#vendor-outdated) |
 
-`--pr` prints a Markdown summary of the changes, ready to use as a pull request description in your
-own workflow. With names, it summarises only those dependencies. For a ready-made workflow, see
-the [GitHub Action](#github-action). [Locked](#locking-a-dependency) dependencies are skipped.
-
-`--no-install` writes the new versions to the config and stops there. It downloads nothing, runs no
-installer, and leaves the lockfile alone. The next `vendor sync` sees the config ahead of the
-lockfile and installs the new versions. A program that updated itself is already at the new
-version, so that sync records it and runs no installer.
-
-With `--dry-run`, `--no-install` lists only the versions it would write.
-
-`--json` prints the version changes as JSON instead of the usual output, in the shape
-[`vendor outdated --json`](#vendor-outdated) uses. If the update fails partway, the JSON lists the
-changes already written and the error.
-
-`--dry-run` shows each version change and what it would download, as `vendor sync --dry-run` does.
-With `--offline` it can't look for newer versions, so it shows the configured ones.
-
-`--trust` trusts a config that isn't your own for this run, so it may run
-[installers](#installers) and write outside its folder.
+To open those pull requests automatically, see the [GitHub Action](#github-action).
 
 ---
 
 ### `vendor outdated`
 
-`vendor outdated` lists the dependencies that have a newer version. For a GitHub release, the new
-version links to its release page and shows how long ago it came out. Human output also lists
-entries that need syncing locally, even when their configured version is current.
+`vendor outdated` lists the dependencies that have a newer version. For a GitHub release, it links to
+the release and shows how long ago it came out. It also lists dependencies whose files need syncing.
 
-`--json` prints them as JSON instead, for scripts and CI. `changes` lists only dependencies whose
-config version is behind, and is empty when none are:
+`--json` prints the list as JSON, for scripts and CI. `changes` is empty when everything is up to date:
 
 ```json
 {
@@ -2127,48 +2109,26 @@ config version is behind, and is empty when none are:
 }
 ```
 
-- `source` is the repository, or for a [`url` dependency](#downloading-from-other-sites) the `url`
-  as the config writes it, with its `{version}` placeholder.
-- `from` is `null` when the config had no version yet.
+- `source` is the repository, or the `url` as written in the config.
+- `from` is `null` if the config had no version.
 - `releaseUrl` and `publishedAt` are `null` when the version doesn't come from a GitHub release.
-- When the run fails, the JSON still lists the changes made before the failure, adds an `error`
-  with the message, and `vendor` exits with `1`.
+- If `vendor update --json` fails partway, the JSON lists the changes made so far and adds an `error`.
 
 ---
 
 ### `vendor install`
 
-`vendor install`, or its alias `vendor add`, adds dependencies to the config. Each source can be any
-of these:
+`vendor install`, or `vendor add`, adds dependencies to the config and downloads them. A source can be:
 
-| Source | Looks like |
+| Source | Example |
 | --- | --- |
 | A [program name from the registry](#program-registry) | `rg` |
 | A repository URL | `https://github.com/th-ch/youtube-music` |
 | `owner/repo` | `Araxeus/vendorfiles` |
 | A repository name to search GitHub for | `React` |
 
-A registry program needs no file list. For any other source, list the files with `-f`. Pin any
-source to a version with `source@version`, like `vendor add fd@v10.2.0`.
-
-`--dry-run` resolves the version and lists each download with its size, the files it writes, and
-any files from an earlier install that it would delete. That costs the one GitHub lookup a real
-install starts with. `--offline` skips it, and uses the pinned or configured version. It also reads
-only the cached program registry and never searches GitHub, so a name the registry doesn't know has
-to be written as `owner/repo`.
-
-When the folder has no config, `vendor install` offers to create one first, as
-[`vendor init`](#vendor-init) would.
-
-| Option | What it does |
-| --- | --- |
-| `-f, --files <files...>` | The files to download. A registry program needs none. |
-| `-n, --name [name]` | The name to give the dependency in the config |
-| `--refresh` | Re-check the program registry rather than trusting the cached copy |
-| `--dry-run` | Print the entry and what installing it would do, and change nothing |
-| `--offline` | With `--dry-run`, skip the network |
-| `--list` | List the programs you can add by name, like `vendor search`. Not with `-n`, `-f`, `--dry-run`, `--offline` or `--trust`. |
-| `--trust` | Trust a config that isn't your own for this run, so it may run [installers](#installers) and write outside its folder |
+Registry programs know their files. For any other source, list the files with `-f`. To pin a version,
+add it after `@`, like `vendor add fd@v10.2.0`.
 
 ```bash
 vendor add rg fd
@@ -2176,38 +2136,45 @@ vendor add Araxeus/vendorfiles@v1.0.0 -f README.md LICENSE
 vendor i https://github.com/th-ch/youtube-music -f "{release}/YouTube-Music-{version}.exe"
 ```
 
+| Option | What it does |
+| --- | --- |
+| `-f, --files <files...>` | The files to download |
+| `-n, --name [name]` | The dependency's name in the config |
+| `--refresh` | Check the registry for changes instead of using the cached copy |
+| `--list` | List the programs you can add by name, like `vendor search` |
+
+- If the folder has no config, `vendor install` offers to create one.
+- With `--dry-run --offline`, `vendor` only uses the cached registry and doesn't search GitHub, so
+  write other sources as `owner/repo`.
+
 ---
 
 ### `vendor search`
 
-`vendor search` finds programs you can add by name. [Finding a program](#finding-a-program) shows how
-the search works. `--refresh` checks the registry for changes first.
+`vendor search` finds programs you can add by name. See [Finding a program](#finding-a-program).
+`--refresh` checks the registry for changes first.
 
 ---
 
 ### `vendor uninstall`
 
-`vendor uninstall` deletes a dependency's files and removes it from the config and the lockfile.
-It checks every name before it removes anything.
-For an [installer](#installers), it runs the program's uninstaller instead. `--keep` only removes
-it from the config and the lockfile, and leaves its files or program in place.
-
-`--dry-run` lists the files it would delete, the program it would uninstall and the shortcuts it
-would remove, and changes nothing.
+`vendor uninstall` deletes a dependency's files and removes it from the config and the lockfile. For an
+[installer](#installers), it runs the program's uninstaller instead. `--keep` only removes it from the
+config and the lockfile, and leaves its files or program in place.
 
 ---
 
 ### `vendor list`
 
-`vendor list` prints the dependencies in the config. `vendor config list` does the same. When the
-config has an [installer](#installers), a `TYPE` column marks which dependencies run one.
+`vendor list` prints the dependencies in the config. If any run an [installer](#installers), a `TYPE`
+column shows which ones.
 
 ---
 
 ### `vendor config`
 
-`vendor config` prints the path of the config file it found. `vendor config edit` opens that file in
-the editor you name, or in `$EDITOR`, or in your system's default editor:
+`vendor config` prints the path of the config file. `vendor config edit` opens it in the editor you
+name, in `$EDITOR`, or in your system's default editor:
 
 ```bash
 vendor cfg edit "code --wait"
@@ -2215,22 +2182,25 @@ vendor cfg edit "code --wait"
 
 ---
 
+### `vendor trust`
+
+`vendor trust` approves a config that came from someone else, so it can run installers and write
+outside its folder. It doesn't install anything. `--dry-run` shows what needs approval. See
+[Trusting a config](#trusting-a-config).
+
+---
+
 ### `vendor login` and `vendor logout`
 
-`vendor login` saves a GitHub token. With no token given, it logs you in through your browser. That
-needs a terminal, so in CI pass the token or set `GITHUB_TOKEN` instead.
-`vendor auth status` shows which token is in use, whether GitHub accepts it, and how many requests
-are left. It exits with `1` when there is no token or GitHub rejects it.
-
-`vendor logout` deletes the saved token. [Authentication](#authentication) covers all three in detail.
+`vendor login` saves a GitHub token, and `vendor logout` deletes it. `vendor auth status` checks the
+token. See [Authentication](#authentication).
 
 ---
 
 ### `vendor completions`
 
-`vendor completions <shell>` prints a completion script for `bash`, `elvish`, `fish`, `powershell`
-or `zsh`. The bash and zsh scripts also complete program names after `vendor add`, as the registry
-stood when you made the script.
+`vendor completions <shell>` prints a completion script for `bash`, `elvish`, `fish`, `powershell` or
+`zsh`. In bash and zsh, it also completes program names after `vendor add`.
 
 Save the script where your shell loads it:
 
@@ -2243,20 +2213,20 @@ vendor completions powershell >> $PROFILE
 
 ## Program registry
 
-The program registry is a list of programs `vendor` knows by name. For those, you don't have to
-look up the repository or work out what its release assets are called:
+The program registry is a list of programs `vendor` can install by name, so you don't have to look up
+the repository or its release files:
 
 ```bash
 vendor add fd          # or fdfind, or fd-find
-vendor add rg          # keys the entry `ripgrep`, its canonical name
+vendor add rg          # saved as ripgrep
 vendor add rg fd       # both at once
 vendor add fd@v10.2.0  # pin a version
 ```
 
 ### What gets written
 
-`vendor add` writes an ordinary config entry. Nothing in it depends on the registry, so it keeps
-working whatever happens to the registry later:
+`vendor add` writes a normal config entry, with the release file for your platform. The entry doesn't
+depend on the registry:
 
 <!-- formats -->
 <details open>
@@ -2312,15 +2282,10 @@ files = [
 </details>
 <!-- /formats -->
 
-`vendor add` picks the asset for your platform. `{version}` stays as written, so `vendor update`
-keeps working afterwards.
-
 ### Finding a program
 
-`vendor search` lists every program the registry knows, and `vendor add --list` does the same. Add
-words to narrow the list. Each word has to match a program's name, an alias, a word in its
-description, or its repository. Name matches come first. A program that runs an
-[installer](#installers) is marked `(installer)`.
+`vendor search` lists every program in the registry. Add words to filter the list by name, alias,
+description or repository. Programs that run an [installer](#installers) are marked `(installer)`.
 
 ```bash
 vendor search          # everything
@@ -2328,32 +2293,28 @@ vendor search disk     # dua, duf, dust, gdu, wiztree and more
 vendor search git      # git, gh, git-cliff, git-lfs, lazygit and more
 ```
 
-If you mistype a name the registry nearly knows, `vendor` suggests the right one before it searches
-GitHub. `vendor add ripgreb` asks whether you meant `ripgrep`.
+If you misspell a name, `vendor` suggests the right one. For example, `vendor add ripgreb` asks if you
+meant `ripgrep`.
 
-Every program the registry knows is listed under
-[Programs you can add by name](#programs-you-can-add-by-name).
+The full list is under [Programs you can add by name](#programs-you-can-add-by-name).
 
 ### Programs with variants
 
-Some programs ship many variants from one release, like Nerd Fonts with one archive per font.
-Name the variant after a `:`, and a flavor after a `/` when the program lists flavors:
+Some programs come in many variants, like Nerd Fonts, which has one archive per font. Add the variant
+after a `:`, and a flavor after a `/` if the program has them:
 
 ```sh
 vendor add nerd-font:JetBrainsMono
 vendor add nerd-font:FiraCode/Mono
 ```
 
-Each variant joins the same config entry, so `nerd-font` holds both fonts. `vendor remove
-nerd-font:FiraCode/Mono` takes one out and leaves the rest, and `vendor remove nerd-font` takes
-them all.
+Both fonts are added to the same `nerd-font` entry. `vendor remove nerd-font:FiraCode/Mono` removes
+one, and `vendor remove nerd-font` removes them all.
 
 ### Adding to the registry
 
-Anyone can add a program with a pull request. The
-[registry guide](./docs/add_to_registry.md) walks through writing and testing an entry. After
-changing `registry.yml`, run `cargo xtask readme` to regenerate the program list. CI fails while the
-list is out of date.
+Anyone can add a program with a pull request. The [registry guide](./docs/add_to_registry.md) explains
+how to write and test an entry.
 
 ### Programs you can add by name
 
@@ -2578,14 +2539,13 @@ list is out of date.
 
 ## Keeping vendorfiles updated
 
-`vendor` can keep itself up to date. Add it like any other program:
+`vendor` can update itself. Add it like any other program:
 
 ```bash
 vendor add vendorfiles
 ```
 
-That writes an entry for your platform's release asset, set to install next to the running `vendor`
-binary:
+This adds an entry for your platform that saves `vendor` in the folder it's running from:
 
 <!-- formats -->
 <details open>
@@ -2640,14 +2600,14 @@ vendorFolder = 'C:/tools/bin'
 </details>
 <!-- /formats -->
 
-From then on, `vendor update` upgrades `vendor` along with everything else, and safely replaces the
-running binary. `vendor uninstall vendorfiles-rs` stops tracking it but leaves the binary in place.
+`vendor update` then updates `vendor` along with everything else. `vendor uninstall vendorfiles-rs`
+stops tracking it, but leaves the binary in place.
 
 ## GitHub Action
 
-[vendorfiles-action](https://github.com/Araxeus/vendorfiles-action) runs `vendor` on a schedule and
-opens a pull request when a dependency has a newer version. It downloads the `vendor` binary itself,
-so the workflow needs no install step:
+[vendorfiles-action](https://github.com/Araxeus/vendorfiles-action) runs `vendor` on a schedule, and
+opens a pull request when a dependency has a newer version. You don't need to install `vendor` in the
+workflow:
 
 ```yml
 name: Update vendors
@@ -2669,49 +2629,45 @@ jobs:
       - uses: Araxeus/vendorfiles-action@v2
 ```
 
-| `mode`             | What it does                                                         |
-| ------------------ | -------------------------------------------------------------------- |
-| `update` (default) | Updates every dependency and commits the new files                   |
-| `bump`             | Writes the new versions to the config and downloads nothing          |
-| `check`            | Lists outdated dependencies, and can fail the job when there are any |
-| `verify`           | Checks that every file the config lists can be downloaded            |
+| `mode` | What it does |
+| --- | --- |
+| `update` (default) | Updates every dependency and commits the new files |
+| `bump` | Writes the new versions to the config, without downloading anything |
+| `check` | Lists outdated dependencies, and can fail the job if there are any |
+| `verify` | Checks that every file in the config can be downloaded |
 
-`bump` suits a config of programs for your own machine. After you merge its pull request,
-`vendor sync` installs the new versions. The action's README lists every input, like `grouping` for
-one pull request per dependency, `names` and `ignore`, and `auto-merge`.
+Use `bump` for a config of programs on your own machine. After you merge its pull request, run
+`vendor sync` to install the new versions. The action's README lists the other inputs.
 
 ## Using vendor from an AI agent
 
-The repository ships a skill that teaches coding agents like Claude Code to use `vendor`. It covers
-finding the config, adding programs and files, the commands, and global programs. To install it
-for Claude Code:
+`vendor-skill` teaches coding agents like Claude Code how to use `vendor`. To install it for Claude
+Code:
 
 ```bash
 vendor add vendor-skill
 ```
 
-It lands in `~/.claude/skills/vendor/`, wherever your other dependencies go, and `vendor update`
-keeps it current, since its entry tracks the file's commits.
+It's saved in `~/.claude/skills/vendor/`, and `vendor update` keeps it up to date.
 
 ## Authentication
 
-Without a token, GitHub allows 60 API requests an hour, so `vendor` warns when it runs without one.
-Log in to raise the limit.
+Without a token, GitHub allows 60 API requests an hour. Log in to raise the limit.
 
 ### Where the token comes from
 
-`vendor` uses the first token it finds, in this order:
+`vendor` uses the first token it finds:
 
 1. The `GITHUB_TOKEN` environment variable
-2. The token `vendor login` saved in your system's credential store
-3. No token, with the anonymous limit
+2. The token saved by `vendor login`
+3. No token
 
-`login`, `logout` and `auth status` need no config file, so they work from any folder.
+`login`, `logout` and `auth status` work in any folder, even without a config.
 
 ### Logging in
 
-`vendor login` saves a token. Paste one with `vendor login <token>`, or run `vendor login` alone to
-log in through GitHub's device flow in your browser:
+Run `vendor login` to log in through your browser, or `vendor login <token>` to save a token you
+already have:
 
 ```text
 $ vendor login
@@ -2720,14 +2676,13 @@ Press Enter to open https://github.com/login/device in your browser...
 SUCCESS: Logged in successfully
 ```
 
-`vendor logout` deletes the saved token. If something would still log you in, it tells you. That
-can be a `GITHUB_TOKEN` in the environment, or a token the npm CLI saved in its own keyring entry.
-`vendor` leaves that entry alone, because it belongs to npm.
+`vendor logout` deletes the saved token. It warns you if something else would still log you in, like
+`GITHUB_TOKEN`.
 
 ### Checking your login
 
-`vendor auth status` shows which token a run would use, and asks GitHub whether it still works. It
-prints the account name, the requests left this hour, and the token's expiry date if it has one:
+`vendor auth status` shows which token `vendor` uses, your account, how many requests you have left
+this hour, and when the token expires:
 
 ```text
 $ vendor auth status
@@ -2735,38 +2690,25 @@ SUCCESS: Logged in to GitHub as octocat with the token from the credential store
 INFO: 4990 of 5000 API requests left this hour (resets in 42 min)
 ```
 
-It exits with `1` when there is no token or GitHub rejects it, so CI can run it as a check before
-anything else.
+It exits with `1` if there's no token or GitHub rejects it, so you can use it as a check in CI.
 
 ### Where the token is stored
 
-`vendor` has each platform's credential store built in, so there is no system library to install:
+`vendor` saves the token in your system's credential store:
 
-| Platform                 | Store                                                | Keeps the token  |
-| ------------------------ | ---------------------------------------------------- | ---------------- |
-| Windows                  | Credential Manager (`windows-native-keyring-store`)  | until deleted    |
-| macOS                    | login Keychain (`apple-native-keyring-store`)        | until deleted    |
-| Linux                    | Secret Service (`zbus-secret-service-keyring-store`) | until deleted    |
-| Linux, no keyring daemon | kernel keyutils (`linux-keyutils-keyring-store`)     | **until reboot** |
-| anything else            | none, so use `GITHUB_TOKEN`                          | -                |
+| Platform | Store | Keeps the token |
+| --- | --- | --- |
+| Windows | Credential Manager | Until you delete it |
+| macOS | Keychain | Until you delete it |
+| Linux | Secret Service, like gnome-keyring or KWallet | Until you delete it |
+| Linux without Secret Service | Kernel keyring | **Until you reboot** |
+| Other | None, so use `GITHUB_TOKEN` | - |
 
-On Linux, `vendor` tries the Secret Service first, so the token lasts wherever a keyring daemon runs,
-like gnome-keyring, KWallet or KeePassXC. Headless machines, minimal containers and WSL usually have
-no daemon. There `vendor` falls back to the kernel keyutils store. It always works, but it keeps
-secrets in kernel memory, so they're gone after a reboot.
+Servers, containers and WSL often have no Secret Service. `vendor login` warns you when it can only
+use the kernel keyring. To keep your token after a reboot, either:
 
-When `vendor login` lands on that fallback, it warns you, so the next boot doesn't quietly log you
-out:
-
-```text
-WARNING: this system's credential store keeps secrets in kernel memory, so the token will be gone after a reboot
-```
-
-You can keep the token across reboots in two ways.
-
-- Run a Secret Service daemon. Installing `gnome-keyring` is usually enough. On a headless machine
-  it needs unlocking, as [this note](https://docs.rs/zbus-secret-service-keyring-store) explains.
-- Set `GITHUB_TOKEN` from your shell profile or your CI secrets.
+- install `gnome-keyring` ([headless setup](https://docs.rs/zbus-secret-service-keyring-store)), or
+- set `GITHUB_TOKEN` in your shell profile.
 
 ## Lockfile
 
@@ -2785,12 +2727,16 @@ You can keep the token across reboots in two ways.
 }
 ```
 
-Under `files`, each key is a path from your config, with `{version}` left as written. Each value is
-the file that landed on disk. A [`url` dependency](#downloading-from-other-sites) records its `url`
-where a GitHub one records `repository`.
+Under `files`, each key is a path from your config, and each value is where the file was saved. A
+[`url` dependency](#downloading-from-other-sites) records `url` instead of `repository`.
 
-A [folder or pattern](#folders-and-globs) records each file it matched, by its path in the
-repository. Inside an archive, each declared member maps to the members it matched:
+`vendor sync` downloads a dependency again if its version changed, a file is missing, or its `files` or
+`bin` changed.
+
+<details>
+<summary>Folders, patterns and other fields</summary>
+
+A [folder or pattern](#folders-and-globs) records each file it matched:
 
 ```json
 "files": {
@@ -2801,8 +2747,8 @@ repository. Inside an archive, each declared member maps to the members it match
 }
 ```
 
-When the matched members share one folder and land in another, as a folder's files do, they're
-written once as `from`, `to` and a list of paths relative to both:
+When the matched files all come from one folder and go to another, they're written once with `from`,
+`to` and a list of paths. Versions of `vendor` older than this format can't read it.
 
 ```json
 "files": {
@@ -2816,32 +2762,24 @@ written once as `from`, `to` and a list of paths relative to both:
 }
 ```
 
-A binary older than this format can't read a lockfile that holds an archive entry like this one.
+- `blobs` records a git hash for each file a folder or pattern matched, so updates can skip files
+  that didn't change.
+- `bin` records the links made by [`bin`](#linking-executables).
 
-`blobs` records the git blob of each repository file a folder or pattern selected, which is what
-lets an update skip the files that did not change.
-
-`bin` records the links a [`bin`](#linking-executables) dependency wrote, so an update or
-uninstall removes them with its files.
-
-`vendor sync` downloads a dependency again when any of these is true:
-
-- Its version changed.
-- A recorded file or link is missing.
-- Its `files` or `bin` list changed.
+</details>
 
 ### One lockfile for everything
 
-Set `vendorConfig.singleLockfile` to keep every dependency in one `vendor-lock.json` instead.
+Set `vendorConfig.singleLockfile` to keep every dependency in one `vendor-lock.json`:
 
 - `true` puts it next to the config file.
-- A string names the folder for it, relative to the config file or absolute. `{vendorFolder}` in
-  the string expands to the base vendor folder.
+- A path puts it in that folder. Relative paths start from the config file, and `{vendorFolder}` is
+  the base vendor folder.
 
 ## JSON Schema
 
-[`vendorfiles.schema.json`](./vendorfiles.schema.json) describes the config format. Point your
-config at it, and your editor can check and autocomplete it as you type:
+[`vendorfiles.schema.json`](./vendorfiles.schema.json) describes the config format. Link your config
+to it, and your editor can check and autocomplete it:
 
 <!-- formats -->
 <details open>
@@ -2884,10 +2822,10 @@ vendorDependencies:
 
 ## Differences from the TypeScript version
 
-Configs and lockfiles work with both versions, except
-[`url` dependencies](#downloading-from-other-sites), which only this version reads. This version looks up versions and downloads files in
-parallel, which is where most of the speedup comes from. These timings compare the two on a config
-with 8 dependencies, against `vendorfiles@1.4.2`:
+Configs and lockfiles work with both versions, except [`url` dependencies](#downloading-from-other-sites),
+which only this version supports. This version is faster, mostly because it looks up versions and
+downloads files in parallel. These timings use a config with 8 dependencies, against
+`vendorfiles@1.4.2`:
 
 |                                 | TypeScript | Rust   |
 | ------------------------------- | ---------- | ------ |
@@ -2900,8 +2838,8 @@ with 8 dependencies, against `vendorfiles@1.4.2`:
 
 ### Checks
 
-`cargo xtask ci` runs every check CI runs. That's `cargo check`, rustfmt, clippy and the tests, in
-that order, and it stops at the first failure.
+`cargo xtask ci` runs the same checks as CI: `cargo check`, rustfmt, clippy and the tests. It stops at
+the first failure.
 
 ```bash
 cargo xtask ci
@@ -2916,40 +2854,41 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 ```
 
-The lint groups live in `[workspace.lints]`, so a bare `cargo clippy` applies the same lints as CI.
-The flags above are what CI spells out, and you don't need them locally.
+The lints are set in `[workspace.lints]`, so a plain `cargo clippy` checks the same lints as CI.
 
 ### Workspace layout
 
-| Crate                     | What it holds |
-| ------------------------- | ------------- |
-| `crates/vendorfiles_core` | The library: config, lockfile, GitHub client, archive handling and operations. It returns typed errors through `thiserror` and never exits the process. |
-| `crates/vendorfiles`      | The `vendor` binary, with Commander-compatible help and errors, and `anyhow` at the boundary. |
-| `xtask`                   | Repository automation, run as `cargo xtask <command>` |
+| Crate | What it holds |
+| --- | --- |
+| `crates/vendorfiles_core` | The library: config, lockfile, GitHub client, archives and operations. It returns typed errors with `thiserror`, and never exits the process |
+| `crates/vendorfiles` | The `vendor` binary. Its help and errors match the TypeScript version, and it uses `anyhow` |
+| `crates/winshim` | The Windows launcher that [`bin`](#linking-executables) links to |
+| `xtask` | Repository automation, run as `cargo xtask <command>` |
 
-See [`docs/DESIGN.md`](./docs/DESIGN.md) for the module layout, the ownership model and the full
-parity contract.
+[`docs/DESIGN.md`](./docs/DESIGN.md) explains the module layout, the ownership model and how this
+version stays compatible with the TypeScript one.
 
 ### Automation
 
-| Command               | What it does |
-| --------------------- | ------------ |
-| `cargo xtask ci`      | Runs the four checks above |
-| `cargo xtask readme`  | Regenerates the YAML and TOML versions of the README's examples, and its list of programs. `--check` fails instead of writing. |
-| `cargo xtask site`    | Writes the docs site's pages from this README |
+| Command | What it does |
+| --- | --- |
+| `cargo xtask ci` | Runs the four checks above |
+| `cargo xtask readme` | Writes the YAML and TOML versions of the README's examples, and its list of programs. `--check` fails instead of writing |
+| `cargo xtask site` | Writes the docs site's pages from this README |
 | `cargo xtask release` | Makes a release |
 
-`cargo xtask release` checks that `main` is clean and in sync with `origin`, and asks for the new
-version. It then updates the manifests and the README, formats, runs `cargo xtask ci` and a
-dry-run `cargo publish`, commits and tags. It asks whether to push the commit and the tag, and
-`--push` answers yes ahead of time. The tag starts the release workflow, which builds the binaries
-into a draft GitHub release and, once approved, publishes the crates to crates.io.
+`cargo xtask release` checks that `main` is clean and matches `origin`, and asks for the new version.
+It then updates the manifests and the README, runs `cargo xtask ci` and a dry-run `cargo publish`, and
+commits and tags. It asks before pushing, and `--push` answers yes in advance.
+
+Pushing the tag starts the release workflow. It builds the binaries into a draft GitHub release, and
+publishes the crates to crates.io once you approve it.
 
 ### Docs site
 
 The [docs site](https://araxeus.github.io/vendorfiles-rs/) is built from this README and
-[`docs/add_to_registry.md`](./docs/add_to_registry.md), so edit those files, not the site's pages. The
-home page is the one exception, written by hand in `site/src/home.mdx`.
+[`docs/add_to_registry.md`](./docs/add_to_registry.md), so edit those files instead of the site's
+pages. The home page is the exception. It's written by hand in `site/src/home.mdx`.
 
 To preview the site, install [Bun](https://bun.sh) and run:
 
@@ -2959,9 +2898,9 @@ bun install
 bun run dev
 ```
 
-`bun run dev` writes the pages first. After you edit the README, `bun run gen` writes them again. A
-new `##` section in the README needs a page in `xtask/src/site/pages.rs`, and the build names any
-section that has none.
+`bun run dev` writes the pages first. After you edit the README, run `bun run gen` to write them
+again. A new `##` section in the README needs a page in `xtask/src/site/pages.rs`, and the build
+tells you if one is missing.
 
 ## License
 
