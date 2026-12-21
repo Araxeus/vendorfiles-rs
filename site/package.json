@@ -9,10 +9,10 @@
     "preview": "bun --bun astro preview"
   },
   "dependencies": {
-    "@astrojs/starlight": "0.43.2",
-    "astro": "7.4.14",
+    "@astrojs/starlight": "0.43.3",
+    "astro": "7.5.1",
     "astro-cards": "1.0.2",
-    "starlight-links-validator": "0.27.1",
+    "starlight-links-validator": "0.27.2",
     "starlight-theme-next": "0.5.1"
   }
 }
