@@ -16,11 +16,11 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::cursor::{MoveTo, MoveToColumn, Show};
 use ratatui::crossterm::execute;
 use ratatui::text::Line;
-use ratatui::widgets::{Paragraph, Widget};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
 use ratatui::{TerminalOptions, Viewport};
 
 use super::state::RunState;
@@ -225,12 +225,14 @@ fn run(mut terminal: Term, state: &Mutex<RunState>, inbox: &Receiver<Command>) {
     }
 }
 
-/// Puts `lines` above the region, permanently.
-fn print(terminal: &mut Term, lines: Vec<Line<'static>>) {
-    let height = u16::try_from(lines.len()).unwrap_or(1).max(1);
-    let _ = terminal.insert_before(height, move |buf| {
-        Paragraph::new(lines).render(buf.area, buf);
-    });
+/// Puts `lines` above the region, permanently, wrapped to its width.
+fn print<B: Backend>(terminal: &mut Terminal<B>, lines: Vec<Line<'static>>) {
+    let width = terminal.get_frame().area().width;
+    let text = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let height = u16::try_from(text.line_count(width))
+        .unwrap_or(u16::MAX)
+        .max(1);
+    let _ = terminal.insert_before(height, |buf| text.render(buf.area, buf));
 }
 
 /// Re-anchors the region at a new height.
@@ -329,4 +331,34 @@ fn install_panic_hook() {
             previous(info);
         }));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+    use ratatui::{Terminal, TerminalOptions, Viewport};
+
+    use super::print;
+    use crate::progress::ansi::to_lines;
+
+    #[test]
+    fn a_line_wider_than_the_terminal_wraps_above_the_region() {
+        let mut terminal = Terminal::with_options(
+            TestBackend::new(20, 6),
+            TerminalOptions {
+                viewport: Viewport::Inline(1),
+            },
+        )
+        .unwrap();
+        print(&mut terminal, to_lines("WARNING: vendor could not find it"));
+        print(&mut terminal, to_lines("short"));
+        terminal.backend().assert_buffer_lines([
+            "WARNING: vendor     ",
+            "could not find it   ",
+            "short               ",
+            "                    ",
+            "                    ",
+            "                    ",
+        ]);
+    }
 }
