@@ -2941,14 +2941,15 @@ programs:
       windows-aarch64:
         asset: "{release}/7z{version:}-arm64.exe"
 
-  # Not on GitHub. The setup is WinRAR's own, which takes NSIS's /S. The regex skips betas like
-  # 730b2 and localized builds like 723ar. No stable arm64 build yet.
+  # Not on GitHub. The setup is WinRAR's own, which takes NSIS's /S. The file name writes 7.30 as
+  # 730, so the version comes from the link's label, which matches what Windows reports. The regex
+  # skips betas like 730b2 and localized builds like 723ar. No stable arm64 build yet.
   winrar:
     description: "Archiver that creates RAR and extracts zip, 7z, tar and more"
-    url: https://www.rarlab.com/rar/winrar-x64-{version}.exe
+    url: https://www.rarlab.com/rar/winrar-x64-{version:}.exe
     latest:
       url: https://www.rarlab.com/download.htm
-      regex: 'winrar-x64-(\d+)\.exe'
+      regex: 'winrar-x64-\d+\.exe">\s*<b>WinRAR 64-bit (\d+\.\d+)</b>'
     install: nsis
     targets:
       windows-x86_64:
