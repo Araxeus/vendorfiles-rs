@@ -576,8 +576,9 @@ code and the complete resulting file tree (including binary payloads). Covered:
    on, and two never fight over the Windows Installer lock or raise UAC prompts at once. The lock
    entry keeps `files` empty and records an `installed` block instead. It holds the type and the
    Apps & Features key the install created, found by diffing every `Uninstall` key before and
-   after. The
-   uninstall command is read from that key when needed, since upgrades rewrite it. An MSIX
+   after. The key may appear a moment after the installer exits, so vendor looks again for up to
+   four seconds.
+   The uninstall command is read from that key when needed, since upgrades rewrite it. An MSIX
    package is tracked by its identity name. `needs_update` treats a program removed through
    Settings as stale, so `sync` reinstalls it.
    An installer cannot replace a running program's files and often exits 0 regardless, leaving
