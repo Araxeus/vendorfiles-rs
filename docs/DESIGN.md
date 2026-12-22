@@ -577,7 +577,7 @@ code and the complete resulting file tree (including binary payloads). Covered:
    entry keeps `files` empty and records an `installed` block instead. It holds the type and the
    Apps & Features key the install created, found by diffing every `Uninstall` key before and
    after. The key may appear a moment after the installer exits, so vendor looks again for up to
-   ten seconds.
+   four seconds.
    The uninstall command is read from that key when needed, since upgrades rewrite it. An MSIX
    package is tracked by its identity name. `needs_update` treats a program removed through
    Settings as stale, so `sync` reinstalls it.

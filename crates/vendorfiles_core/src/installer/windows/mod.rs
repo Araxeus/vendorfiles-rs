@@ -18,7 +18,7 @@ use crate::error::{Result, VendorError};
 
 /// How long an install may take to write its Apps & Features entry after the installer exits.
 /// Some hand over to a second process and exit first.
-const INSTALL_SETTLE: Duration = Duration::from_secs(10);
+const INSTALL_SETTLE: Duration = Duration::from_secs(4);
 
 /// How long an uninstall may take to remove its Apps & Features entry after the uninstaller
 /// exits. NSIS uninstallers copy themselves to a temporary folder and return at once.
