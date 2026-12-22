@@ -16,6 +16,10 @@ use relaunch::{close, reopen, running_from};
 use super::{Installed, InstallerKind, InstallerOptions, Outcome, Scope};
 use crate::error::{Result, VendorError};
 
+/// How long an install may take to write its Apps & Features entry after the installer exits.
+/// Some hand over to a second process and exit first.
+const INSTALL_SETTLE: Duration = Duration::from_secs(10);
+
 /// How long an uninstall may take to remove its Apps & Features entry after the uninstaller
 /// exits. NSIS uninstallers copy themselves to a temporary folder and return at once.
 const UNINSTALL_SETTLE: Duration = Duration::from_mins(2);
@@ -125,8 +129,9 @@ fn run_install(
     let launch = installer_launch(path, kind, options);
     let code = run(name, &launch, &mut Patience::new("installer", name))?;
     let reboot = check_exit(name, kind, code)?;
-    let after = arp::snapshot();
-    let entry = arp::pick(name, before, &after, previous_key);
+    let entry = settled_entry(INSTALL_SETTLE, before, version, || {
+        arp::pick(name, before, &arp::snapshot(), previous_key)
+    });
 
     if let Some(entry) = &entry {
         let program_after = entry
@@ -164,6 +169,29 @@ fn run_install(
         reboot,
         ran: true,
     })
+}
+
+/// The entry `find` gives once the install has written it, or whatever it gives at the `limit`.
+///
+/// An entry that is still as it was in `before` and names another version is not written yet.
+fn settled_entry(
+    limit: Duration,
+    before: &HashMap<String, arp::Entry>,
+    release: &str,
+    find: impl Fn() -> Option<arp::Entry>,
+) -> Option<arp::Entry> {
+    let is_old = |version: &str| super::is_release_version(version, release) == Some(false);
+    let started = Instant::now();
+    loop {
+        let entry = find();
+        let settled = entry.as_ref().is_some_and(|entry| {
+            before.get(&entry.key) != Some(entry) || !entry.version.as_deref().is_some_and(is_old)
+        });
+        if settled || started.elapsed() >= limit {
+            return entry;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 /// Whether the entry already holds this release, installed the way the dependency asks.
@@ -801,6 +829,52 @@ mod tests {
         );
         assert_eq!(left_behind(None, None, None, Some("5.3.1"), release), None);
         assert_eq!(left_behind(None, None, None, None, release), None);
+    }
+
+    #[test]
+    fn an_entry_written_after_the_installer_exits_is_waited_for() {
+        use std::cell::Cell;
+        use std::collections::HashMap;
+        use std::time::Duration;
+
+        use super::{arp::Entry, settled_entry};
+        let entry = |version: &str| Entry {
+            key: r"HKLM\x\WinRAR archiver".to_owned(),
+            name: Some(format!("WinRAR {version} (x64)")),
+            version: Some(version.to_owned()),
+            uninstall: None,
+            quiet_uninstall: None,
+            install_location: None,
+            display_icon: None,
+            system: false,
+        };
+        let old = entry("7.23.0");
+        let before = HashMap::from([(old.key.clone(), old.clone())]);
+        // Looks at `found` in turn, staying on the last, and says how many looks it took.
+        let settle = |limit, before: &HashMap<_, _>, found: &[Option<Entry>]| {
+            let looks = Cell::new(0);
+            let entry = settled_entry(limit, before, "7.30", || {
+                looks.set(looks.get() + 1);
+                found[(looks.get() - 1).min(found.len() - 1)].clone()
+            });
+            (entry.and_then(|entry| entry.version), looks.get())
+        };
+        let limit = Duration::from_secs(30);
+        let new = Some("7.30.0".to_owned());
+
+        // Not there yet, whether nothing is found or the recorded entry still says the old version.
+        let late = [None, Some(entry("7.30.0"))];
+        assert_eq!(settle(limit, &HashMap::new(), &late), (new.clone(), 2));
+        let late = [Some(old), Some(entry("7.30.0"))];
+        assert_eq!(settle(limit, &before, &late), (new.clone(), 2));
+
+        // A reinstall of the same version changes nothing, so there is nothing to wait for.
+        let same = entry("7.30.0");
+        let before_same = HashMap::from([(same.key.clone(), same.clone())]);
+        assert_eq!(settle(limit, &before_same, &[Some(same)]), (new, 1));
+
+        // An installer that never writes one is given up on.
+        assert_eq!(settle(Duration::ZERO, &before, &[None]), (None, 1));
     }
 
     #[test]
