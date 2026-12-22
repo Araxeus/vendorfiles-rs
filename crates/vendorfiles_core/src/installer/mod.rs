@@ -277,7 +277,8 @@ pub fn install(
 /// Whether a version a program reports is the release's version.
 ///
 /// Compares the numbers only, so `v5.3.1` and `5.3.1.0` both match the release `release-5.3.1`.
-/// `None` when the release has no numbers to compare.
+/// `None` when the release has no numbers to compare, or when it may be the same version written
+/// without dots, as `730` is for `7.30.0`.
 #[must_use]
 pub fn is_release_version(found: &str, release: &str) -> Option<bool> {
     // Normalize packaging conventions only for comparison. Downloads still use the raw tag.
@@ -287,9 +288,30 @@ pub fn is_release_version(found: &str, release: &str) -> Option<bool> {
         return None;
     }
     let found = numbers(&found.replace(".windows.", ".").replace('_', "."));
+    if let [undotted] = release[..]
+        && is_without_dots(undotted, &found)
+    {
+        return None;
+    }
     let width = release.len().max(found.len());
     let part = |list: &[u64], index: usize| list.get(index).copied().unwrap_or(0);
     Some((0..width).all(|index| part(&release, index) == part(&found, index)))
+}
+
+/// Whether `number` is the parts of `version` run together, like `730` for `7.30.0` or `701` for
+/// `7.1.0`. Trailing zero parts may be left out, and a part may be padded to two digits.
+fn is_without_dots(number: u64, version: &[u64]) -> bool {
+    (2..=version.len())
+        .filter(|&kept| version[kept..].iter().all(|&part| part == 0))
+        .any(|kept| {
+            [1, 2].into_iter().any(|digits| {
+                let parts: Vec<String> = version[..kept]
+                    .iter()
+                    .map(|part| format!("{part:0digits$}"))
+                    .collect();
+                parts.concat().parse() == Ok(number)
+            })
+        })
 }
 
 /// The first dotted run of numbers in `text`, like `[5, 3, 1]` in `v5.3.1-beta`.
@@ -517,6 +539,18 @@ mod tests {
             is_release_version("2.55.0.4", "v2.55.0.windows.5"),
             Some(false)
         );
+    }
+
+    #[test]
+    fn a_release_without_dots_is_never_called_another_version_of_itself() {
+        use super::is_release_version;
+        assert_eq!(is_release_version("7.30.0", "730"), None);
+        assert_eq!(is_release_version("7.30.0.0", "730"), None);
+        assert_eq!(is_release_version("7.1.0", "701"), None);
+        assert_eq!(is_release_version("7.23.0", "730"), Some(false));
+        assert_eq!(is_release_version("730.0", "730"), Some(true));
+        assert_eq!(is_release_version("22.5", "v23"), Some(false));
+        assert_eq!(is_release_version("7.30.0", "7.30"), Some(true));
     }
 
     #[test]
