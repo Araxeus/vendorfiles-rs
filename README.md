@@ -2476,7 +2476,7 @@ how to write and test an entry.
 | [ripgrep-all](https://github.com/phiresky/ripgrep-all) | `rga` | ripgrep that also searches PDFs, ebooks, Office docs, zip and sqlite | macOS, Linux |
 | [ruff](https://github.com/astral-sh/ruff) |  | Fast Python linter and code formatter | All |
 | [rufus](https://github.com/pbatard/rufus) |  | Create bootable USB drives from ISO images for Windows and Linux | Windows |
-| [rustscan](https://github.com/bee-san/RustScan) |  | Fast port scanner that finds open ports, then hands them to nmap | Windows x64, Linux arm64 |
+| [rustscan](https://github.com/bee-san/RustScan) |  | Fast port scanner that finds open ports, then hands them to nmap | All |
 | [sccache](https://github.com/mozilla/sccache) |  | Compiler cache for Rust, C and C++ builds, like ccache, local or cloud | All |
 | [sd](https://github.com/chmln/sd) |  | Find and replace text with regex, an intuitive sed alternative | Windows x64, macOS, Linux |
 | [shellcheck](https://github.com/koalaman/shellcheck) |  | Linter for bash and sh shell scripts that finds bugs and pitfalls | Windows x64, macOS, Linux |

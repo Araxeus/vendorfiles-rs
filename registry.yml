@@ -12,6 +12,9 @@
 # `# ci: skip-archive-check` on its own line just above the program's name. Its asset names are
 # still checked.
 #
+# When one release lacks a host's assets by accident, `# ci: allow-missing <tag> <host>...` in the
+# same place excuses those hosts for that release only.
+#
 # Test your entry before opening the PR:
 #
 #     VENDOR_REGISTRY=./registry.yml vendor add <name>
@@ -2317,17 +2320,18 @@ programs:
       linux-x86_64: x86_64-unknown-linux-gnu
       linux-aarch64: aarch64-unknown-linux-gnu
 
-  # Only two hosts ship a plain zip. The others zip a tarball, which vendor cannot unpack twice.
   rustscan:
     description: "Fast port scanner that finds open ports, then hands them to nmap"
     repository: https://github.com/bee-san/RustScan
+    asset: "{release}/{target}-rustscan{ext}"
+    member: "rustscan{exe}"
     targets:
-      windows-x86_64:
-        asset: "{release}/x86_64-windows-rustscan.exe.zip"
-        member: rustscan.exe
-      linux-aarch64:
-        asset: "{release}/aarch64-linux-rustscan.zip"
-        member: rustscan
+      windows-x86_64: x86_64-windows
+      windows-aarch64: aarch64-windows
+      macos-x86_64: x86_64-macos
+      macos-aarch64: aarch64-macos
+      linux-x86_64: x86_64-linux
+      linux-aarch64: aarch64-linux
 
   # No windows-aarch64.
   presenterm:
@@ -2492,6 +2496,7 @@ programs:
         as: spotdl
 
   # The command is `spotify_player`. Needs Spotify Premium. No windows-aarch64.
+  # ci: allow-missing v0.26.0 macos-x86_64 macos-aarch64
   spotify-player:
     description: "Spotify client for the terminal with search, playlists and lyrics"
     aliases: [spotify_player]
