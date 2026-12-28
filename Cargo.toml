@@ -32,7 +32,7 @@ clap = { version = "4.6.10", features = ["derive", "string"] }
 clap_complete = "4.6.12"
 dialoguer = { version = "0.12.1", default-features = false }
 fancy-regex = "0.22.0"
-flate2 = "1.1.11"
+flate2 = "1.2.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
 globset = { version = "0.4.22", default-features = false }
 indexmap = { version = "2.15.0", features = ["serde"] }
@@ -40,7 +40,7 @@ indexmap = { version = "2.15.0", features = ["serde"] }
 # layout as ordinary nodes, so a version bump rewrites one string and leaves the rest of the file
 # alone. `xtask readme` uses the same tree to carry `//` notes into the generated YAML and TOML.
 # `serde` and `serde_json` give the text back as a `serde_json::Value` for typed reads.
-jsonc-parser = { version = "0.34.2", default-features = false, features = [
+jsonc-parser = { version = "0.35.0", default-features = false, features = [
     "cst",
     "serde",
     "serde_json",
@@ -48,22 +48,23 @@ jsonc-parser = { version = "0.34.2", default-features = false, features = [
 # Validates `registry.schema.json` in the tests, so a broken `$ref` or a regression in the
 # `path`-versus-`targets` rule fails the suite rather than only editor completion. Default features
 # off: they resolve remote `$ref`s over HTTPS, and this schema refers to nothing outside itself.
-jsonschema = { version = "0.67.0", default-features = false }
+jsonschema = { version = "0.68.0", default-features = false }
 # Credential storage is `keyring-core` plus exactly one native store per platform, pulled in
 # through `[target.'cfg(target_os = "…")'.dependencies]` in `crates/vendorfiles_core`. Depending on
 # the `keyring` facade instead would compile every backend's support code on every target and,
 # on Linux, link libdbus for a Secret Service backend we do not use.
-keyring-core = "1.1.0"
+keyring-core = "1.1.1"
 # `keychain` selects the macOS login keychain; the iOS-only `protected` store stays out.
 apple-native-keyring-store = { version = "1.0.3", default-features = false, features = [
     "keychain",
 ] }
 # Preferred on Linux: the Secret Service persists to disk, so a token survives a reboot. The
 # `zbus` implementation rather than the `dbus` one keeps this pure Rust - no libdbus to link.
-# `rt-async-io-crypto-rust` drives zbus's blocking API on its own async-io executor, so it never
-# interacts with the tool's tokio runtime, and encrypts the bus session without OpenSSL.
-zbus-secret-service-keyring-store = { version = "1.0.1", default-features = false, features = [
-    "rt-async-io-crypto-rust",
+# `rt-default` drives zbus's blocking API on zbus's own runtime, so it never interacts with the
+# tool's tokio runtime, and `crypto-rust` encrypts the bus session without OpenSSL.
+zbus-secret-service-keyring-store = { version = "2.0.0", default-features = false, features = [
+    "crypto-rust",
+    "rt-default",
 ] }
 # The fallback when no Secret Service is running (headless boxes, minimal containers, WSL).
 linux-keyutils-keyring-store = "1.0.0"
@@ -72,11 +73,11 @@ linux-keyutils-keyring-store = "1.0.0"
 # every check type xz defines, SHA-256 included, which `upx` ships. The encoder is for tests only.
 # Start-menu shortcuts, written as `.lnk` files without COM.
 mslnk = "0.1.8"
-lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 # `.7z` archives, built on `lzma-rust2` above. The defaults are off: `aes256` opens encrypted
 # archives, which need a password nothing here has, and `compress` is the encoder, for tests only.
 # `bzip2` and `zstd` reuse the crates `zip` already pulls in, and `ppmd` is small and pure Rust.
-sevenz-rust2 = { version = "0.29.0", default-features = false, features = [
+sevenz-rust2 = { version = "0.30.0", default-features = false, features = [
     "bzip2",
     "ppmd",
     "zstd",
@@ -148,11 +149,11 @@ sha2 = "0.11.3"
 sha3 = "0.12.0"
 tar = "0.4.47"
 tempfile = "3.27.0"
-thiserror = "2.0.21"
+thiserror = "2.0.27"
 # `.rar` archives, through RARLAB's UnRAR source. It is C++, so the `rar` feature that pulls it in
 # can be turned off for a build without a C++ compiler.
 unrar = "0.5.8"
-tokio = { version = "1.55.0", features = [
+tokio = { version = "1.55.1", features = [
     "rt-multi-thread",
     "macros",
     "fs",
@@ -166,9 +167,9 @@ toml_edit = { version = "0.25.22", features = ["serde"] }
 # Edits YAML configs in place, keeping comments, quoting and layout. Default features off: `binary`
 # decodes `!!binary` scalars through base64, which no config holds.
 yaml-edit = { version = "0.3.6", default-features = false }
-zip = { version = "9.10.0", default-features = false, features = ["deflate", "bzip2", "zstd"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate", "bzip2", "zstd"] }
 # `.zst` and `.tar.zst`, through the same crate `zip` already uses.
-zstd = { version = "0.14.5", default-features = false }
+zstd = { version = "0.14.6", default-features = false }
 
 # The lint set CI enforces, declared here so a bare `cargo clippy` is the same gate as the
 # workflow. `priority = -1` keeps these groups below any individual lint, so a specific
