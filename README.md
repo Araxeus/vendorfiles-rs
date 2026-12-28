@@ -2476,7 +2476,7 @@ how to write and test an entry.
 | [ripgrep-all](https://github.com/phiresky/ripgrep-all) | `rga` | ripgrep that also searches PDFs, ebooks, Office docs, zip and sqlite | macOS, Linux |
 | [ruff](https://github.com/astral-sh/ruff) |  | Fast Python linter and code formatter | All |
 | [rufus](https://github.com/pbatard/rufus) |  | Create bootable USB drives from ISO images for Windows and Linux | Windows |
-| [rustscan](https://github.com/bee-san/RustScan) |  | Fast port scanner that finds open ports, then hands them to nmap | Windows x64, Linux arm64 |
+| [rustscan](https://github.com/bee-san/RustScan) |  | Fast port scanner that finds open ports, then hands them to nmap | All |
 | [sccache](https://github.com/mozilla/sccache) |  | Compiler cache for Rust, C and C++ builds, like ccache, local or cloud | All |
 | [sd](https://github.com/chmln/sd) |  | Find and replace text with regex, an intuitive sed alternative | Windows x64, macOS, Linux |
 | [shellcheck](https://github.com/koalaman/shellcheck) |  | Linter for bash and sh shell scripts that finds bugs and pitfalls | Windows x64, macOS, Linux |
@@ -2486,7 +2486,7 @@ how to write and test an entry.
 | [skaffold](https://github.com/GoogleContainerTools/skaffold) |  | Continuous development for Kubernetes: build, push and deploy on change | Windows x64, macOS, Linux |
 | [sops](https://github.com/getsops/sops) |  | Encrypt secrets in YAML, JSON and ENV files with age, PGP or cloud KMS | All |
 | [spotdl](https://github.com/spotDL/spotify-downloader) |  | Download Spotify playlists and songs with album art, via YouTube | Windows x64, macOS arm64, Linux x64 |
-| [spotify-player](https://github.com/aome510/spotify-player) | `spotify_player` | Spotify client for the terminal with search, playlists and lyrics | Windows x64, macOS, Linux |
+| [spotify-player](https://github.com/aome510/spotify-player) | `spotify_player` | Spotify client for the terminal with search, playlists and lyrics | Windows x64, Linux |
 | [sshm](https://github.com/Gu1llaum-3/sshm) |  | Terminal UI for managing and connecting to SSH hosts | Windows x64, macOS, Linux |
 | [starship](https://github.com/starship/starship) |  | Fast, customizable prompt for any shell: bash, zsh, fish, PowerShell | All |
 | [stylua](https://github.com/JohnnyMorganz/StyLua) |  | Opinionated Lua and Luau code formatter, like prettier for Lua | Windows x64, macOS, Linux |

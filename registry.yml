@@ -2317,17 +2317,18 @@ programs:
       linux-x86_64: x86_64-unknown-linux-gnu
       linux-aarch64: aarch64-unknown-linux-gnu
 
-  # Only two hosts ship a plain zip. The others zip a tarball, which vendor cannot unpack twice.
   rustscan:
     description: "Fast port scanner that finds open ports, then hands them to nmap"
     repository: https://github.com/bee-san/RustScan
+    asset: "{release}/{target}-rustscan{ext}"
+    member: "rustscan{exe}"
     targets:
-      windows-x86_64:
-        asset: "{release}/x86_64-windows-rustscan.exe.zip"
-        member: rustscan.exe
-      linux-aarch64:
-        asset: "{release}/aarch64-linux-rustscan.zip"
-        member: rustscan
+      windows-x86_64: x86_64-windows
+      windows-aarch64: aarch64-windows
+      macos-x86_64: x86_64-macos
+      macos-aarch64: aarch64-macos
+      linux-x86_64: x86_64-linux
+      linux-aarch64: aarch64-linux
 
   # No windows-aarch64.
   presenterm:
@@ -2491,7 +2492,8 @@ programs:
         asset: "{release}/spotdl-{version}-linux"
         as: spotdl
 
-  # The command is `spotify_player`. Needs Spotify Premium. No windows-aarch64.
+  # The command is `spotify_player`. Needs Spotify Premium. No windows-aarch64, and v0.26.0 shipped
+  # without its macOS builds.
   spotify-player:
     description: "Spotify client for the terminal with search, playlists and lyrics"
     aliases: [spotify_player]
@@ -2500,8 +2502,6 @@ programs:
     member: "spotify_player{exe}"
     targets:
       windows-x86_64: x86_64-pc-windows-msvc
-      macos-x86_64: x86_64-apple-darwin
-      macos-aarch64: aarch64-apple-darwin
       linux-x86_64: x86_64-unknown-linux-gnu
       linux-aarch64: aarch64-unknown-linux-gnu
 
