@@ -229,8 +229,8 @@ Linux is the only target with a choice to make, and it is made at runtime: the S
 persists to disk but needs a daemon that headless boxes, minimal containers and WSL usually
 lack, so `native()` tries it first and falls back to keyutils. The `zbus` implementation is
 used rather than the `dbus` one because it is pure Rust - `cargo tree` shows no libdbus - and
-its `rt-async-io-crypto-rust` feature drives zbus's blocking API on its own async-io executor,
-so it never interacts with the tool's tokio runtime.
+its `rt-default` feature drives zbus's blocking API on zbus's own runtime, so it never interacts
+with the tool's tokio runtime.
 
 Two consequences worth being deliberate about:
 
