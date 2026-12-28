@@ -349,6 +349,7 @@ async fn the_shipped_registry_names_assets_that_exist() {
 
     let text = shipped();
     let registry = Registry::parse(&text).expect("the shipped registry parses");
+    let allowed = allowed_missing(&text);
     let unchanged = unchanged_since_base(&text);
     let github =
         crate::GitHubClient::new(crate::auth::resolve_token()).expect("a client, token or not");
@@ -379,6 +380,17 @@ async fn the_shipped_registry_names_assets_that_exist() {
         let published: Vec<&str> = release.assets.iter().map(|a| a.name.as_str()).collect();
 
         for host in program.targets.keys() {
+            if allowed.contains(&(
+                canonical.to_owned(),
+                release.tag_name.clone(),
+                host.to_owned(),
+            )) {
+                println!(
+                    "{canonical} for {host}: allowed missing in {}",
+                    release.tag_name
+                );
+                continue;
+            }
             let entry = match super::resolve::example_for_host(canonical, program, host) {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -575,6 +587,35 @@ fn archive_check_skipped(text: &str) -> std::collections::HashSet<String> {
     skipped
 }
 
+/// The comment that excuses hosts one release has no assets for, as `<tag> <host>...`.
+const ALLOW_MISSING: &str = "# ci: allow-missing ";
+
+/// The `(program, tag, host)` triples an [`ALLOW_MISSING`] comment above a program's key excuses.
+///
+/// Each holds for its one release, so the checks cover the host again from the next one on.
+fn allowed_missing(text: &str) -> std::collections::HashSet<(String, String, String)> {
+    let mut allowed = std::collections::HashSet::new();
+    let mut marked: Vec<(&str, &str)> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(ALLOW_MISSING) {
+            let mut words = rest.split_whitespace();
+            let tag = words.next().expect("allow-missing names a tag");
+            marked.extend(words.map(|host| (tag, host)));
+        } else if !trimmed.starts_with('#') {
+            if let Some(name) = trimmed.strip_suffix(':') {
+                allowed.extend(
+                    marked
+                        .iter()
+                        .map(|&(tag, host)| (name.to_owned(), tag.to_owned(), host.to_owned())),
+                );
+            }
+            marked.clear();
+        }
+    }
+    allowed
+}
+
 /// The programs the registry at `REGISTRY_BASE` already holds, unchanged.
 ///
 /// The `registry` workflow sets it on a pull request that changes only `registry.yml`, so the
@@ -645,6 +686,26 @@ fn the_skip_comment_names_the_entry_below_it() {
     assert_eq!(skipped.into_iter().collect::<Vec<_>>(), ["llvm"]);
 }
 
+#[test]
+fn the_allow_missing_comment_excuses_its_hosts_for_one_release() {
+    let text = "programs:
+  # ci: allow-missing v1.2.0 macos-x86_64 macos-aarch64
+  # More.
+  tool:
+    description: x
+  other:
+";
+    let excused = |tag: &str, host: &str| ("tool".to_owned(), tag.to_owned(), host.to_owned());
+    assert_eq!(
+        allowed_missing(text),
+        [
+            excused("v1.2.0", "macos-x86_64"),
+            excused("v1.2.0", "macos-aarch64"),
+        ]
+        .into()
+    );
+}
+
 /// Whether an archive holding `held` has `member`, or for a folder or pattern, any file of it.
 ///
 /// Resolved the way installation resolves it - `join_normalized` under the directory the
@@ -664,6 +725,25 @@ fn is_held(member: &str, tag: &str, held: &[String]) -> Result<bool, String> {
         .any(|held| crate::fsx::join_normalized(root, &[held]) == expected))
 }
 
+/// Every path inside the archive `response` downloads.
+async fn held_members(
+    response: reqwest::Response,
+    asset_name: &str,
+) -> Result<Vec<String>, String> {
+    // Saved under the asset's own name, as the install path does: a lone `.gz` or `.xz` extracts
+    // to its name minus the suffix, so a random temporary name would list the wrong member.
+    let temporary = tempfile::Builder::new()
+        .prefix("vendorfiles-check-")
+        .tempdir()
+        .expect("a temporary directory");
+    let downloaded = temporary.path().join(asset_name);
+    crate::fsx::stream_to_file(response, &downloaded, None)
+        .await
+        .map_err(|error| error.to_string())?;
+    crate::archive::members(&downloaded)
+        .map_err(|error| format!("cannot read {asset_name}: {error}"))
+}
+
 /// One platform per entry, checked all the way into the archive.
 ///
 /// Verifying every host would mean downloading every asset for every platform - gigabytes. One
@@ -681,6 +761,7 @@ async fn the_shipped_registry_names_members_that_exist() {
     let text = shipped();
     let registry = Registry::parse(&text).expect("the shipped registry parses");
     let skipped = archive_check_skipped(&text);
+    let allowed = allowed_missing(&text);
     let unchanged = unchanged_since_base(&text);
     let github =
         crate::GitHubClient::new(crate::auth::resolve_token()).expect("a client, token or not");
@@ -729,6 +810,10 @@ async fn the_shipped_registry_names_members_that_exist() {
             },
         };
 
+        if allowed.contains(&(canonical.to_owned(), tag.clone(), host.clone())) {
+            continue;
+        }
+
         for (asset, wanted_members) in archives {
             let (asset_name, response) =
                 fetch_archive(&github, program, repo.as_ref(), &source, &asset, &tag).await;
@@ -739,24 +824,10 @@ async fn the_shipped_registry_names_members_that_exist() {
                     continue;
                 }
             };
-            // Saved under the asset's own name, as the install path does: a lone `.gz` or `.xz`
-            // extracts to its name minus the suffix, so a random temporary name would list the
-            // wrong member.
-            let temporary = tempfile::Builder::new()
-                .prefix("vendorfiles-check-")
-                .tempdir()
-                .expect("a temporary directory");
-            let downloaded = temporary.path().join(&asset_name);
-            if let Err(error) = crate::fsx::stream_to_file(response, &downloaded, None).await {
-                problems.push(format!("{canonical} for {host}: {error}"));
-                continue;
-            }
-            let held = match crate::archive::members(&downloaded) {
+            let held = match held_members(response, &asset_name).await {
                 Ok(held) => held,
                 Err(error) => {
-                    problems.push(format!(
-                        "{canonical} for {host}: cannot read {asset_name}: {error}"
-                    ));
+                    problems.push(format!("{canonical} for {host}: {error}"));
                     continue;
                 }
             };

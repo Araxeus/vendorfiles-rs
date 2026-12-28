@@ -307,6 +307,10 @@ and `sinelaw/fresh` both put their binary in a subfolder on one platform only.
 If an archive is too large to download on every run, put `# ci: skip-archive-check` on its own line,
 just above the program's name. CI still checks that its assets exist.
 
+If one release is missing a platform by accident, put `# ci: allow-missing <tag> <host>...` in the
+same place, like `# ci: allow-missing v0.26.0 macos-x86_64 macos-aarch64`. CI checks those platforms
+again from the next release.
+
 ## How vendor uses the registry
 
 - `install`, `search` and `completions` read the registry. `sync` and `update` never do.

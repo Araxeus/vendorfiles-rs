@@ -2486,7 +2486,7 @@ how to write and test an entry.
 | [skaffold](https://github.com/GoogleContainerTools/skaffold) |  | Continuous development for Kubernetes: build, push and deploy on change | Windows x64, macOS, Linux |
 | [sops](https://github.com/getsops/sops) |  | Encrypt secrets in YAML, JSON and ENV files with age, PGP or cloud KMS | All |
 | [spotdl](https://github.com/spotDL/spotify-downloader) |  | Download Spotify playlists and songs with album art, via YouTube | Windows x64, macOS arm64, Linux x64 |
-| [spotify-player](https://github.com/aome510/spotify-player) | `spotify_player` | Spotify client for the terminal with search, playlists and lyrics | Windows x64, Linux |
+| [spotify-player](https://github.com/aome510/spotify-player) | `spotify_player` | Spotify client for the terminal with search, playlists and lyrics | Windows x64, macOS, Linux |
 | [sshm](https://github.com/Gu1llaum-3/sshm) |  | Terminal UI for managing and connecting to SSH hosts | Windows x64, macOS, Linux |
 | [starship](https://github.com/starship/starship) |  | Fast, customizable prompt for any shell: bash, zsh, fish, PowerShell | All |
 | [stylua](https://github.com/JohnnyMorganz/StyLua) |  | Opinionated Lua and Luau code formatter, like prettier for Lua | Windows x64, macOS, Linux |
